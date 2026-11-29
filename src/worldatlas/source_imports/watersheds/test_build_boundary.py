@@ -304,10 +304,10 @@ class ConstructionTests(unittest.TestCase):
             scope = SimpleNamespace(
                 grid=grid,
                 rule={'id': 'local-watershed', 'unit': 'cell'},
-                context_intervals=lambda _: [(west, east)],
-                context_rows=lambda: range(north, south),
-                query_rows=lambda: range(north, south),
-                query_row=lambda _: query,
+                geographic_scope_spans_for_row=lambda _: [(west, east)],
+                geographic_scope_row_range=range(north, south),
+                assignment_row_range=range(north, south),
+                eligible_cell_runs_for_row=lambda _: query,
             )
             targets = [
                 {'entity_id': owner, 'point': {'type': 'Point', 'coordinates': [lon, .0035]}}
@@ -317,7 +317,7 @@ class ConstructionTests(unittest.TestCase):
             result = divide_area(scope, boundaries, targets, directory / 'locations')
             self.assertEqual(result['counts'], {'301': 12, '909': 12})
             # One extra row allows both sides to connect around the line's end.
-            north -= 1
+            scope.geographic_scope_row_range = scope.assignment_row_range = range(north - 1, south)
             with self.assertRaisesRegex(ValueError, 'conflicting labels 301 and 909 share a face'):
                 divide_area(scope, boundaries, targets, directory / 'extended-scope')
 

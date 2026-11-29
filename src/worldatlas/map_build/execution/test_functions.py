@@ -11,6 +11,7 @@ from worldatlas.map_build.execution.runtime import (
     Checkpoints,
     RunFilePins,
     repository_identity,
+    task_scratch,
 )
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.shared.files import json_bytes, pin_file, read_json
@@ -32,7 +33,7 @@ class RepositoryIdentityTests(unittest.TestCase):
             git('init')
             self.assertEqual(
                 repository_identity(package),
-                {'commit': '', 'working_changes': None, 'setup': {}},
+                {'commit': '', 'working_changes': None},
             )
             setup = root / 'environment.yml'
             setup.write_text('name: original\n')
@@ -45,7 +46,7 @@ class RepositoryIdentityTests(unittest.TestCase):
             identity = repository_identity(package)
             self.assertEqual(identity['commit'], git('rev-parse', 'HEAD'))
             self.assertIn('+name: changed', identity['working_changes'])
-            self.assertEqual(identity['setup'], {'environment.yml': 'name: changed\n'})
+            self.assertNotIn('setup', identity)
 
 
 class FilePinsTests(unittest.TestCase):
@@ -90,6 +91,20 @@ class FunctionCheckpointTests(unittest.TestCase):
             outputs=[self.output],
         )
 
+    def test_temporary_work_cleans_up_interruptions_and_abandoned_files(self):
+        abandoned = self.output.with_name(".output-work")
+        abandoned.mkdir()
+        (abandoned / "previous").write_text("abandoned")
+        with self.assertRaises(KeyboardInterrupt):
+            with task_scratch(self.output) as work:
+                self.assertEqual(list(work.iterdir()), [])
+                (work / "index").write_text("temporary data")
+                raise KeyboardInterrupt
+        self.assertFalse(abandoned.exists())
+        with task_scratch(self.output) as work:
+            (work / "new").write_text("temporary data")
+        self.assertFalse(abandoned.exists())
+
     def calculate(self):
         self.output.mkdir()
         (self.output / 'result').write_text(self.source.read_text())
@@ -101,7 +116,7 @@ class FunctionCheckpointTests(unittest.TestCase):
         completion = read_json(checkpoint_dir / 'complete.json')
         self.assertEqual(completion['result'], first)
         self.assertEqual(completion['outputs'], [pin_file(self.output / 'result')])
-        self.assertFalse((checkpoint_dir / 'result.json').exists())
+        self.assertEqual(list(checkpoint_dir.iterdir()), [checkpoint_dir / 'complete.json'])
 
         def changed_function():
             self.fail('a completed calculation was repeated')
@@ -116,7 +131,7 @@ class FunctionCheckpointTests(unittest.TestCase):
         path.write_bytes(json_bytes({'schema': 'worldatlas-command-checkpoint-v1'}))
         (checkpoint_dir / 'result.json').write_bytes(json_bytes(result))
         with self.assertRaisesRegex(ValueError, 'original checkpoint format'):
-            self.checkpoints.verify_all()
+            self.checkpoints.verify_resume_journal()
 
     def test_stage_accepts_explicit_keyword_inputs(self):
         def calculate(*, suffix):
@@ -152,11 +167,32 @@ class FunctionCheckpointTests(unittest.TestCase):
 
         with self.assertRaises(InterruptedError):
             self.call(interrupted)
-        self.assertFalse((self.root / 'checkpoints/calculate/complete.json').exists())
-        self.call(self.calculate)
-        preserved = list((self.root / 'preserved').glob('calculate-*/0-output/partial'))
-        self.assertEqual(len(preserved), 1)
-        self.assertEqual(preserved[0].read_text(), 'partial')
+        partial_output = self.output / 'partial'
+        self.assertEqual(partial_output.read_text(), 'partial')
+        checkpoint_dir = self.root / 'checkpoints/calculate'
+        self.assertFalse((checkpoint_dir / 'complete.json').exists())
+        failed_attempt, = checkpoint_dir.glob('attempt-*')
+        admission = read_json(failed_attempt / 'admitted.json')
+        self.assertEqual(admission['invocation']['inputs'], [pin_file(self.source)])
+        self.assertNotIn('inputs', admission)
+        self.assertIn('InterruptedError', (failed_attempt / 'error.log').read_text())
+        self.source.write_text('changed input')
+        with self.assertRaisesRegex(ValueError, 'checkpoint/input hash mismatch'):
+            self.checkpoints.run_function(
+                'calculate', 'water', self.calculate, timing=self.timing,
+                inputs=admission['invocation']['inputs'], outputs=[self.output],
+            )
+        self.assertEqual(partial_output.read_text(), 'partial')
+        self.source.write_text('input')
+        self.assertEqual(self.checkpoints.verify_resume_journal(), [])
+        restarted = self.call(self.calculate)
+        self.assertEqual(list(checkpoint_dir.glob('attempt-*')), [failed_attempt])
+        for receipt in self.checkpoints.verify_resume_journal():
+            self.checkpoints.verify_checkpoint_files(receipt)
+        self.assertEqual(self.call(self.calculate), restarted)
+        self.assertFalse(partial_output.exists())
+        self.assertFalse((self.root / 'preserved').exists())
+        self.assertIn('InterruptedError', (failed_attempt / 'error.log').read_text())
         self.assertEqual((self.output / 'result').read_text(), 'input')
 
     def test_checkpoint_rejects_external_results_and_unsafe_names(self):
@@ -189,13 +225,20 @@ class FunctionCheckpointTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     RunFilePins().inventory([path])
 
-    def test_preservation_cannot_move_a_file_outside_the_run(self):
+    def test_retry_checks_all_output_paths_before_deleting_any(self):
+        self.output.write_text('partial output')
         with tempfile.TemporaryDirectory() as temp:
             outside = Path(temp) / 'unrelated'
             outside.write_text('leave in place')
-            with self.assertRaisesRegex(ValueError, 'partial output outside run'):
-                self.checkpoints.preserve('restart', [outside])
+            with self.assertRaisesRegex(ValueError, 'stage output outside run'):
+                self.checkpoints.run_function(
+                    'calculate', 'water', self.calculate, timing=self.timing,
+                    inputs=[pin_file(self.source)], outputs=[self.output, outside],
+                )
             self.assertEqual(outside.read_text(), 'leave in place')
+        self.assertEqual(self.output.read_text(), 'partial output')
+        self.call(self.calculate)
+        self.assertEqual((self.output / 'result').read_text(), 'input')
 
 class TimingJournalTests(unittest.TestCase):
     def test_timing_prefix_cannot_be_sealed_if_the_file_shrinks_while_reading(self):
@@ -205,7 +248,7 @@ class TimingJournalTests(unittest.TestCase):
             normal_open = Path.open
 
             def opening(file, mode='r', *args, **kwargs):
-                if file == path.resolve() and mode == 'rb':
+                if file == path and mode == 'rb':
                     with normal_open(path, 'wb'):
                         pass
                 return normal_open(file, mode, *args, **kwargs)
@@ -241,11 +284,16 @@ class TimingJournalTests(unittest.TestCase):
             path = Path(temp) / 'timing-events.jsonl'
             path.write_bytes(b'{"event":"attempt"}\n')
             pinned = journal_anchor(path)
+            self.assertEqual(set(pinned), {'bytes', 'sha256'})
             with path.open('ab') as stream:
                 stream.write(b'{"event":"complete"}\n')
             verify_anchor(pinned, path)
-            with self.assertRaisesRegex(ValueError, 'invalid timing journal anchor'):
-                verify_anchor(dict(pinned, bytes=-1), path)
+            verify_anchor(dict(pinned, path='old/timing-events.jsonl'), path)
+            for length in (-1, True, 1.5, None):
+                with self.subTest(length=length), self.assertRaisesRegex(
+                    ValueError, 'invalid timing journal anchor',
+                ):
+                    verify_anchor(dict(pinned, bytes=length), path)
             path.write_bytes(b'{"event":"altered"}\n')
             with self.assertRaisesRegex(ValueError, 'checkpoint prefix changed'):
                 verify_anchor(pinned, path)
@@ -280,8 +328,8 @@ class TimingJournalTests(unittest.TestCase):
                     with timing.lock:
                         timing.active['unit'] = started
                     self.assertTrue(heartbeat.wait(timeout=3))
-                intervals, incomplete, details = timing.interval_details('physical')
-                self.assertEqual(incomplete[0]['id'], 'work')
+                intervals, details = timing.interval_details('physical')
+                self.assertEqual(details[0]['id'], 'work')
                 self.assertEqual(details[0]['last_recorded_event'], 'heartbeat')
                 self.assertGreater(intervals[timing.attempt][0][1], 0)
             finally:

@@ -7,12 +7,13 @@ from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from worldatlas.map_build.core.comparison import compare
+from worldatlas.map_build.core.comparison import ComparisonReport, compare
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import LayerReport
 from worldatlas.map_build.inputs.releases import cache_release_reference
 from worldatlas.map_build.inputs.selection_types import MapCodeBinding
+from worldatlas.map_build.reports import BuildReport, RunIdentity
 from worldatlas.shared.files import (
-    JSONValue,
     compact_json_bytes,
     read_json,
     sha256_file,
@@ -23,7 +24,7 @@ from worldatlas.source_assets.cache import SourceCache
 
 def compare_release(
     run: Path, release: str, output: Path, *, work_dir: Path
-) -> dict[str, JSONValue]:
+) -> ComparisonReport:
     """Write a cell-change report for a completed build and a release.
 
     Args:
@@ -41,7 +42,7 @@ def compare_release(
     """
     if output.exists():
         raise FileExistsError(f"comparison output already exists: {output}")
-    build = read_json(run / "report.json")
+    build: BuildReport = read_json(run / "report.json")
     if build.get("status") != "complete":
         raise ValueError("a completed map build is required")
 
@@ -57,9 +58,10 @@ def compare_release(
             },
         ]
     )
-    grid = Grid(**read_json(summary_path)["grid"])
+    summary: LayerReport = read_json(summary_path)
+    grid = Grid(**summary["grid"])
     selection = read_json(run / "input-selection.json")
-    identity = read_json(identity_path)
+    identity: RunIdentity = read_json(identity_path)
     if (
         hashlib.sha256(compact_json_bytes(selection)).hexdigest()
         != identity["input_selection_sha256"]

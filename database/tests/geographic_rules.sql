@@ -12,12 +12,12 @@ INSERT INTO atlas.geographic_levels VALUES ('world',NULL),('continent','world');
 INSERT INTO atlas.geographic_entities(id,name,level_id,parent_id,physical_class)
 VALUES (0,'World','world',NULL,'mixed'),(2,'Asia','continent',0,'mixed'),(3,'Europe','continent',0,'mixed');
 INSERT INTO atlas.geographic_rules VALUES
- ('divide',0,'divide_area','land','cell',false,'Selected physical boundary'),
- ('group',0,'assign_area','land','component',false,'Whole island group'),
- ('remaining',0,'nearest_land','land','component',true,'Nearest mainland shores'),
- ('basin',0,'nearest_basin_water','water','cell',false,'Nearest bordering shores'),
- ('coastal',0,'nearest_coastal_water','water','cell',false,'Shared coastal distance'),
- ('water',0,'nearest_water','water','cell',true,'Complete remaining water');
+ ('divide',0,'divide_area','land','cell',false,'Selected physical boundary',NULL),
+ ('group',0,'assign_area','land','component',false,'Whole island group',NULL),
+ ('remaining',0,'nearest_land','land','component',true,'Nearest mainland shores',NULL),
+ ('basin',0,'nearest_basin_water','water','cell',false,'Nearest bordering shores',NULL),
+ ('coastal',0,'nearest_coastal_water','water','cell',false,'Shared coastal distance',22224),
+ ('water',0,'nearest_water','water','cell',true,'Complete remaining water',NULL);
 INSERT INTO atlas.geographic_rule_features VALUES
  ('divide','line','boundary_line'),('divide','point','scope_component'),
  ('group','area','scope_area'),('remaining','point','distance_reference'),('basin','area','scope_area');
@@ -36,8 +36,38 @@ INSERT INTO atlas.geographic_rules VALUES
 INSERT INTO atlas.geographic_rule_targets VALUES ('water-target','mixed-filter',7,NULL);
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
-DO $$ DECLARE feature text;
+DO $$ DECLARE feature text; invalid_settings record; invalid_band double precision;
 BEGIN
+ FOR invalid_settings IN
+  SELECT * FROM (VALUES
+   ('unknown','water','cell'),
+   ('nearest_land','water','component'),
+   ('nearest_basin_water','water','component'),
+   ('nearest_coastal_water','water','cell')
+  ) AS settings(operation,physical_class,unit)
+ LOOP
+  BEGIN
+   UPDATE atlas.geographic_rules
+   SET operation=invalid_settings.operation,physical_class=invalid_settings.physical_class,
+       unit=invalid_settings.unit
+   WHERE id='group';
+   RAISE EXCEPTION 'invalid operation settings were accepted: %', invalid_settings;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+ END LOOP;
+ FOREACH invalid_band IN ARRAY ARRAY[-1::double precision,'Infinity'::double precision,'NaN'::double precision] LOOP
+  BEGIN
+   UPDATE atlas.geographic_rules SET coastal_band_metres=invalid_band WHERE id='coastal';
+   RAISE EXCEPTION 'an invalid coastal cutoff was accepted: %', invalid_band;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+ END LOOP;
+ BEGIN
+  UPDATE atlas.geographic_rules SET coastal_band_metres=22224 WHERE id='group';
+  RAISE EXCEPTION 'a coastal cutoff was accepted on an area rule';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  INSERT INTO atlas.geographic_rule_features VALUES ('group','point','unknown_role');
+  RAISE EXCEPTION 'an unknown feature role was accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  FOREACH feature IN ARRAY ARRAY['line','area'] LOOP
   BEGIN
    INSERT INTO atlas.geographic_rule_features VALUES ('water',feature,'connected_to');
@@ -79,6 +109,13 @@ BEGIN
   RAISE EXCEPTION 'a parent was accepted as its own target';
  EXCEPTION WHEN raise_exception THEN
   IF SQLERRM NOT LIKE 'invalid child target or label point%' THEN RAISE; END IF;
+ END;
+ BEGIN
+  DELETE FROM atlas.geographic_rule_targets WHERE rule_id='group';
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'an area assignment without a target was accepted';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM NOT LIKE 'invalid target count%' THEN RAISE; END IF;
  END;
  BEGIN
   INSERT INTO atlas.geographic_rule_features VALUES ('coastal','point','distance_reference');

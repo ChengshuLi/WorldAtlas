@@ -20,12 +20,14 @@
     <main id="map">
       <canvas id="canvas" tabindex="0" aria-label="World assignment map. Click to select a cell."></canvas>
       <div class="map-controls">
-        <div class="tools">
-          <button id="tool-in" aria-label="Zoom in">+</button>
-          <button id="tool-out" aria-label="Zoom out">−</button>
-          <button id="tool-world">World</button>
+        <div class="map-toolbar">
+          <div class="tools">
+            <button id="tool-in" aria-label="Zoom in">+</button>
+            <button id="tool-out" aria-label="Zoom out">−</button>
+            <button id="tool-world">World</button>
+          </div>
+          <div id="map-modes" class="map-modes" role="group" aria-label="Map level" hidden></div>
         </div>
-        <div id="map-modes" class="map-modes" role="group" aria-label="Map level" hidden></div>
         <div class="map-footer">
           <div class="legend-dock">
             <button id="legend-toggle" class="legend-toggle" type="button" aria-expanded="false" aria-controls="legend-panel" hidden>Legend</button>

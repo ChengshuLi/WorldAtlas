@@ -1,0 +1,153 @@
+"""Prepare cells and shore references for the four nearest-assignment rules."""
+
+from __future__ import annotations
+
+from itertools import chain
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from worldatlas.map_build.core.layers import LayerReport, write_layer
+from worldatlas.map_build.division.nearest_shore_claims import (
+    eligible_land_component_ids,
+    write_nearest_land_component_claims,
+    write_nearest_water_cell_claims,
+)
+from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.water.basins import count_basin_water_cells_and_shore_edges
+
+if TYPE_CHECKING:
+    from worldatlas.map_build.division.engine import ParentDivision
+
+
+class BasinClaimReport(LayerReport, total=False):
+    """Include basin water and shore-edge counts when the rule has work."""
+
+    physical_water_cells: int
+    participant_shore_edges: dict[int, int]
+
+
+def nearest_land(
+    context: ParentDivision, scope: Scope, directory: Path | str
+) -> LayerReport:
+    """Assign land components using the shores of selected reference components.
+
+    Args:
+        context: Parent's land components and physical shores.
+        scope: Scope and distance reference points for the rule.
+        directory: New output directory.
+
+    Returns:
+        Claim layer report.
+
+    Raises:
+        ValueError: A reference point does not identify parent land.
+    """
+    query_component_ids = eligible_land_component_ids(scope)
+    if not query_component_ids:
+        # Only look up reference shores when there is a land component to assign.
+        return write_layer(directory, scope.grid, ())
+    reference_component_ids = set()
+    components = context.physical_component_grid("land")
+    for feature in scope.rule["features"].get("distance_reference", ()):
+        lon, lat = feature["geometry"]["coordinates"]
+        component_id = components.component_id_at_point(lon, lat)
+        if component_id is None:
+            raise ValueError("a distance reference does not identify parent land")
+        reference_component_ids.add(component_id)
+    references = context.get_physical_shore_geometry().label_by_land_owner(
+        scope.starting_ownership,
+        reference_components=(components, reference_component_ids),
+    )
+    return write_nearest_land_component_claims(
+        scope, references, query_component_ids, directory
+    )
+
+
+def nearest_basin_water(
+    context: ParentDivision, scope: Scope, directory: Path | str
+) -> BasinClaimReport:
+    """Assign basin water using the shores of owners that border the basin.
+
+    Args:
+        context: Parent's physical water, land owners and shores.
+        scope: Rule scope with one basin polygon.
+        directory: New output directory.
+
+    Returns:
+        Claim layer report. When cells are eligible, include physical-water
+        cell counts and bordering shore-edge counts by owner.
+    """
+    # Count borders using all basin water, then assign just the eligible water.
+    # Both sets of spans come from the same pass through the scope.
+    basin_scope_rows = list(scope.iter_physical_and_eligible_cell_rows())
+    eligible_rows = (
+        (row_index, eligible_spans)
+        for row_index, _, eligible_spans in basin_scope_rows
+        if eligible_spans
+    )
+    first_eligible_row = next(eligible_rows, None)
+    if first_eligible_row is None:
+        # Find bordering owners only when the basin has water to assign.
+        return {**write_layer(directory, scope.grid, ())}
+    shores = context.shore_references_for_water(scope.starting_ownership)
+    basin_shore_counts = count_basin_water_cells_and_shore_edges(
+        ((row_index, water_spans) for row_index, water_spans, _ in basin_scope_rows),
+        scope.polygon_rasterizer.bounds[:2],
+        context.parent_physical_grid,
+        scope.starting_ownership,
+    )
+    shore_owner_entity_ids = set(shores.shore_owner_entity_ids)
+    shore_edges_by_entity_id = {
+        entity_id: count
+        for entity_id, count in basin_shore_counts[
+            "shore_edge_counts_by_entity_id"
+        ].items()
+        if entity_id in shore_owner_entity_ids
+    }
+    claim_layer_report = write_nearest_water_cell_claims(
+        scope.grid,
+        chain((first_eligible_row,), eligible_rows),
+        shores,
+        column_windows=scope.assignment_column_windows,
+        directory=directory,
+        eligible_shore_owner_entity_ids=shore_edges_by_entity_id.keys(),
+    )
+    return {
+        **claim_layer_report,
+        "participant_shore_edges": shore_edges_by_entity_id,
+        "physical_water_cells": basin_shore_counts["water_cell_count"],
+    }
+
+
+def nearest_water(
+    context: ParentDivision,
+    scope: Scope,
+    directory: Path | str,
+    *,
+    distance_limit: float | None = None,
+) -> LayerReport:
+    """Assign eligible water to the nearest participating shore.
+
+    Args:
+        context: Parent's land owners and their shores.
+        scope: Water cells eligible for assignment.
+        directory: New output directory.
+        distance_limit: Maximum distance from shore in metres, if limited.
+
+    Returns:
+        Claim layer report with counts by owner. Water past the distance
+        limit stays available to later rules.
+    """
+    eligible_rows = scope.iter_eligible_cell_rows()
+    first_eligible_row = next(eligible_rows, None)
+    if first_eligible_row is None:
+        # Skip loading the shore data when there are no claims to write.
+        return write_layer(directory, scope.grid, ())
+    return write_nearest_water_cell_claims(
+        scope.grid,
+        chain((first_eligible_row,), eligible_rows),
+        context.shore_references_for_water(scope.starting_ownership),
+        distance_limit,
+        column_windows=scope.assignment_column_windows,
+        directory=directory,
+    )

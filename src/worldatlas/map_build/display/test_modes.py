@@ -18,7 +18,11 @@ from worldatlas.map_build.display.colors import (
     rgb_to_oklab,
     sample_muted_land_colors,
 )
-from worldatlas.map_build.display.modes import build_map_modes, save_generated_colors
+from worldatlas.map_build.display.modes import (
+    build_map_modes,
+    save_generated_colors,
+    summarize_ownership_levels,
+)
 from worldatlas.map_build.display.neighbors import runs_within_distance, scan_color_neighbors
 
 FILL_COLORS = (60, 98, 120), (227, 222, 210)
@@ -85,6 +89,69 @@ class PaletteTests(TestCase):
 
 
 class ModeTests(TestCase):
+    def test_an_unbuilt_level_leaves_the_existing_view_summary_alone(self):
+        geography = selection()["geography"]
+        geography["levels"].append(dict(id="continent", parent_id="world"))
+        geography["entities"].append(
+            dict(
+                id=1, name="Asia", level_id="continent", parent_id=0,
+                physical_class="mixed",
+            )
+        )
+        division = {
+            "directory": "/world",
+            "parents": {
+                "0": {
+                    "directory": "/world",
+                    "definition_sha256": "2" * 64,
+                    "groups": {},
+                    "outputs": [{"path": "/world/runs.u32le", "sha256": "1" * 64}],
+                    "reused": True,
+                }
+            },
+        }
+        continent_summary = summarize_ownership_levels(geography, division)
+        geography["levels"].insert(0, dict(id="subcontinent", parent_id="continent"))
+        geography["entities"].append(
+            dict(
+                id=2, name="East Asia", level_id="subcontinent", parent_id=1,
+                physical_class="mixed",
+            )
+        )
+        self.assertEqual(set(continent_summary), {"continent"})
+        self.assertEqual(
+            summarize_ownership_levels(geography, division), continent_summary
+        )
+
+    def test_new_water_only_view_can_skip_neighbors(self):
+        geography = selection()["geography"]
+        geography["levels"] += [
+            dict(id="continent", parent_id="world"),
+            dict(id="sea_basin", parent_id="continent"),
+        ]
+        geography["entities"] += [
+            dict(id=1, name="Continent", level_id="continent", parent_id=0,
+                 physical_class="mixed"),
+            dict(id=2, name="Basin", level_id="sea_basin", parent_id=1,
+                 physical_class="water"),
+        ]
+        bindings = [
+            dict(code=1, entity_id=1, physical_class="land"),
+            dict(code=2, entity_id=2, physical_class="water"),
+        ]
+        saved_rgb = [171, 124, 62]
+        with patch("worldatlas.map_build.display.modes.scan_color_neighbors") as scan:
+            continent, basin = build_map_modes(
+                Path("unused"), Grid(4, 1, 90), geography, bindings,
+                {"1": 3, "2": 1}, FILL_COLORS,
+                saved_colors={"continent": {1: saved_rgb}},
+            )
+        scan.assert_not_called()
+        self.assertEqual(continent["legend"][0]["color"], saved_rgb)
+        self.assertEqual(basin["legend"], [
+            {"id": 2, "name": "Basin", "color": None, "count": 1},
+        ])
+
     def test_water_legend_uses_no_per_entity_rgb(self):
         grid = Grid(4, 1, 90.0)
         geography = selection()["geography"]
@@ -288,7 +355,7 @@ class ModeTests(TestCase):
                 ([None, None, None, None, 9, None], {9: 12}, 20),
             ]
             for saved, (mapping, totals, unbuilt) in zip(modes, expected, strict=True):
-                self.assertEqual(saved["entity_ids_by_category"], mapping)
+                self.assertEqual(saved["entity_ids_in_map_code_order"], mapping)
                 self.assertEqual({e["id"]: e["count"] for e in saved["legend"]}, totals)
                 self.assertEqual(saved["unbuilt_cells"], unbuilt)
                 self.assertEqual(sum(totals.values()) + unbuilt, grid.width * grid.height)

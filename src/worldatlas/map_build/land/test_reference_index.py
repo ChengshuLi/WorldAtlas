@@ -6,13 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.land.reference_index import build_reference_index
 
 
 class ReferenceIntervals(unittest.TestCase):
     def test_tile_splits_preserve_reference_cells_and_real_witnesses(self):
-        grid = Grid(36, 18, 10)
         rows = [
             (0, np.array([[3, 19, 807]])),
             (7, np.array([[0, 36, 101]])),
@@ -26,12 +24,16 @@ class ReferenceIntervals(unittest.TestCase):
         }
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "index"
-            report = build_reference_index(grid, iter(rows), root, tile_cells=8)
+            index = build_reference_index(iter(rows), root, tile_side_cells=8)
             observed = set()
-            for ty, tx, codes, n, checksum in report["tiles"]:
-                parts = np.fromfile(
-                    root / f"{ty:05d}-{tx:05d}.bin", dtype="<u4"
-                ).reshape(-1, 4)
+            tile_files = set()
+            for tile in index.tile_metadata:
+                ty, tx = tile.tile_row, tile.tile_column
+                path = root / f"{ty:05d}-{tx:05d}.bin"
+                tile_files.add(path)
+                parts = np.fromfile(path, dtype="<u4").reshape(-1, 4)
+                self.assertEqual(len(parts), tile.run_count)
+                self.assertEqual(np.unique(parts[:, 3]).tolist(), tile.owner_entity_ids)
                 for y, a, b, owner in parts:
                     self.assertEqual(int(y) // 8, ty)
                     self.assertEqual(int(a) // 8, tx)
@@ -40,33 +42,44 @@ class ReferenceIntervals(unittest.TestCase):
                         (int(y), x, int(owner)) for x in range(int(a), int(b))
                     )
             self.assertEqual(observed, expected)
-            for y, x, owner in np.fromfile(
-                root / "representatives.u32le", dtype="<u4"
-            ).reshape(-1, 3):
+            self.assertEqual(set(root.iterdir()), tile_files)
+            self.assertEqual(index.sampled_shore_cells.dtype, np.uint32)
+            for y, x, owner in index.sampled_shore_cells:
                 self.assertIn((int(y), int(x), int(owner)), expected)
 
-    def test_invalid_reference_rows_and_intervals_fail(self):
-        for rows in (
-            [(1, [[0, 2, 1]]), (0, [[0, 2, 1]])],
-            [(0, [[0, 5, 1], [4, 8, 2]])],
-            [(0, [[0, 1, 0]])],
-            [(0, [[0.5, 2, 1]])],
-            [(0, [])],
-        ):
-            with self.subTest(rows=rows), tempfile.TemporaryDirectory() as temp:
-                with self.assertRaises(ValueError):
-                    build_reference_index(Grid(36, 18, 10), rows, Path(temp) / "index")
-
-    def test_empty_reference_rows_do_not_add_shore_cells(self):
+    def test_sample_cap_applies_to_each_owner_in_each_tile(self):
+        runs = np.array([[0, 1, 101], [1, 2, 205], [8, 9, 101]], dtype=np.uint32)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp) / "index"
-            report = build_reference_index(
-                Grid(36, 18, 10), [(0, []), (1, [[0, 2, 5]])], root,
+            index = build_reference_index(
+                ((row, runs) for row in range(3)),
+                root,
+                tile_side_cells=8,
+                max_samples_per_owner_per_tile=2,
             )
-            tile = report["tiles"][0]
-            self.assertEqual(tile[:4], (0, 0, [5], 1))
-            with self.assertRaisesRegex(ValueError, "needs positive tile and sample sizes"):
-                build_reference_index(
-                    Grid(36, 18, 10), [(0, [[0, 2, 5]])], Path(temp) / "invalid",
-                    tile_cells=0,
-                )
+            self.assertEqual(
+                index.sampled_shore_cells.tolist(),
+                [
+                    [0, 0, 101],
+                    [2, 0, 101],
+                    [0, 1, 205],
+                    [2, 1, 205],
+                    [0, 8, 101],
+                    [2, 8, 101],
+                ],
+            )
+
+    def test_empty_reference_index_is_rejected(self):
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(
+                ValueError, "reference index has no owned shore runs"
+            ):
+                build_reference_index((), Path(temp) / "index")
+
+    def test_nonpositive_tile_and_sample_sizes_are_rejected(self):
+        for settings in ({"tile_side_cells": 0}, {"max_samples_per_owner_per_tile": 0}):
+            with self.subTest(settings=settings), tempfile.TemporaryDirectory() as temp:
+                with self.assertRaisesRegex(
+                    ValueError, "needs positive tile and sample sizes"
+                ):
+                    build_reference_index((), Path(temp) / "index", **settings)

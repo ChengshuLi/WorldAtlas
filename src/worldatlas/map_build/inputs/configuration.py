@@ -149,7 +149,6 @@ class BuildConfiguration(TypedDict):
     display_colors: DisplayColors
     selection_notes: NotRequired[NonEmptyText]
     physical_controls: NotRequired[PhysicalControls]
-    coastal_band_metres: NotRequired[Annotated[float, Field(ge=0, allow_inf_nan=False)]]
     division_workers: NotRequired[PositiveInt]
 
 
@@ -168,20 +167,6 @@ class PhysicalConfiguration(PhysicalControls):
 
 BUILD_CONFIGURATION = TypeAdapter(BuildConfiguration)
 PHYSICAL_CONFIGURATION = TypeAdapter(PhysicalConfiguration)
-
-
-def require_separate_cache_and_output(cache: Path, output: Path) -> None:
-    """Require the input cache and the build output to use separate directories.
-
-    Args:
-        cache: Resolved input cache directory.
-        output: Resolved build output directory.
-
-    Raises:
-        ValueError: Either directory contains or equals the other.
-    """
-    if output.is_relative_to(cache) or cache.is_relative_to(output):
-        raise ValueError("output and the input cache must use separate directories")
 
 
 def land_dataset_index(layer: LandLayer[RemoteFile]) -> int:

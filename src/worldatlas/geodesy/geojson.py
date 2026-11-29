@@ -71,6 +71,9 @@ class Geometry[Kind: str, Coordinates](TypedDict, closed=True):
 
 
 type Point[PointCoordinates = Position] = Geometry[Literal["Point"], PointCoordinates]
+type GeoJSONLineString[PointCoordinates = list[float]] = Geometry[
+    Literal["LineString"], Coordinates[PointCoordinates]
+]
 type Polygon[PointCoordinates = Position] = Geometry[
     Literal["Polygon"], Coordinates[Ring[PointCoordinates]]
 ]

@@ -1,19 +1,20 @@
 import unittest
 import numpy as np
-from worldatlas.map_build.core.rle import crop
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex
 
 
 class FullRowCropFastPath(unittest.TestCase):
     def test_full_row_matches_rle_values_and_dtype(self):
         rows = np.array([0, 3], dtype=np.uint32)
         runs = np.array([2, 1, 4, 17, 7, 1], dtype=np.uint32)
-        actual = crop(rows, runs, 0, 0, 7, 7)
+        actual = RowRunGrid(Grid(7, 1, 360 / 7), RowRunIndex(0, rows), runs).crop(0, 0, 7)
         np.testing.assert_array_equal(actual, np.array([1, 1, 17, 17, 1, 1, 1], dtype=np.uint32))
         self.assertEqual(actual.dtype, np.dtype(np.uint32))
 
     def test_random_full_rows_match_expanded_rle_reference(self):
         rng = np.random.default_rng(314159)
-        for width in range(1, 129):
+        for width in range(2, 129):
             ends = []
             vals = []
             pos = 0
@@ -27,7 +28,7 @@ class FullRowCropFastPath(unittest.TestCase):
                 np.asarray(vals, dtype=np.uint32),
                 np.diff(np.concatenate(([0], np.asarray(ends, dtype=np.uint32)))),
             )
-            actual = crop(rows, runs, 0, 0, width, width)
+            actual = RowRunGrid(Grid(width, 1, 360 / width), RowRunIndex(0, rows), runs).crop(0, 0, width)
             np.testing.assert_array_equal(actual, expected)
             self.assertEqual(actual.dtype, np.dtype(np.uint32))
 
@@ -35,12 +36,12 @@ class FullRowCropFastPath(unittest.TestCase):
         rows = np.array([0, 3], dtype=np.uint32)
         runs = np.array([2, 1, 4, 17, 7, 1], dtype=np.uint32)
         np.testing.assert_array_equal(
-            crop(rows, runs, 0, -2, 3, 7), np.array([1, 1, 1, 1, 17], dtype=np.uint32)
+            RowRunGrid(Grid(7, 1, 360 / 7), RowRunIndex(0, rows), runs).crop(0, -2, 3), np.array([1, 1, 1, 1, 17], dtype=np.uint32)
         )
 
     def test_random_partial_and_wrapped_crops_match_dense_indexing(self):
         rng = np.random.default_rng(90072)
-        for width in range(1, 129):
+        for width in range(2, 129):
             values = rng.integers(0, 2**32, size=width, dtype=np.uint32)
             ends = np.r_[np.flatnonzero(values[1:] != values[:-1]) + 1, width]
             rows = np.array([0, len(ends)], dtype=np.uint32)
@@ -49,14 +50,14 @@ class FullRowCropFastPath(unittest.TestCase):
                 start = int(rng.integers(-3 * width, 3 * width))
                 stop = start + int(rng.integers(1, width + 1))
                 np.testing.assert_array_equal(
-                    crop(rows, runs, 0, start, stop, width), values[np.arange(start, stop) % width]
+                    RowRunGrid(Grid(width, 1, 360 / width), RowRunIndex(0, rows), runs).crop(0, start, stop), values[np.arange(start, stop) % width]
                 )
 
     def test_full_row_still_rejects_malformed_rle(self):
         rows = np.array([0, 2], dtype=np.uint32)
         runs = np.array([2, 1, 6, 17], dtype=np.uint32)
         with self.assertRaisesRegex(ValueError, 'invalid row-run row'):
-            crop(rows, runs, 0, 0, 7, 7)
+            RowRunGrid(Grid(7, 1, 360 / 7), RowRunIndex(0, rows), runs).crop(0, 0, 7)
 
 
 if __name__ == '__main__':

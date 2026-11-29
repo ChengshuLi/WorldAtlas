@@ -1,7 +1,11 @@
 // Project canonical map codes onto the selected level without changing the grid.
 export function makeModeDisplay(mode, config) {
-  const { legend, entity_ids_by_category: ids, unbuilt_cells: unbuiltCells } = mode;
-  if (ids.length !== config.categories.length)
+  const {
+    legend,
+    entity_ids_in_map_code_order: ownerIdsInMapCodeOrder,
+    unbuilt_cells: unbuiltCells,
+  } = mode;
+  if (ownerIdsInMapCodeOrder.length !== config.categories.length)
     throw Error("Map legend does not match the map categories");
 
   const groups = new Map(legend.map((item) => [
@@ -10,9 +14,9 @@ export function makeModeDisplay(mode, config) {
   const categoriesByCode = new Map();
   const palette = new Map();
   config.categories.forEach(({ id, physical_class }, index) => {
-    const owner = ids[index];
-    const group = groups.get(owner);
-    if (owner !== null && !group) throw Error("Map legend is missing an entity");
+    const ownerId = ownerIdsInMapCodeOrder[index];
+    const group = groups.get(ownerId);
+    if (ownerId !== null && !group) throw Error("Map legend is missing an entity");
     group?.codes.push(id);
     categoriesByCode.set(id, { name: group?.name ?? "Unbuilt at this level", physical_class });
     palette.set(id, physical_class === "water" ? config.water_rgb

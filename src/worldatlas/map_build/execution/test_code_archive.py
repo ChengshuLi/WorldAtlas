@@ -29,9 +29,18 @@ class SourceArchiveTests(unittest.TestCase):
             (self.project / name).write_text("setup: " + name)
         (self.project / "database").mkdir()
         (self.project / "database/schema.sql").write_text("CREATE SCHEMA atlas;\n")
+        (self.project / "database/schema").mkdir()
+        (self.project / "database/schema/tables.sql").write_text("SELECT 1;\n")
+        (self.project / "database/tests").mkdir()
+        (self.project / "database/tests/tables.sql").write_text("SELECT 2;\n")
 
     def test_capture_and_restore_preserve_bytes_without_git(self):
+        template = self.package / "templates" / "map.jinja"
+        template.parent.mkdir()
+        template.write_bytes(b"{{ map_name }}\r\n")
         captured = capture_source(self.package)
+        self.assertIn("database/schema/tables.sql", captured["files"])
+        self.assertNotIn("database/tests/tables.sql", captured["files"])
         (self.package / "module.py").write_text("changed after capture")
         archived = self.root / "source.json.gz"
         write_source(archived, captured)
@@ -43,6 +52,10 @@ class SourceArchiveTests(unittest.TestCase):
         self.assertEqual(
             (self.root / "restored/environment.yml").read_bytes(),
             (self.project / "environment.yml").read_bytes(),
+        )
+        self.assertEqual(
+            (self.root / "restored/src/worldatlas/templates/map.jinja").read_bytes(),
+            b"{{ map_name }}\r\n",
         )
         with self.assertRaises(FileExistsError):
             restore_source(source_files(captured), self.root / "restored")
@@ -58,10 +71,12 @@ class SourceArchiveTests(unittest.TestCase):
                 "pyproject.toml",
                 "README.md",
                 "database/schema.sql",
+                "database/schema/tables.sql",
             )
         ]
         files += [
             PurePosixPath("../../../share/worldatlas/notes.txt"),
+            PurePosixPath("../../../share/worldatlas/database/tests/tables.sql"),
             PurePosixPath("worldatlas.dist-info/METADATA"),
         ]
         installed = Mock(files=files)
@@ -73,45 +88,65 @@ class SourceArchiveTests(unittest.TestCase):
             return_value=installed,
         ):
             result = capture_source(package)
-            for name, error in (
-                ("database/schema.sql", "missing its database schema"),
-                ("README.md", "missing its build setup files"),
-            ):
+            for name in ("database/schema.sql", "README.md"):
                 with self.subTest(name=name):
                     item = PurePosixPath("../../../share/worldatlas/" + name)
                     files.remove(item)
-                    with self.assertRaisesRegex(ValueError, error):
+                    with self.assertRaisesRegex(ValueError, f"missing required files: {name}"):
                         capture_source(package)
                     files.append(item)
         self.assertIn("environment.yml", result["files"])
         self.assertIn("src/worldatlas/__init__.py", result["files"])
         self.assertNotIn("notes.txt", result["files"])
         self.assertNotIn("worldatlas.dist-info/METADATA", result["files"])
+        self.assertEqual(
+            {name for name in result["files"] if name.startswith("database/")},
+            {name for name in capture_source(self.package)["files"] if name.startswith("database/")},
+        )
 
     def test_archive_format_requires_complete_current_setup(self):
         content = capture_source(self.package)
         with self.assertRaisesRegex(ValueError, "unsupported source archive"):
             source_files(dict(content, schema="old"))
-        del content["files"]["pyproject.toml"]
-        with self.assertRaisesRegex(ValueError, "missing package or setup"):
-            source_files(content)
+        for name in ("pyproject.toml", "database/schema.sql", "src/worldatlas/__init__.py"):
+            with self.subTest(name=name):
+                files = content["files"].copy()
+                del files[name]
+                with self.assertRaisesRegex(ValueError, f"missing required files: {name}"):
+                    source_files(dict(content, files=files))
+        for name in ("README.md", "database/schema.sql"):
+            with self.subTest(name=name):
+                path = self.project / name
+                data = path.read_bytes()
+                path.unlink()
+                with self.assertRaisesRegex(ValueError, f"missing required files: {name}"):
+                    capture_source(self.package)
+                path.write_bytes(data)
 
-    def test_capture_omits_bytecode_and_rejects_source_symlinks(self):
+    def test_capture_skips_generated_and_hidden_entries_and_rejects_symlinks(self):
         cache = self.package / "__pycache__"
         cache.mkdir()
         (cache / "module.py").write_text("cached")
-        self.assertFalse(
-            any("__pycache__" in p for p in capture_source(self.package)["files"])
-        )
+        (self.package / "module.pyc").write_bytes(b"bytecode")
+        (self.package / ".env").write_text("local settings")
+        hidden = self.package / ".cache"
+        hidden.mkdir()
+        (hidden / "module.py").write_text("cached")
+        (self.package / "linked_directory").symlink_to(cache, target_is_directory=True)
+        names = capture_source(self.package)["files"]
+        for name in ("__pycache__", "module.pyc", ".env", ".cache", "linked_directory"):
+            self.assertFalse(any(name in path for path in names))
         (self.package / "linked.py").symlink_to(self.package / "module.py")
         with self.assertRaisesRegex(ValueError, "symlink"):
             capture_source(self.package)
 
     def test_invalid_paths_and_bytes_fail_before_creating_output(self):
         for name, raw in [
+            ("", "YQ=="),
             ("../escape.py", "YQ=="),
             ("/absolute.py", "YQ=="),
             ("a/../escape.py", "YQ=="),
+            ("a//escape.py", "YQ=="),
             ("a\\escape.py", "YQ=="),
             ("bad.py", "not base64!"),
             (".", "YQ=="),

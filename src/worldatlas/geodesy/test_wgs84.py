@@ -39,8 +39,9 @@ class GeodesicTests(unittest.TestCase):
                 self.assertEqual(result.dtype, np.float64)
                 np.testing.assert_array_equal(result, np.full(shape, geodesic_distance((0, 0), (1, 0))))
 
-    def test_batch_distances_preserve_invalid_results_and_reject_incompatible_shapes(self):
-        self.assertTrue(np.isnan(geodesic_distances(0, [91], 1, 0)[0]))
+    def test_batch_distances_reject_invalid_results_and_incompatible_shapes(self):
+        with self.assertRaisesRegex(ValueError, "invalid WGS84 coordinates"):
+            geodesic_distances(0, [0, 91], 1, 0)
         with self.assertRaises(ValueError):
             geodesic_distances([0, 1], 0, [1, 2, 3], 0)
 

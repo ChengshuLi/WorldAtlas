@@ -2,53 +2,61 @@
 
 from __future__ import annotations
 
-import json
 import math
 import threading
 import time
 import uuid
-from collections.abc import Generator, Iterable, Mapping
+from collections.abc import Generator, Iterable
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, NamedTuple, Self
+from typing import Any, Literal, Self, TypedDict
 
+from worldatlas.map_build.execution.control import emit_progress
 from worldatlas.map_build.execution.journal import (
+    JournalAnchor,
     append_records,
-    create_journal,
     journal_anchor,
-    preserve_torn_tail,
-    verify_anchor,
+    read_journal_for_resume,
 )
-from worldatlas.shared.files import read_json, write_json
+from worldatlas.shared.files import write_bytes_atomic
 
 TIMING_LOG = "timing-events.jsonl"
 
-
-class SetupStart(NamedTuple):
-    """Keep the setup start for elapsed-time calculation and the event log."""
-
-    monotonic_seconds: float
-    utc: str
-
-    @classmethod
-    def now(cls) -> Self:
-        """Capture when build setup starts.
-
-        Returns:
-            Monotonic seconds for measurement and an ISO 8601 UTC timestamp.
-        """
-        return cls(time.monotonic(), datetime.now(timezone.utc).isoformat())
+type TimingKind = Literal["processing", "download", "wall"]
 
 
-def verify_setup_timing(run: Path) -> None:
-    """Verify the timing log prefixes sealed by the run's earlier attempts.
+class InterruptedInterval(TypedDict):
+    """Record the portion of interrupted work visible in the journal."""
 
-    Args:
-        run: Directory containing the timing log and attempt directories.
-    """
-    for marker in (run / "attempts").glob("*/setup-timing.json"):
-        verify_anchor(read_json(marker), run / TIMING_LOG)
+    attempt: str  # Build attempt that recorded the task's start.
+    id: str  # Stage and task label, such as "package/encode".
+    # Seconds on this attempt's clock when the task started.
+    start_monotonic_seconds: float
+    # Seconds on the same clock at the last heartbeat, or at the start.
+    last_recorded_monotonic_seconds: float
+    # "heartbeat" if one was recorded for the task, otherwise "start".
+    last_recorded_event: Literal["start", "heartbeat"]
+
+
+class StageTiming(TypedDict):
+    """Record elapsed seconds and completion for one stage across attempts."""
+
+    # Processing seconds across attempts. A lower bound if timing_complete is false.
+    recorded_processing_elapsed_seconds: float
+    # Seconds spent only downloading. Overlap with processing counts as processing.
+    source_download_elapsed_seconds: float
+    outputs_complete: bool  # The log records a successful finish for the stage.
+    timing_complete: bool  # Every timed operation has a recorded end.
+    # One entry for each timed operation whose end is missing.
+    interrupted_interval_details: list[InterruptedInterval]
+
+
+class TimingReport(TypedDict):
+    """Store stage timings and the journal prefix used to calculate them."""
+
+    stages: dict[str, StageTiming]  # Stage names, such as "package", and their totals.
+    timing_anchor: JournalAnchor  # Byte count and checksum of the saved log prefix.
 
 
 def elapsed_union(intervals: Iterable[tuple[float, float]]) -> float:
@@ -95,11 +103,11 @@ def _elapsed_outside(
     active = removed = 0
     previous_time = None
     total = 0.0
-    for point, da, dr in sorted(events):
+    for point, active_delta, excluded_delta in sorted(events):
         if previous_time is not None and active and not removed:
             total += point - previous_time
-        active += da
-        removed += dr
+        active += active_delta
+        removed += excluded_delta
         previous_time = point
     return total
 
@@ -117,8 +125,6 @@ class Timing:
         resume: bool = False,
         attempt: str | None = None,
         heartbeat_seconds: float = 0,
-        earlier_attempts: Iterable[str] = (),
-        groups: Iterable[str] = (),
     ) -> None:
         """Open a timing log and optionally start recording ongoing work.
 
@@ -128,48 +134,28 @@ class Timing:
             attempt: Attempt ID. Generate one if omitted.
             heartbeat_seconds: Seconds between progress entries for active work.
                 Zero disables them.
-            earlier_attempts: IDs of existing attempt directories in this run.
-            groups: Stage names to include even before work starts.
 
         Raises:
             ValueError: A line before the last one is incomplete or invalid.
         """
         self.path = Path(path)
         self.attempt = attempt or uuid.uuid4().hex
-        self.earlier_attempts = tuple(sorted(earlier_attempts))
-        self.groups = tuple(groups)
         self.lock = threading.RLock()
-        self.records = []
+        self.records: list[dict[str, Any]] = []
         self.active = {}
-        self.completed_groups = set()
         self.stopped = threading.Event()
         self.thread = None
         if resume:
-            raw = self.path.read_bytes()
-            lines = raw.splitlines(keepends=True)
-            valid = 0
-            for index, line in enumerate(lines):
-                try:
-                    if not line.endswith(b"\n"):
-                        raise ValueError("torn journal tail")
-                    record = json.loads(line)
-                except (ValueError, UnicodeDecodeError):
-                    if index != len(lines) - 1:
-                        raise ValueError(
-                            "invalid timing journal before final line"
-                        ) from None
-                    backup = self.path.with_name(
-                        self.path.name + ".torn-" + uuid.uuid4().hex
-                    )
-                    preserve_torn_tail(self.path, valid, backup, raw)
-                    break
-                self.records.append(record)
-                if record["event"] == "group-complete":
-                    self.completed_groups.add(record["group"])
-                valid += len(line)
+            self.records = read_journal_for_resume(self.path)
         else:
-            create_journal(self.path)
-        self.event({"event": "attempt", "id": self.attempt})
+            write_bytes_atomic(self.path, b"")
+        self.event(
+            {
+                "event": "attempt",
+                "id": self.attempt,
+                "utc": datetime.now(timezone.utc).isoformat(),
+            }
+        )
         if heartbeat_seconds:
             self._start_heartbeat(heartbeat_seconds)
 
@@ -177,63 +163,25 @@ class Timing:
     def open_run(
         cls,
         attempt_dir: Path,
-        setup_started: SetupStart,
         *,
         resume: bool,
-        groups: Iterable[str] = (),
     ) -> Self:
-        """Open the run's timing log, record setup, and begin heartbeats.
+        """Open the run's timing log and begin heartbeats.
 
         Args:
             attempt_dir: Directory for this attempt inside the run's attempts folder.
-            setup_started: Clock readings captured before input validation.
-            resume: Whether this run already has a timing log.
-            groups: Stage names to show as pending before they run.
+            resume: Continue the existing log. It must be present on resume.
 
         Returns:
             The open timing recorder. Call close when the run ends.
         """
-        attempts = attempt_dir.parent
-        log_path = attempts.parent / TIMING_LOG
-        # Setup can stop after creating the attempt directory but before
-        # the first timing event exists. Resume can start the log then.
-        timer = cls(
+        log_path = attempt_dir.parent.parent / TIMING_LOG
+        return cls(
             log_path,
-            resume=resume and log_path.exists(),
+            resume=resume,
             attempt=attempt_dir.name,
-            groups=groups,
-            earlier_attempts=(
-                path.name
-                for path in attempts.iterdir()
-                if path.is_dir() and path != attempt_dir
-            ),
+            heartbeat_seconds=1.0,
         )
-        token = uuid.uuid4().hex
-        ended = time.monotonic()
-        timer.events(
-            [
-                {
-                    "event": "start",
-                    "token": token,
-                    "id": "setup/source-validation",
-                    "group": "setup",
-                    "monotonic_seconds": setup_started.monotonic_seconds,
-                    "utc": setup_started.utc,
-                },
-                {
-                    "event": "complete",
-                    "token": token,
-                    "id": "setup/source-validation",
-                    "group": "setup",
-                    "start_monotonic_seconds": setup_started.monotonic_seconds,
-                    "monotonic_seconds": ended,
-                },
-            ]
-        )
-        timer.mark_complete("setup")
-        write_json(attempt_dir / "setup-timing.json", timer.anchor())
-        timer._start_heartbeat(1.0)
-        return timer
 
     def _start_heartbeat(self, seconds: float) -> None:
         """Start a thread that periodically saves progress for active intervals.
@@ -247,24 +195,26 @@ class Timing:
         self.thread.start()
 
     @contextmanager
-    def stage(self, group: str) -> Generator[None]:
-        """Time a top-level stage and mark its outputs complete on success.
+    def stage(self, stage_name: str) -> Generator[None]:
+        """Announce and time a stage, then mark and announce success.
 
         Args:
-            group: Stage name used in the run report.
+            stage_name: Stage name used in the run report, such as "physical".
 
         Yields:
             Control to the stage's work.
         """
-        with self.measure(group, "stage-total", kind="wall"):
+        emit_progress(f"Starting {stage_name}")
+        with self.measure(stage_name, "stage-total", timing_kind="wall"):
             yield
-        self.mark_complete(group)
+        self.mark_complete(stage_name)
+        emit_progress(f"Finished {stage_name}")
 
-    def report_fields(self) -> dict[str, Any]:
+    def report_fields(self) -> TimingReport:
         """Assemble the timing fields in a successful run's report.
 
         Returns:
-            Stage totals, a timing completeness flag, and the log's checksum.
+            Stage totals and the checksum of the timing log used for them.
 
         Raises:
             ValueError: A stage lacks a record of completed outputs.
@@ -274,19 +224,8 @@ class Timing:
             raise ValueError("all stage outputs must be complete")
         return {
             "stages": stages,
-            "timing_complete": all(
-                stage["timing_complete"] for stage in stages.values()
-            ),
             "timing_anchor": self.anchor(),
         }
-
-    def verify_report(self, report: Mapping[str, Any]) -> None:
-        """Verify the saved report's timing log prefix before reuse.
-
-        Args:
-            report: Completed map build report.
-        """
-        verify_anchor(report["timing_anchor"], self.path)
 
     def event(self, value: dict[str, Any]) -> None:
         """Append one event to the timing log.
@@ -340,23 +279,27 @@ class Timing:
 
     @contextmanager
     def measure(
-        self, group: str, name: str, *, kind: str = "processing"
+        self, stage_name: str, work_name: str, *, timing_kind: TimingKind = "processing"
     ) -> Generator[None]:
         """Record when a piece of work starts and stops.
 
         Args:
-            group: Parent stage to which this work contributes.
-            name: Name of the work within the stage.
-            kind: Timing category such as processing, download, or inclusive wall time.
+            stage_name: Build stage that receives the timing, such as "verification".
+            work_name: Name within the stage, such as "save-colors".
+            timing_kind: "processing" for work such as rasterizing or saving
+                colors, "download" for a file transfer, or "wall" for a span
+                that may include both.
 
+        Yields:
+            Control to the code being timed.
         """
         token = uuid.uuid4().hex
         record = {
             "event": "start",
             "token": token,
-            "id": f"{group}/{name}",
-            "group": group,
-            "kind": kind,
+            "id": f"{stage_name}/{work_name}",
+            "group": stage_name,
+            "kind": timing_kind,
             "monotonic_seconds": time.monotonic(),
         }
         with self.lock:
@@ -391,11 +334,11 @@ class Timing:
             )
             self.active.pop(token, None)
 
-    def anchor(self) -> dict[str, str | int]:
+    def anchor(self) -> JournalAnchor:
         """Hash the current timing log while writes are locked.
 
         Returns:
-            Dictionary with the path, saved prefix length and SHA-256.
+            Dictionary with the saved prefix length and SHA-256.
         """
         with self.lock:
             return journal_anchor(self.path)
@@ -409,8 +352,7 @@ class Timing:
             group: Stage whose results are ready.
         """
         with self.lock:
-            summary = self._stage_summary(group)
-            summary.update(outputs_complete=True, complete=summary["timing_complete"])
+            summary = self._stage_summary(group, completing=True)
             self.event(
                 {
                     "event": "group-complete",
@@ -419,28 +361,12 @@ class Timing:
                     "timing_summary": summary,
                 }
             )
-            self.completed_groups.add(group)
-
-    def intervals(
-        self, group: str, *, kind: str | None = None
-    ) -> tuple[dict[str, list[tuple[float, float]]], list[dict[str, Any]]]:
-        """Read a stage's recorded active intervals.
-
-        Args:
-            group: Stage to summarize.
-            kind: Optional timing category filter.
-
-        Returns:
-            (intervals_by_attempt, incomplete_events). Each interval is a
-            (start, end) pair from its attempt's clock.
-        """
-        intervals, missing, _ = self.interval_details(group, kind=kind)
-        return intervals, missing
 
     def interval_details(
-        self, group: str, *, kind: str | None = None
+        self, group: str, *, kind: TimingKind | None = None
     ) -> tuple[
-        dict[str, list[tuple[float, float]]], list[dict[str, Any]], list[dict[str, Any]]
+        dict[str, list[tuple[float, float]]],
+        list[InterruptedInterval],
     ]:
         """Read active times and explain which intervals lack a known end.
 
@@ -449,7 +375,7 @@ class Timing:
             kind: Optional timing category filter.
 
         Returns:
-            (intervals_by_attempt, incomplete_events, interrupted_details).
+            (intervals_by_attempt, interrupted_details).
             A heartbeat gives an interrupted interval's last recorded time.
             Its actual end remains unknown.
 
@@ -470,51 +396,32 @@ class Timing:
                     beats.get(token, float("-inf")), record["monotonic_seconds"]
                 )
         by_attempt = {}
-        incomplete = []
-        if group == "setup":
-            measured_attempts = {attempt for attempt, _ in starts}
-            incomplete = [
-                {"attempt": attempt, "id": "setup/interrupted-initialization"}
-                for attempt in self.earlier_attempts
-                if attempt not in measured_attempts
-            ]
-        details = [
-            {
-                **record,
-                "start_monotonic_seconds": None,
-                "last_recorded_monotonic_seconds": None,
-                "last_recorded_event": None,
-                "recorded_elapsed_seconds": None,
-                "unrecorded_tail_seconds": None,
-            }
-            for record in incomplete
-        ]
+        details: list[InterruptedInterval] = []
         for token, start in starts.items():
             if kind is not None and start.get("kind", "processing") != kind:
                 continue
-            a = start["monotonic_seconds"]
-            b = ends.get(token, beats.get(token, a))
+            start_seconds = start["monotonic_seconds"]
+            last_recorded_seconds = ends.get(token, beats.get(token, start_seconds))
             if token not in ends:
-                incomplete.append({"attempt": token[0], "id": start["id"]})
                 details.append(
                     {
                         "attempt": token[0],
                         "id": start["id"],
-                        "start_monotonic_seconds": a,
-                        "last_recorded_monotonic_seconds": b,
+                        "start_monotonic_seconds": start_seconds,
+                        "last_recorded_monotonic_seconds": last_recorded_seconds,
                         "last_recorded_event": "heartbeat"
                         if token in beats
                         else "start",
-                        "recorded_elapsed_seconds": b - a,
-                        "unrecorded_tail_seconds": None,
                     }
                 )
-            if b < a:
+            if last_recorded_seconds < start_seconds:
                 raise ValueError("non-monotonic processing interval")
-            by_attempt.setdefault(token[0], []).append((a, b))
-        return by_attempt, incomplete, details
+            by_attempt.setdefault(token[0], []).append(
+                (start_seconds, last_recorded_seconds)
+            )
+        return by_attempt, details
 
-    def summary(self) -> dict[str, dict[str, Any]]:
+    def summary(self) -> dict[str, StageTiming]:
         """Summarize wall-clock time for each stage without counting overlap twice.
 
         Returns:
@@ -522,24 +429,25 @@ class Timing:
             download seconds, output readiness, and any interrupted intervals.
         """
         names = dict.fromkeys(
-            (*self.groups, *(r["group"] for r in self.records if "group" in r))
+            record["group"] for record in self.records if "group" in record
         )
         return {name: self._stage_summary(name) for name in names}
 
-    def _stage_summary(self, group: str) -> dict[str, Any]:
+    def _stage_summary(self, group: str, *, completing: bool = False) -> StageTiming:
         """Summarize measured work and output status for one stage.
 
         Args:
             group: Stage name.
+            completing: The stage is about to record its completed outputs.
 
         Returns:
             Timing and completion fields for this stage.
         """
-        intervals, missing, interrupted = self.interval_details(group)
-        downloads, _ = self.intervals(group, kind="download")
-        processing, _ = (
-            self.intervals(group, kind="processing") if downloads else ({}, [])
-        )
+        intervals, interrupted = self.interval_details(group)
+        downloads, _ = self.interval_details(group, kind="download")
+        processing = {}
+        if downloads:
+            processing, _ = self.interval_details(group, kind="processing")
         # Count overlapping downloads only once, and count time shared with
         # actual processing as processing. Wall-clock spans include both.
         download_only = sum(
@@ -549,17 +457,14 @@ class Timing:
         measured = (
             sum(elapsed_union(items) for items in intervals.values()) - download_only
         )
-        complete = not missing
-        outputs_complete = group in self.completed_groups
+        outputs_complete = completing or any(
+            record["event"] == "group-complete" and record["group"] == group
+            for record in reversed(self.records)
+        )
         return {
-            "processing_elapsed_seconds": measured if complete else None,
             "recorded_processing_elapsed_seconds": measured,
             "source_download_elapsed_seconds": download_only,
-            "recorded_processing_is_lower_bound": not complete,
-            "complete": outputs_complete and complete,
             "outputs_complete": outputs_complete,
-            "timing_complete": complete,
-            "unmeasured_interrupted_attempts": missing,
+            "timing_complete": not interrupted,
             "interrupted_interval_details": interrupted,
-            "unrecorded_interruption_tail_seconds": None if not complete else 0.0,
         }

@@ -84,6 +84,19 @@ def pin_file(path: Path | str) -> FilePin:
     return {"path": str(path), "sha256": sha256_file(path)}
 
 
+def pin_file_bytes(path: Path, data: bytes) -> FilePin:
+    """Record the path and checksum for file bytes already in memory.
+
+    Args:
+        path: Absolute path of the file that contains these bytes.
+        data: Exact bytes read from or written to the file.
+
+    Returns:
+        A dictionary with the absolute "path" and the "sha256" digest of data.
+    """
+    return {"path": str(path), "sha256": hashlib.sha256(data).hexdigest()}
+
+
 def verify_pins(pins: Iterable[FilePin]) -> None:
     """Check that every file still matches its recorded digest.
 

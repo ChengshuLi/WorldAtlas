@@ -11,24 +11,42 @@ from worldatlas.map_build.execution.timing import Timing
 
 
 class ActiveTimingTests(unittest.TestCase):
+    def test_later_failed_attempt_keeps_earlier_stage_completion(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "timing-events.jsonl"
+            first = Timing(path, attempt="first")
+            with patch.object(time, "monotonic", side_effect=[0, 4]):
+                with first.stage("setup"):
+                    pass
+            first.close()
+
+            second = Timing(path, resume=True, attempt="second")
+            with patch.object(time, "monotonic", side_effect=[100, 105]):
+                with self.assertRaises(InterruptedError), second.stage("setup"):
+                    raise InterruptedError("interrupted after earlier success")
+            summary = second.summary()["setup"]
+            self.assertEqual(summary["recorded_processing_elapsed_seconds"], 9)
+            self.assertTrue(summary["outputs_complete"])
+            second.close()
+
     def test_stage_totals_separate_only_download_time_outside_processing(self):
         with tempfile.TemporaryDirectory() as td:
-            timing = Timing(Path(td) / "timing.jsonl", groups=("tiles", "publish"))
+            timing = Timing(Path(td) / "timing.jsonl")
             with patch.object(time, "monotonic", side_effect=[0, 0, 2, 5, 8, 15, 16, 20]):
-                with timing.stage("tiles"), timing.measure("tiles", "file", kind="download"):
+                with timing.stage("tiles"), timing.measure("tiles", "file", timing_kind="download"):
                     # Rasterization starts during the failed download and ends after it.
                     with ExitStack() as rasterize:
                         with self.assertRaises(InterruptedError), timing.measure(
-                            "tiles", "failed-file", kind="download"
+                            "tiles", "failed-file", timing_kind="download"
                         ):
                             rasterize.enter_context(timing.measure("tiles", "rasterize"))
                             raise InterruptedError("transfer stopped")
             stages = timing.summary()
-            self.assertEqual(set(stages), {"tiles", "publish"})
-            self.assertEqual(stages["tiles"]["processing_elapsed_seconds"], 14)
+            self.assertEqual(set(stages), {"tiles"})
+            self.assertEqual(stages["tiles"]["recorded_processing_elapsed_seconds"], 14)
             self.assertEqual(stages["tiles"]["source_download_elapsed_seconds"], 6)
-            self.assertTrue(stages["tiles"]["complete"])
-            self.assertFalse(stages["publish"]["outputs_complete"])
+            self.assertTrue(stages["tiles"]["outputs_complete"])
+            self.assertTrue(stages["tiles"]["timing_complete"])
             timing.close()
 
     def test_downtime_and_changed_monotonic_origin_are_never_counted(self):
@@ -46,12 +64,10 @@ class ActiveTimingTests(unittest.TestCase):
                     pass
             second.mark_complete("water")
             result = second.summary()["water"]
-            self.assertEqual(result["processing_elapsed_seconds"], 7)
+            self.assertEqual(result["recorded_processing_elapsed_seconds"], 7)
             self.assertTrue(result["timing_complete"])
             self.assertTrue(result["outputs_complete"])
-            self.assertFalse(result["recorded_processing_is_lower_bound"])
             self.assertEqual(result["interrupted_interval_details"], [])
-            self.assertEqual(result["unrecorded_interruption_tail_seconds"], 0)
             completion = [r for r in second.records if r["event"] == "group-complete"][
                 -1
             ]
@@ -87,16 +103,9 @@ class ActiveTimingTests(unittest.TestCase):
                     pass
             second.mark_complete("water")
             result = second.summary()["water"]
-            self.assertIsNone(result["processing_elapsed_seconds"])
             self.assertEqual(result["recorded_processing_elapsed_seconds"], 5)
             self.assertFalse(result["timing_complete"])
             self.assertTrue(result["outputs_complete"])
-            self.assertEqual(
-                result["unmeasured_interrupted_attempts"],
-                [{"attempt": "first", "id": "water/sea"}],
-            )
-            self.assertTrue(result["recorded_processing_is_lower_bound"])
-            self.assertIsNone(result["unrecorded_interruption_tail_seconds"])
             self.assertEqual(
                 result["interrupted_interval_details"],
                 [
@@ -106,8 +115,6 @@ class ActiveTimingTests(unittest.TestCase):
                         "start_monotonic_seconds": 10,
                         "last_recorded_monotonic_seconds": 12,
                         "last_recorded_event": "heartbeat",
-                        "recorded_elapsed_seconds": 2,
-                        "unrecorded_tail_seconds": None,
                     }
                 ],
             )
@@ -146,15 +153,15 @@ class ActiveTimingTests(unittest.TestCase):
             self.assertEqual(result["recorded_processing_elapsed_seconds"], 8)
             self.assertEqual(
                 [
-                    d["recorded_elapsed_seconds"]
+                    (d["start_monotonic_seconds"], d["last_recorded_monotonic_seconds"])
                     for d in result["interrupted_interval_details"]
                 ],
-                [8, 5],
+                [(10, 18), (12, 17)],
             )
-            self.assertTrue(result["recorded_processing_is_lower_bound"])
+            self.assertFalse(result["timing_complete"])
             timing.close()
 
-    def test_interruption_before_first_heartbeat_has_an_explicit_unknown_tail(self):
+    def test_interruption_before_first_heartbeat_records_only_the_start(self):
         with tempfile.TemporaryDirectory() as td:
             timing = Timing(Path(td) / "timing.jsonl", attempt="first")
             timing.event(
@@ -167,24 +174,12 @@ class ActiveTimingTests(unittest.TestCase):
                 }
             )
             result = timing.summary()["land"]
-            self.assertIsNone(result["processing_elapsed_seconds"])
+            self.assertFalse(result["timing_complete"])
             self.assertEqual(result["recorded_processing_elapsed_seconds"], 0)
             (detail,) = result["interrupted_interval_details"]
             self.assertEqual(detail["last_recorded_event"], "start")
+            self.assertEqual(detail["start_monotonic_seconds"], 20)
             self.assertEqual(detail["last_recorded_monotonic_seconds"], 20)
-            self.assertIsNone(detail["unrecorded_tail_seconds"])
-            timing.close()
-
-    def test_missing_initialization_does_not_invent_a_zero_length_interval(self):
-        with tempfile.TemporaryDirectory() as td:
-            timing = Timing(
-                Path(td) / "timing.jsonl", attempt="second", groups=("setup",), earlier_attempts=["first"]
-            )
-            result = timing.summary()["setup"]
-            (detail,) = result["interrupted_interval_details"]
-            self.assertIsNone(detail["start_monotonic_seconds"])
-            self.assertIsNone(detail["recorded_elapsed_seconds"])
-            self.assertIsNone(result["unrecorded_interruption_tail_seconds"])
             timing.close()
 
     def test_graceful_failed_work_is_measured_without_downtime(self):
@@ -202,7 +197,7 @@ class ActiveTimingTests(unittest.TestCase):
                     pass
             second.mark_complete("land")
             self.assertEqual(
-                second.summary()["land"]["processing_elapsed_seconds"], 5
+                second.summary()["land"]["recorded_processing_elapsed_seconds"], 5
             )
             second.close()
 
@@ -237,7 +232,7 @@ class ActiveTimingTests(unittest.TestCase):
                     {
                         "event": "start",
                         "token": token,
-                        "id": "water/" + token,
+                        "id": "water/shared-name",
                         "group": "water",
                         "monotonic_seconds": start,
                     }
@@ -246,7 +241,7 @@ class ActiveTimingTests(unittest.TestCase):
                     {
                         "event": "complete",
                         "token": token,
-                        "id": "water/" + token,
+                        "id": "water/shared-name",
                         "group": "water",
                         "monotonic_seconds": end,
                     }
@@ -258,7 +253,7 @@ class ActiveTimingTests(unittest.TestCase):
                     pass
             second.mark_complete("water")
             self.assertEqual(
-                second.summary()["water"]["processing_elapsed_seconds"], 8
+                second.summary()["water"]["recorded_processing_elapsed_seconds"], 8
             )
             second.close()
 

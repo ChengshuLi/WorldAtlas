@@ -15,7 +15,7 @@ const status = $("#status");
 let meta, data, renderer;
 let items = [];
 let categoriesByCode;
-let activeMode;
+let activeModeId;
 let selectedGroups = new Set();
 let hoveredGroup = null;
 let selectedCell = null;
@@ -369,7 +369,7 @@ function showError(error) {
 }
 
 function applyMode(mode, display) {
-  activeMode = mode.level_id;
+  activeModeId = mode.level_id;
   items = display.items;
   categoriesByCode = display.categoriesByCode;
   meta.palette = display.palette;
@@ -386,7 +386,7 @@ function applyMode(mode, display) {
   unbuilt.hidden = display.unbuiltCells === 0;
   unbuilt.textContent = `Unbuilt at this level · ${display.unbuiltCells.toLocaleString()} cells`;
   for (const button of $("#map-modes").children)
-    button.setAttribute("aria-pressed", String(button.dataset.level === activeMode));
+    button.setAttribute("aria-pressed", String(button.dataset.level === activeModeId));
   $("#legend-list").scrollTop = 0;
   renderLegend();
   selectCell(selectedCell);
@@ -401,9 +401,9 @@ function bindModeControls() {
     button.type = "button";
     button.dataset.level = mode.level_id;
     button.textContent = mode.label;
-    button.setAttribute("aria-pressed", String(mode.level_id === activeMode));
+    button.setAttribute("aria-pressed", String(mode.level_id === activeModeId));
     button.addEventListener("click", () => {
-      if (mode.level_id !== activeMode) applyMode(mode, makeModeDisplay(mode, meta));
+      if (mode.level_id !== activeModeId) applyMode(mode, makeModeDisplay(mode, meta));
     });
     buttons.append(button);
   }

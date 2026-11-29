@@ -6,74 +6,65 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import threading
+from contextlib import closing
 from functools import partial
 from pathlib import Path
-from typing import Any, NotRequired, TypedDict
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.display.modes import save_generated_colors, write_map_modes
+from worldatlas.map_build.display.modes import (
+    MapModesResult,
+    save_generated_colors,
+    write_map_modes,
+)
 from worldatlas.map_build.division.encoding import encode
-from worldatlas.map_build.division.hierarchy import HierarchyDivision
-from worldatlas.map_build.execution.control import install_build_stop_handlers
-from worldatlas.map_build.execution.control import stage as stage_context
+from worldatlas.map_build.division.hierarchy import DivisionReport, HierarchyDivision
+from worldatlas.map_build.execution.control import (
+    cancellation_context,
+    install_build_stop_handlers,
+)
+from worldatlas.map_build.execution.journal import verify_anchor
 from worldatlas.map_build.execution.runtime import (
     RunLock,
-    prepare_run_attempt,
+    open_run_attempt,
+    prepare_run_directory,
+    save_attempt_code_snapshot,
     save_or_verify_settings,
 )
-from worldatlas.map_build.execution.timing import SetupStart, Timing
+from worldatlas.map_build.execution.timing import TIMING_LOG
 from worldatlas.map_build.inputs.configuration import (
     BUILD_CONFIGURATION,
     PhysicalConfiguration,
     physical_catalog_source_ids,
     physical_configuration,
-    require_separate_cache_and_output,
 )
 from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
     read_selection,
 )
-from worldatlas.map_build.inputs.selection_types import BuildSelection
-from worldatlas.map_build.physical.build import PhysicalBuild
+from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
+from worldatlas.map_build.physical.build import PhysicalBuild, PhysicalReport
 from worldatlas.map_build.physical.water import INLAND_WATER_SUBTYPE_POLICY
+from worldatlas.map_build.reports import (
+    RUN_IDENTITY_SCHEMA,
+    BuildReport,
+    FinalMapPins,
+    PhysicalReuse,
+    RunIdentity,
+)
 from worldatlas.shared.database import connect_neon, neon_connection_url
 from worldatlas.shared.files import (
-    FilePin,
     compact_json_bytes,
     pin_file,
+    pin_file_bytes,
     read_json,
     sha256_file,
     verify_pins,
     write_bytes_atomic,
     write_json,
 )
-
-RUN_IDENTITY_SCHEMA = "worldatlas-end-to-end-run-identity-v3"
-
-
-class PhysicalReuse(TypedDict):
-    """Identify the completed physical grid and files reused by a build."""
-
-    schema: str
-    status: str
-    source_run: str
-    pins: list[FilePin]
-
-
-class RunIdentity(TypedDict):
-    """Store the pinned inputs and options required to resume a build."""
-
-    schema: str
-    request: FilePin
-    output: str
-    divide: list[int] | None
-    reuse_from: str | None
-    recompute_division: bool
-    input_selection_sha256: str
-    save_colors_to_neon: bool
-    physical_reuse: NotRequired[PhysicalReuse]
 
 
 def physical_reference(
@@ -95,11 +86,12 @@ def physical_reference(
     run = Path(run).resolve(strict=True)
     saved = run / "run-identity.json"
     if saved.is_file():
-        reuse = read_json(saved).get("physical_reuse")
+        identity: RunIdentity = read_json(saved)
+        reuse = identity.get("physical_reuse")
         if reuse is not None:
             run = Path(reuse["source_run"]).resolve(strict=True)
     root = run / "physical"
-    report = read_json(root / "report.json")
+    report: PhysicalReport = read_json(root / "report.json")
     if report.get("status") != "candidate-only" or "configuration" not in report:
         raise ValueError("physical source run is incomplete or missing settings")
     if Grid(**report["grid"]) != Grid(**configuration["grid"]):
@@ -142,7 +134,7 @@ def physical_reference(
 class Pipeline:
     """Build a map from pinned raw files and saved geographic rules.
 
-    One instance owns the run lock and timing log until the run closes.
+    ``run()`` owns the run lock and timing log for the full build.
     """
 
     def __init__(
@@ -157,7 +149,7 @@ class Pipeline:
         reuse_from: Path | str | None = None,
         recompute_division: bool = False,
     ) -> None:
-        """Prepare the work directory, pinned inputs, and run journal.
+        """Store the options for a new build or resume.
 
         Args:
             config: Path to the JSON build settings.
@@ -174,37 +166,53 @@ class Pipeline:
                 By default, compatible geographic assignments are also reused.
 
         Raises:
-            ValueError: Settings, pinned inputs, or resume options are incompatible.
+            ValueError: Resume was combined with options for a fresh run.
         """
-        setup_started = SetupStart.now()
-        config_path = Path(config).resolve(strict=True)
+        if resume and (
+            selection is not None
+            or divide is not None
+            or reuse_from is not None
+            or recompute_division
+        ):
+            raise ValueError(
+                "--resume uses saved options. Omit --selection, --divide, "
+                "--reuse-from, and --recompute-division."
+            )
+        self.out = Path(output)
+        self.root = Path(work_dir)
+        self._config_path = Path(config)
+        self._selection_path = selection
+        self._requested_parent_ids = divide
+        self._requested_reuse_run = reuse_from
+        self._requested_recompute_division = recompute_division
+        self.resume = resume
+        self.cancelled = threading.Event()
+
+    def _prepare_build_inputs(self) -> None:
+        """Load the settings and geography and save or verify the run inputs."""
+        config_path = self._config_path.resolve(strict=True)
         config_bytes = config_path.read_bytes()
-        self.config_pin: FilePin = {
-            "path": str(config_path),
-            "sha256": hashlib.sha256(config_bytes).hexdigest(),
-        }
+        self.config_pin = pin_file_bytes(config_path, config_bytes)
         self.cfg = BUILD_CONFIGURATION.validate_json(config_bytes, strict=True)
         self.grid = Grid(**self.cfg["grid"])
 
-        self.resume = resume
-        self.cancelled = threading.Event()
-        self._prepare_workspace(output, work_dir)
         saved_identity = self._resolve_run_options(
-            divide, reuse_from, recompute_division
+            self._requested_parent_ids,
+            self._requested_reuse_run,
+            self._requested_recompute_division,
         )
         self.save_colors_to_neon = (
             saved_identity["save_colors_to_neon"]
             if saved_identity is not None
-            else selection is None
+            else self._selection_path is None
         )
 
         self.selection = self._load_selection(
-            physical_catalog_source_ids(self.cfg["sources"]), selection
+            physical_catalog_source_ids(self.cfg["sources"]), self._selection_path
         )
         self.compiled_divisions = prepare_geography(
             self.selection["geography"],
             self.requested_parents,
-            configured_settings=self.cfg.keys(),
         )
         self.physical_config = physical_configuration(
             self.cfg, self.selection["raw_sources"], self.grid, self.root / "inputs"
@@ -216,45 +224,22 @@ class Pipeline:
         )
         self._prepare_run_identity()
 
-        if not resume:
-            self.out.mkdir(mode=0o700)
-            write_json(self.out / "input-selection.json", self.selection)
-        self.run_lock = RunLock(self.out / "run.lock")
-        try:
-            self._start_attempt(saved_identity, config_bytes)
-            self.timing = Timing.open_run(
-                self.attempt_dir,
-                setup_started,
-                resume=self.resume,
-                groups=("setup", "physical", "division", "package", "verification"),
-            )
-        except BaseException:
-            self.run_lock.close()
-            raise
+        self._save_or_check_run_inputs(saved_identity, config_bytes)
 
-    def _prepare_workspace(self, output: Path | str, work_dir: Path | str) -> None:
+    def _prepare_workspace(self) -> None:
         """Resolve the workspace and require a usable run directory within it.
-
-        Args:
-            output: Run directory supplied by the caller.
-            work_dir: Workspace to create if needed.
 
         Raises:
             ValueError: The workspace or run directory is invalid for this mode.
         """
-        self.root = Path(work_dir).resolve()
+        self.root = self.root.resolve()
         self.root.mkdir(parents=True, exist_ok=True)
-        self.out = Path(output).resolve()
+        self.out = self.out.resolve()
         if not self.out.is_relative_to(self.root):
             raise ValueError("output must be inside --work-dir")
-        require_separate_cache_and_output((self.root / "inputs").resolve(), self.out)
-        if not self.out.parent.is_dir():
-            raise ValueError("output parent directory must exist")
-        if self.resume:
-            if not self.out.is_dir():
-                raise ValueError("resume requires an existing output directory")
-        elif self.out.exists():
-            raise ValueError("a fresh build requires a new output directory")
+        prepare_run_directory(
+            self.out, input_cache=self.root / "inputs", resume=self.resume
+        )
 
     def _resolve_run_options(
         self,
@@ -277,17 +262,6 @@ class Pipeline:
         """
         saved_identity = None
         if self.resume:
-            if any(
-                (
-                    divide is not None,
-                    reuse_from is not None,
-                    recompute_division,
-                )
-            ):
-                raise ValueError(
-                    "--resume uses saved options. Omit --divide, --reuse-from, "
-                    "and --recompute-division."
-                )
             identity_path = self.out / "run-identity.json"
             if not identity_path.is_file():
                 raise ValueError(
@@ -323,12 +297,9 @@ class Pipeline:
             Saved records from the run, the supplied file, or the working database.
 
         Raises:
-            ValueError: A selection was supplied with resume, or no
-                database connection is configured for a new selection.
+            ValueError: No database connection is configured for a new selection.
         """
         if self.resume:
-            if selection is not None:
-                raise ValueError("--resume uses the saved selection. Omit --selection.")
             return read_saved_build_selection(self.out / "input-selection.json")
         if selection is not None:
             return read_saved_build_selection(selection)
@@ -360,17 +331,17 @@ class Pipeline:
         if self.physical_reuse is not None:
             self.identity["physical_reuse"] = self.physical_reuse
 
-    def _start_attempt(
+    def _save_or_check_run_inputs(
         self, saved_identity: RunIdentity | None, config_bytes: bytes
     ) -> None:
-        """Prepare the run's saved inputs and capture the code for this attempt.
+        """Write the run's inputs or require them to match on resume.
 
         Args:
             saved_identity: Saved run identity on resume.
             config_bytes: Original request bytes used to load the settings.
 
         Raises:
-            ValueError: Saved settings, identity, checkpoints or timing records changed.
+            ValueError: Saved settings or run identity changed.
         """
         self.saved_config = self.out / "build-config.json"
         if saved_identity is not None:
@@ -381,16 +352,9 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            write_json(self.out / "run-identity.json", self.identity)
+            write_json(self.out / "input-selection.json", self.selection)
             write_bytes_atomic(self.saved_config, config_bytes)
-        self.attempt_dir, self.checkpoints = prepare_run_attempt(
-            self.out, resume=self.resume
-        )
-
-    def close(self) -> None:
-        """Close the timing journal and release the run lock."""
-        self.timing.close()
-        self.run_lock.close()
+            write_json(self.out / "run-identity.json", self.identity)
 
     def cancel(self) -> None:
         """Signal the current workers to stop at their next cancellation check."""
@@ -406,26 +370,26 @@ class Pipeline:
             self.out / "physical-build-config.json", self.physical_config
         )
         if self.physical_reuse is not None:
-            self.checkpoints.files.verify(self.physical_reuse["pins"])
+            self.attempt.checkpoints.files.verify(self.physical_reuse["pins"])
             return Path(self.physical_reuse["source_run"]) / "physical" / "physical"
         operation = PhysicalBuild(
             self.physical_config,
             self.grid,
             request_pin,
             self.out / "physical",
-            checkpoints=self.checkpoints,
-            timing=self.timing,
+            checkpoints=self.attempt.checkpoints,
+            timing=self.attempt.timing,
         )
         return Path(operation.run()["directory"])
 
-    def divide(self, physical: Path) -> Path:
+    def divide(self, physical: Path) -> DivisionReport:
         """Assign cells to geographic entities using the saved rules.
 
         Args:
             physical: Directory with the physical row-run grid.
 
         Returns:
-            Directory with the completed ownership row-run grid.
+            Directory with the ownership grid and a receipt for each division.
         """
         reusable_division = None
         if self.reuse_from is not None and not self.recompute_division:
@@ -437,15 +401,15 @@ class Pipeline:
             self.grid,
             physical,
             self.out / "division",
-            dict(self.cfg),
+            division_workers=self.cfg.get("division_workers") or os.cpu_count() or 1,
             compiled_divisions=self.compiled_divisions,
             reuse=reusable_division,
-            checkpoints=self.checkpoints,
-            timing=self.timing,
+            checkpoints=self.attempt.checkpoints,
+            timing=self.attempt.timing,
         )
-        return Path(operation.run()["directory"])
+        return operation.run()
 
-    def package(self, physical: Path, ownership: Path) -> Path:
+    def encode_map(self, physical: Path, ownership: Path) -> Path:
         """Encode each cell's owner and land or water class as a map code.
 
         Args:
@@ -456,13 +420,18 @@ class Pipeline:
             Directory containing the final row-run files and count report.
         """
         output = self.out / "final"
-        inputs = [pin_file(self.out / "input-selection.json")]
-        inputs += [
-            pin_file(root / name)
-            for root in (physical, ownership)
-            for name in ("rows.u32le", "runs.u32le")
+        checkpoints = self.attempt.checkpoints
+        files = checkpoints.files
+        inputs = [
+            files.pin(self.out / "input-selection.json"),
+            *files.row_streams(physical),
+            *files.row_streams(ownership),
         ]
-        result = self.checkpoints.run_function(
+        map_codes_by_entity_and_class: dict[tuple[int, PhysicalClass], int] = {
+            (binding["entity_id"], binding["physical_class"]): binding["code"]
+            for binding in self.selection["geography"]["category_bindings"]
+        }
+        result = checkpoints.run_function(
             name="encode",
             group="package",
             operation=partial(
@@ -470,106 +439,159 @@ class Pipeline:
                 self.grid,
                 physical,
                 ownership,
-                self.selection['geography']['category_bindings'],
+                map_codes_by_entity_and_class,
                 output,
             ),
-            timing=self.timing,
+            timing=self.attempt.timing,
             inputs=inputs,
             outputs=[output],
         )
         return Path(result["directory"])
 
-    def color_map(self, final: Path) -> Path:
+    def save_map_modes(self, final: Path, division: DivisionReport) -> MapModesResult:
         """Save the legend and colors for each level of the assembled map.
+
+        Save the colors this build displays. The result also records what
+        the next build needs to decide if it can reuse those colors.
 
         Args:
             final: Directory with the final grid and cell counts.
+            division: Completed division receipts used to check color reuse.
 
         Returns:
-            Path to the build's map mode snapshot.
+            Snapshot path, coloring settings, and division checksums by view.
         """
         output = self.out / "map-modes.json"
-        return Path(
-            self.checkpoints.run_function(
-                "color-map",
-                "package",
-                partial(
-                    write_map_modes,
-                    final,
-                    self.grid,
-                    self.selection["geography"],
-                    self.cfg["display_colors"],
-                    output,
-                ),
-                timing=self.timing,
-                inputs=[
-                    *self.checkpoints.files.row_streams(final),
-                    self.checkpoints.files.pin(final / "report.json"),
-                    self.checkpoints.files.pin(self.out / "input-selection.json"),
-                    self.checkpoints.files.pin(self.saved_config),
-                ],
-                outputs=[output],
-            )
+        checkpoints = self.attempt.checkpoints
+        files = checkpoints.files
+        return checkpoints.run_function(
+            "color-map",
+            "package",
+            partial(
+                write_map_modes,
+                final,
+                self.grid,
+                self.selection["geography"],
+                self.cfg["display_colors"],
+                output,
+                division,
+                files,
+                reuse_from=None if self.recompute_division else self.reuse_from,
+            ),
+            timing=self.attempt.timing,
+            inputs=[
+                *files.row_streams(final),
+                files.pin(final / "report.json"),
+                files.pin(self.out / "input-selection.json"),
+                files.pin(self.out / "division/report.json"),
+                files.pin(self.saved_config),
+            ],
+            outputs=[output],
         )
 
-    def run(self) -> dict[str, Any]:
-        """Build the physical grid, ownership, final map codes and colors.
-
-        Write the finished run report or this attempt's failure report, then close.
+    def run(self) -> BuildReport:
+        """Run the build or verify and return its finished report.
 
         Returns:
             Build report with pinned inputs and outputs and stage timings.
         """
+        self._prepare_workspace()
+        with closing(RunLock(self.out / "run.lock")):
+            report_path = self.out / "report.json"
+            if report_path.exists():
+                return self._read_verified_finished_report(report_path)
+
+            self.attempt = open_run_attempt(self.out, resume=self.resume)
+            with closing(self.attempt.timing):
+                return self._run_build()
+
+    def _read_verified_finished_report(self, report_path: Path) -> BuildReport:
+        """Read a finished build's report and verify the files it describes.
+
+        Args:
+            report_path: The run's final report, written after the build succeeds.
+
+        Returns:
+            The saved build report after checking the configuration, timing log,
+            final map grid, and view metadata against the report's checksums.
+
+        Raises:
+            ValueError: The configuration or a finished output has changed.
+            OSError: A required file is missing or unreadable.
+        """
+        report: BuildReport = read_json(report_path)
+        if pin_file(self._config_path) != report["request"]:
+            raise ValueError("resume requires the original build configuration")
+        verify_anchor(report["timing_anchor"], self.out / TIMING_LOG)
+        final = report["final"]
+        verify_pins(
+            [final["rows"], final["runs"], final["report"], report["map_modes"]]
+        )
+        return report
+
+    def _run_build(self) -> BuildReport:
+        """Prepare the inputs and build the physical grid, ownership, and final map.
+
+        Write the finished run report or this attempt's failure report.
+
+        Returns:
+            Build report with pinned inputs and outputs and stage timings.
+        """
+        attempt = self.attempt
+        timing = attempt.timing
+        files = attempt.checkpoints.files
         try:
-            if (self.out / "report.json").exists():
-                report = read_json(self.out / "report.json")
-                verify_pins([*report["final"].values(), report["map_modes"]])
-                self.timing.verify_report(report)
-                return report
-            with stage_context(self.cancelled):
-                with self.timing.stage("physical"):
+            with cancellation_context(self.cancelled):
+                with timing.stage("setup"):
+                    save_attempt_code_snapshot(attempt.directory)
+                    self._prepare_build_inputs()
+                    for receipt in attempt.completed_checkpoints:
+                        attempt.checkpoints.verify_checkpoint_files(receipt)
+                with timing.stage("physical"):
                     physical = self.physical()
                     physical_inputs = [
-                        *self.checkpoints.files.row_streams(physical),
-                        self.checkpoints.files.pin(physical / "report.json"),
+                        *files.row_streams(physical),
+                        files.pin(physical / "report.json"),
                     ]
-                with self.timing.stage("division"):
-                    ownership = self.divide(physical)
-                with self.timing.stage("package"):
-                    final = self.package(physical, ownership)
-                    modes = self.color_map(final)
-                with self.timing.stage("verification"):
-                    self.checkpoints.files.verify(physical_inputs)
+                with timing.stage("division"):
+                    division = self.divide(physical)
+                with timing.stage("package"):
+                    final = self.encode_map(physical, Path(division["directory"]))
+                    map_modes = self.save_map_modes(final, division)
+                    modes = Path(map_modes["path"])
+                with timing.stage("verification"):
+                    files.verify(physical_inputs)
                     if sha256_file(self.saved_config) != self.config_pin["sha256"]:
                         raise ValueError(
                             "saved build configuration changed during pipeline"
                         )
-                    final_pins = {
-                        key: pin_file(final / name)
-                        for key, name in [
-                            ("rows", "rows.u32le"),
-                            ("runs", "runs.u32le"),
-                            ("report", "report.json"),
-                        ]
+                    final_pins: FinalMapPins = {
+                        "rows": files.pin(final / "rows.u32le"),
+                        "runs": files.pin(final / "runs.u32le"),
+                        "report": files.pin(final / "report.json"),
                     }
-                    modes_pin = self.checkpoints.files.pin(modes)
+                    modes_pin = files.pin(modes)
                     if self.save_colors_to_neon:
+                        # Write the RGBs in this build's snapshot, whether
+                        # they came from an earlier build or were generated here.
                         with (
-                            self.timing.measure("verification", "save-colors"),
+                            timing.measure("verification", "save-colors"),
                             connect_neon() as database,
                         ):
                             save_generated_colors(database, read_json(modes))
-            result = {
+            result: BuildReport = {
                 "schema": "worldatlas-end-to-end-report-v3",
                 "status": "complete",
                 "request": self.config_pin,
                 "runner": pin_file(__file__),
                 "original_run_identity": pin_file(self.out / "run-identity.json"),
-                **self.timing.report_fields(),
+                **timing.report_fields(),
                 "physical_directory": str(physical),
                 "physical_outputs": physical_inputs,
                 "final": final_pins,
                 "map_modes": modes_pin,
+                "coloring_policy": map_modes["coloring_policy"],
+                "color_ownership_sha256": map_modes["color_ownership_sha256"],
             }
             if self.physical_reuse is not None:
                 result["physical_reuse"] = self.physical_reuse
@@ -577,16 +599,14 @@ class Pipeline:
             return result
         except BaseException:
             write_json(
-                self.attempt_dir / "failure.json",
+                attempt.directory / "failure.json",
                 {
                     "schema": "worldatlas-end-to-end-failure-v1",
                     "status": "incomplete",
-                    "stages": self.timing.summary(),
+                    "stages": timing.summary(),
                 },
             )
             raise
-        finally:
-            self.close()
 
 
 def main() -> None:

@@ -34,6 +34,13 @@ class FeatureResult(TypedDict):
     timing: ImportTiming
 
 
+class LineResult(TypedDict):
+    """Identify a saved line and report how many vertices it contains."""
+
+    feature_id: str
+    vertices: int
+
+
 def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
     """Save one construction batch while its recipe is locked for reading.
 

@@ -19,7 +19,7 @@ Supply `--work-dir` and an output directory for every build. The builder creates
 | Option | When to use it |
 | --- | --- |
 | `--divide PARENT_ID` | Optional. By default, divide every parent with rules in the saved selection. Supply a parent entity ID to run only its division and the ancestor divisions it needs. For example, `--divide 0` divides World into continents. Repeat the option to select several parents. |
-| `--reuse-from PREVIOUS_RUN` | Use an earlier physical grid whose report points to its saved settings. The grid and physical input settings must match. The builder verifies the row-run files and their report. It also reuses compatible divisions. An edit confined to the later water stages can reuse the earlier assignments, including any water claimed by an explicit area or boundary rule in those earlier stages. |
+| `--reuse-from PREVIOUS_RUN` | Use an earlier physical grid when its grid and physical input settings match. The builder verifies the row-run files and their report. It also reuses complete divisions, merged rule groups, or individual rule claims whose inputs match. |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
 | `--resume` | Continue an interrupted build using its saved selection and options. Pass the original config, output directory, and `--work-dir`. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
 | `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. The build saves its colors locally and skips updating Neon. To rebuild a release, use its restored configuration, selection and captured code. |
@@ -68,16 +68,8 @@ Source imports save the coordinates of boundaries, areas and reference points in
 | Prepare | Build configuration and working Neon records or a saved selection | Saved geography and the resolved sources and settings for the physical build. |
 | Build the physical grid | Coastline polygons, inland-water polygons and grid settings | A land/water grid. A cell is land if it falls inside the coastline mask and outside the inland-water mask. |
 | Divide each parent | The land/water grid, the parent’s cells and its rules | An entity ID for each cell, using the most detailed division that was built. |
-| Package | The assembled ownership grid, physical grid, and reserved display colors | Final map codes, counts, and the per-level legends with generated RGBs. The release command packages these outputs separately. |
+| Encode and color (`package` in timing reports) | The assembled ownership grid, physical grid, and reserved display colors | Final map codes, counts, and the per-level legends with generated RGBs. The release command packages these outputs separately. |
 | Verify | Final map files and input checksums | The completed run report with final file checksums and timings. A build that read its inputs from Neon also updates the catalog's generated colors. |
-
-### Coloring the finished map
-
-Coloring runs after all selected subdivisions have been assembled. It detects which land labels and water lie within 2° on the flat map, measured between full-resolution cell centers. The search keeps runs along coasts and inland borders, compares only nearby tiles, and wraps longitude at the antimeridian. One pair of cells within the cutoff is enough to make the labels neighbors.
-
-The builder uses those pairs at every displayed level. Two subcontinents can influence each other's colors even when they have different parent continents. All water supplies the same blue. Land unbuilt at the selected level appears gray and stays out of the color calculation. `display_colors` in the build request supplies both reserved RGBs. The picker keeps candidate land colors with at least 85% of the best contrast against nearby colors, then chooses the one most distinct from the land colors already in that view. [Color selection code](display/colors.py)
-
-Each completed build keeps its land colors in `map-modes.json`. Builds that load inputs from Neon also save the same land colors in `geographic_entities.color_rgb`. Water-only entities leave that column blank and use the build's shared water blue for both cells and legend swatches. A later build can replace the saved land colors. Release packaging always takes colors from the build it is packaging.
 
 ### Dividing the hierarchy
 
@@ -89,7 +81,7 @@ Each parent supplies its own rules. The builder uses the same step order for eve
 
 - **Choose where the rule applies.** A `scope_area` polygon defines an area. A `scope_component` point selects the connected land or water component that contains it. The rule combines all its selectors. With no selectors, it uses the whole parent.
 - **Choose how to assign the territory.** `assign_area` gives the selected territory to one child. `divide_area` cuts the scope into pieces using boundary lines. A label point in each piece identifies the child that owns it.
-- **Choose the unit.** A cell-based rule can split an island. A component-based area rule selects an entire island when the polygon covers more than half its cells. A component-based division gives the whole island to the child whose labelled piece contains more than half its cells. The build raises an error if an eligible component has no majority.
+- **Choose the unit.** A cell-based rule can split an island. A component-based area rule selects an entire island when the polygon covers more than half its cells. A component-based division counts cells by child across all labelled pieces and gives the whole island to the child with more than half its cells. The build raises an error if an eligible component has no majority.
 - **Filter the cells the rule can claim.** `physical_class` limits claims to land, water or both. `unassigned_only` limits claims to cells still without an owner when that step begins.
 
 | Order | Rule operations | Calculation |
@@ -97,13 +89,13 @@ Each parent supplies its own rules. The builder uses the same step order for eve
 | 1 | Explicit `assign_area` and `divide_area` | Apply area and boundary rules. Area rules name one child. Boundary rules cut the scope and use points to label the resulting faces. |
 | 2 | Land or mixed `assign_area` and `divide_area` with `unassigned_only` | Fill unassigned cells within each rule’s scope. |
 | 3 | `nearest_land` | Assign each remaining land component to the owner of the nearest reference shore. Reference points identify which components supply those shores. Check that every land cell has an owner. |
-| 4 | `nearest_coastal_water` and `nearest_basin_water` | Assign coastal water to its nearest eligible shore within the configured limit of 22,224 m. For a named basin, use only the shores of owners that border it. Both operations use the same land assignments. |
+| 4 | `nearest_coastal_water` and `nearest_basin_water` | Assign coastal water to its nearest eligible shore within the rule's cutoff. The World rule uses 22,224 m. For a named basin, use only the shores of owners that border it. Both operations use the same land assignments. |
 | 5 | Water `assign_area` and `divide_area` with `unassigned_only` | Use polygons or boundary lines to assign remaining water. At World, the four ocean rules claim water inside S-130 polygons that connects through remaining water to a rule’s `connected_to` point. |
 | 6 | `nearest_water` | Assign any remaining water in the rule’s scope to the owner of the nearest eligible shore. At World, this fills the pockets left by the ocean rules. Check that every cell in the parent has an owner. |
 
 Rules within a step can run in parallel because they all read the same starting assignments. The builder merges their claims before the next step. If two rules claim the same cell, they must agree on its owner. The builder also checks that the owner can contain that cell’s physical class.
 
-A shore cell is a land cell that shares an edge with a water cell. The builder measures WGS84 distances between cell centres. The smaller distance wins. Exact ties follow map-code order. [Division guide](division/README.md) · [Water guide](water/README.md)
+A shore cell is a land cell that shares an edge with a water cell. The builder measures WGS84 distances between cell centres. The smaller distance wins. In an exact tie, the lower entity ID wins. [Division guide](division/README.md) · [Water guide](water/README.md)
 
 #### Which steps carry over to finer divisions?
 
@@ -113,6 +105,10 @@ A shore cell is a land cell that shares an edge with a water cell. The builder m
 - **Step 4. Coastal and basin water.** Use shore ownership when it should determine the assignment of nearby water or a named basin. The basin can be inland, such as a lake with shores in several children.
 - **Step 5. Water areas and boundaries.** Use an explicit polygon or boundary line for water that still needs an owner. The four S-130 ocean assignments are specific to World → continents. The same operation could divide a water-only parent such as the Pacific Ocean.
 - **Step 6. Remaining water by shore.** Use the nearest eligible shore for water that remains unassigned. Skip this step when the earlier rules cover all water or the parent contains only land.
+
+### Coloring the finished map
+
+After encoding the final grid, the builder saves a legend, a map-code lookup, and colors for each built geographic level. Compatible earlier builds can supply saved colors. [Map views, colors, and reuse](display/README.md)
 
 ### Reading the output
 
@@ -131,8 +127,13 @@ Each layer has its own pair of files. The physical grid stores land or water. Th
 | `physical-build-config.json` | Lets the standalone physical command read the grid, coastline settings, and inland-water settings and file pins from one file. |
 | `physical/` | Keeps the coastline mask, inland-water masks and combined physical grid so rasterization can resume and later builds can reuse the grid. |
 | `division/parent-{ID}/` | Keeps calculations together for each parent. For example, World uses `division/parent-0/`. |
+| `division/empty/` | Holds the compact empty ownership grid shared by all parent calculations. |
+| `division/report.json` | Lists which parents were divided and where to find the assembled ownership grid. |
+| `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
+| `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. Its grid layers also omit outer empty rows. |
+| `division/parent-{ID}/temporary/` | Holds shared grids and their checkpoints so resume can use them. The builder deletes this directory after saving the parent’s `result.json`. |
 | `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. |
-| `division/parent-{ID}/result.json` | Records where the parent’s direct-child ownership grid lives so the builder can resume after a completed division. A reused result can point to an earlier run. |
+| `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Ownership assembled after all selected subdivisions. A World-only build uses World’s result directly. |
 | `final/` | The finished map grid, encoded as map codes. |
 | `final/report.json` | Counts the cells using each map code. The builder uses the counts to make the legends. |
@@ -141,19 +142,13 @@ Each layer has its own pair of files. The physical grid stores land or water. Th
 | `attempts/` | Records the code and runtime for each run attempt. Release staging uses these records to package the code needed for replay. |
 | `checkpoints/` | Records inputs and outputs for completed steps so resume can verify and reuse them. |
 | `checkpoints/{STEP}/complete.json` | Stores the task's return value and the checksums needed to reuse it. The builder writes it after the task and its output checks finish. |
-| `checkpoints/{STEP}/attempt-{ID}/error.log` | The traceback for a failed step, kept beside that attempt’s checkpoint. |
+| `checkpoints/{STEP}/attempt-{ID}/admitted.json` | Records what the task started with. The builder removes the record after saving `complete.json` for that attempt. |
+| `checkpoints/{STEP}/attempt-{ID}/error.log` | The traceback for a failed task, kept beside its admission record. |
 | `timing-events.jsonl` | Keeps timing events as work runs so totals can be reconstructed after an interruption. |
-| `attempts/{ATTEMPT_ID}/failure.json` | Summarizes progress and timing when this attempt ends with a caught error or interruption. |
-| `preserved/` | Holds files moved aside before a retry, for debugging only. Resume ignores this directory. |
+| `attempts/{ATTEMPT_ID}/failure.json` | Summarizes progress and timing if a caught error or interruption stops the build after setup. Setup failures are recorded in the timing log. |
 | `run.lock` | Prevents two builders from writing to the same run at once. |
 
-**Timing.** If two rules run during the same ten seconds, those ten seconds count once toward the stage total. The report lists download time separately and counts only time while the build is running. If the build stops before recording when a task ended, the report gives the minimum time it can account for.
-
-The [timing recorder](execution/timing.py) measures every stage in the same log. The same checkpoint runner saves raster tasks, division work and final encoding. The [standalone physical command](physical/README.md#how-it-works) uses these tools in its own output directory.
-
-**Code snapshots.** Each attempt saves its WorldAtlas code and setup files in `attempts/{ATTEMPT_ID}/source-code.json.gz`. Its `producer.json` records the checksum. If you edit the code between attempts, resume can reuse verified outputs from the old code and run the unfinished steps with the new code. Release staging keeps each snapshot. [Archived code](../map_releases/README.md#archived-code)
-
-**Stopping and resuming.** Press Ctrl+C to stop a build. Continue from verified checkpoints with the `--resume` command described above. If a rule fails, the builder cancels queued rules in that group and asks running rules to stop between batches. To continue a run saved by the earlier checkpoint format, use its original code. Completed runs can still supply grids through `--reuse-from`.
+See how the builder verifies checkpoints, measures time, and saves code for replay. [Build execution and resume](execution/README.md)
 
 ## GDAL and release replays
 
@@ -165,7 +160,7 @@ To reproduce an existing release byte for byte, follow the map-building instruct
 
 ### Where to start
 
-Start with `build.py`. Its `main()` reads the command options, and `Pipeline.run()` runs the build from input files to finished map. [Build entry point](build.py)
+Start with `build.py`. Its `main()` reads the command options. `Pipeline.run()` opens the workspace, runs setup and the build stages, and releases the run lock when the attempt ends. [Build entry point](build.py)
 
 | Code | What it does |
 | --- | --- |
@@ -173,16 +168,15 @@ Start with `build.py`. Its `main()` reads the command options, and `Pipeline.run
 | [`physical/`](physical/README.md) | Turns coastline and inland-water polygons into the land/water grid. |
 | [`division/hierarchy.py`](division/hierarchy.py) | Runs the selected parent divisions in order, starting at World. Reuses earlier divisions when their inputs match. |
 | [`division/`](division/README.md) | Runs the rules for one parent, merges the assignments and checks that each cell has an owner. |
-| [`land/`](land/README.md) | Finds connected pieces of land and supplies the tools for assigning islands by distance. |
+| [`land/`](land/README.md) | Assigns land components, such as islands, by distance to selected shores. |
 | [`water/`](water/README.md) | Finds shores and identifies which land owners border a basin. |
 | [`division/encoding.py`](division/encoding.py) | Combines ownership and land/water to write the final map codes. |
-| [`display/modes.py`](display/modes.py) | Builds and saves the category lookup and legend for each view. |
-| [`display/neighbors.py`](display/neighbors.py) | Finds nearby labels on the full grid. |
+| [`display/`](display/README.md) | Builds the category lookup, colors, and legend for each view. |
 | [`compare.py`](compare.py) | Compares a completed build with a release and writes the results to a separate directory. |
 | [`core/comparison.py`](core/comparison.py) | Compares every cell in two finished maps and records the locations and counts of changed assignments. |
-| [`core/`](core/) | Shared code for cell coordinates, shapes and row-run files. |
-| [`execution/`](execution/) | Saves progress for resume, records timing and captures the code used for each attempt. |
-| [`worldatlas/shared/files.py`](../shared/files.py) | Reads, verifies and writes local files for map building and release staging. |
+| [`core/`](core/README.md) | Shared code for cell coordinates, shapes, connected components and row-run files. |
+| [`execution/`](execution/README.md) | Saves progress for resume, records timing and captures the code used for each attempt. |
+| [`worldatlas/shared/`](../shared/README.md) | Opens connections and reads, verifies, and writes files for builds and releases. |
 
 ### Run the tests
 

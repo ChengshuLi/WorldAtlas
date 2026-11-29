@@ -4,12 +4,13 @@ import time
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
+from typing import Literal, TypedDict, cast
 
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.rle import open_grid, overlay, row
+from worldatlas.map_build.core.rle import open_grid, overlay
+from worldatlas.map_build.inputs.configuration import GridSettings
 from worldatlas.map_build.inputs.selection_types import MapCodeBinding
 from worldatlas.shared.files import sha256_file, write_json
 
@@ -81,6 +82,20 @@ def comparable_codes(
     return translated[indices]
 
 
+class ComparisonReport(TypedDict):
+    """Describe changed cells, the compared files, and the change record layout."""
+
+    grid: GridSettings
+    changed_cells: int
+    compared_by: Literal["map_code", "entity_and_physical_class"]
+    pair_counts: dict[str, int]
+    changed_bounds: list[int] | None
+    byte_identical: bool
+    input_sha256: dict[str, dict[str, str]]
+    elapsed_seconds: float
+    change_record_fields: list[str]
+
+
 def compare(
     candidate: Path | str,
     reference: Path | str,
@@ -91,7 +106,7 @@ def compare(
     candidate_sha256: dict[str, str],
     reference_bindings: Iterable[MapCodeBinding] | None = None,
     candidate_bindings: Iterable[MapCodeBinding] | None = None,
-) -> dict[str, Any]:
+) -> ComparisonReport:
     """Compare every cell in two grids and write the changed spans.
 
     Args:
@@ -133,8 +148,8 @@ def compare(
         directory.mkdir()
         with (directory / "changes.u32le").open("xb") as stream:
             for y in range(grid.height):
-                reference_row = row(old, y, grid.width)
-                candidate_row = row(new, y, grid.width)
+                reference_row = old.row(y)
+                candidate_row = new.row(y)
                 records = []
                 if not (
                     np.array_equal(reference_row[0], candidate_row[0])
@@ -173,8 +188,8 @@ def compare(
     }
     if after != before:
         raise ValueError("grid input changed during comparison")
-    result = {
-        "grid": vars(grid),
+    result: ComparisonReport = {
+        "grid": cast(GridSettings, vars(grid)),
         "changed_cells": changed,
         "compared_by": "map_code"
         if reference_bindings is None

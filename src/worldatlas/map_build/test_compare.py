@@ -72,7 +72,7 @@ class CompareCommandTests(unittest.TestCase):
             pin = self.store(
                 f"release/{path.name}.gz", gzip.compress(path.read_bytes())
             )
-            self.streams.append((name, pin, sha256_file(path)))
+            self.streams.append(releases.ReleaseStream(name, pin, sha256_file(path)))
         self.config = {
             **vars(self.grid),
             "categories": [{"id": 10, "entity_id": 1, "physical_class": "land"}],
@@ -146,7 +146,9 @@ class CompareCommandTests(unittest.TestCase):
         for name, pin, decoded_hash in self.streams:
             (self.root / "inputs" / pin["sha256"] / Path(pin["r2_key"]).name).unlink()
             reissued.append(
-                (name, {**pin, "r2_key": f"another/{name}.u32le.gz"}, decoded_hash)
+                releases.ReleaseStream(
+                    name, {**pin, "r2_key": f"another/{name}.u32le.gz"}, decoded_hash
+                )
             )
         self.release_assets.return_value = (reissued, self.config_pin)
         second = command.compare_release(
@@ -205,7 +207,7 @@ class CompareCommandTests(unittest.TestCase):
 
     def test_invalid_decoded_stream_leaves_no_cached_file(self):
         name, pin, _ = self.streams[0]
-        self.streams[0] = (name, pin, "0" * 64)
+        self.streams[0] = releases.ReleaseStream(name, pin, "0" * 64)
         with self.assertRaisesRegex(
             ValueError, "decoded reference stream hash mismatch"
         ):

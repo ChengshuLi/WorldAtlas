@@ -102,19 +102,27 @@ def main() -> int:
     args = parser.parse_args()
     selected = (args.suite,) if args.suite else tuple(SUITES)
     needs_database = any(SUITES[name] for name in selected)
-    if (
-        needs_database
-        and subprocess.run(
-            [
-                sys.executable,
-                '-m',
+    if needs_database:
+        for module, filename in (
+            (
                 'worldatlas.source_imports.shared.contracts',
-                str(ROOT / 'database/schema/construction_contracts.sql'),
-                '--check',
-            ]
-        ).returncode
-    ):
-        return 1
+                'construction_contracts.sql',
+            ),
+            (
+                'worldatlas.map_build.division.database_contracts',
+                'geographic_rule_contracts.sql',
+            ),
+        ):
+            if subprocess.run(
+                [
+                    sys.executable,
+                    '-m',
+                    module,
+                    str(ROOT / 'database/schema' / filename),
+                    '--check',
+                ]
+            ).returncode:
+                return 1
     # Keep the socket path short enough for macOS. Python fixtures use
     # their ordinary temporary directories independently of the server.
     with tempfile.TemporaryDirectory(prefix='worldatlas-tests-', dir='/tmp') as temp:

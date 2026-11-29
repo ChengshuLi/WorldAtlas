@@ -8,13 +8,19 @@ from typing import TypedDict, cast
 
 from pydantic import TypeAdapter
 
-from worldatlas.map_build.execution.code_archive import restore_source, source_files
+from worldatlas.map_build.execution.code_archive import (
+    SourceArchive,
+    restore_source,
+    source_files,
+)
+from worldatlas.map_build.execution.runtime import BuildProducer
 from worldatlas.map_build.inputs.configuration import (
     BuildConfiguration,
     RawFileReference,
     iter_physical_source_files,
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection
+from worldatlas.map_build.reports import BuildReport, RunIdentity
 from worldatlas.shared.files import SHA256_PATTERN, JSONValue, json_bytes
 
 FILENAME = "inputs.json.gz"
@@ -23,16 +29,28 @@ REPLAY_FILES = ("configuration", "selection", "run", "report")
 RAW_FILE_REFERENCE = TypeAdapter(RawFileReference)
 
 
-class ReleaseInputs(TypedDict):
+class ArchivedAttempt(BuildProducer):
+    """Include an attempt's directory name alongside its captured provenance."""
+
+    attempt_id: str
+
+
+class ArchivedRun(RunIdentity):
+    """Include every build attempt in the archived run identity."""
+
+    attempts: list[ArchivedAttempt]
+
+
+class ReleaseInputs[Run: JSONValue, Report: JSONValue](TypedDict):
     """Record a completed build and the code needed to replay it."""
 
     schema: str
     release_id: str
     configuration: BuildConfiguration
     selection: BuildSelection
-    run: dict[str, JSONValue]
-    report: dict[str, JSONValue]
-    source_code: dict[str, dict[str, JSONValue]]
+    run: Run
+    report: Report
+    source_code: dict[str, SourceArchive]
 
 
 def validate_replay_sources(
@@ -65,9 +83,9 @@ def write_inputs(
     release_id: str,
     configuration: BuildConfiguration,
     selection: BuildSelection,
-    run: dict[str, JSONValue],
-    report: dict[str, JSONValue],
-    source_code: dict[str, dict[str, JSONValue]],
+    run: ArchivedRun,
+    report: BuildReport,
+    source_code: dict[str, SourceArchive],
 ) -> None:
     """Write the completed build's inputs and code as gzip-compressed JSON.
 
@@ -83,7 +101,7 @@ def write_inputs(
     Raises:
         FileExistsError: The destination file already exists.
     """
-    content = ReleaseInputs(
+    content: ReleaseInputs[ArchivedRun, BuildReport] = ReleaseInputs(
         schema=SCHEMA,
         release_id=release_id,
         configuration=configuration,
@@ -97,7 +115,9 @@ def write_inputs(
         output.write(gzip.compress(json_bytes(content), compresslevel=6, mtime=0))
 
 
-def read_inputs(raw: bytes, release_id: str) -> ReleaseInputs:
+def read_inputs(
+    raw: bytes, release_id: str
+) -> ReleaseInputs[dict[str, JSONValue], dict[str, JSONValue]]:
     """Read the frozen inputs for one release.
 
     Args:
@@ -126,10 +146,13 @@ def read_inputs(raw: bytes, release_id: str) -> ReleaseInputs:
         or not content["source_code"]
     ):
         raise ValueError("input archive requires a complete build and captured code")
-    return cast(ReleaseInputs, content)
+    return cast(ReleaseInputs[dict[str, JSONValue], dict[str, JSONValue]], content)
 
 
-def restore_inputs(content: ReleaseInputs, output: Path | str) -> None:
+def restore_inputs(
+    content: ReleaseInputs[dict[str, JSONValue], dict[str, JSONValue]],
+    output: Path | str,
+) -> None:
     """Save the archived build records and unpack its code into a new directory.
 
     Args:

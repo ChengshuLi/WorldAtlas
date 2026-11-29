@@ -1,279 +1,248 @@
-"""Conservative WGS84 certificates from complete tiles and real seed witnesses."""
-
-from __future__ import annotations
+"""Use sampled shore cells and occupied tiles to check candidate owners."""
 
 import math
-from collections.abc import Collection, Sequence
+from collections import defaultdict
+from collections.abc import Sequence
+from typing import NamedTuple
 
 import numpy as np
-from numpy.typing import ArrayLike
 
 # SciPy publishes the compiled tree without type information.
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS as M_MIN
-from worldatlas.geodesy.wgs84 import geodesic_distances, unit_sphere
+from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances, unit_sphere
 from worldatlas.map_build.core.distances import (
     CHORD_BOUND_ROUNDING,
     DISTANCE_BOUND_ROUNDING_METRES,
 )
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.land.reference_index import ShoreTileGeometry
 
 
-class CertificateIndex:
-    """Use conservative distance bounds to prove a component's likely owner."""
+class _OwnerTileBounds(NamedTuple):
+    """Store an owner's tile centres and their largest angular radius."""
+
+    center_tree: cKDTree
+    max_angular_radius: float
+
+
+def _index_tile_bounds(
+    geometry: ShoreTileGeometry,
+) -> dict[int, _OwnerTileBounds]:
+    """Build one tree of occupied tile centres per shore owner.
+
+    Args:
+        geometry: Centres, radii, and owner IDs for the occupied tiles.
+
+    Returns:
+        Owner entity IDs mapped to trees of unit-sphere tile centres and
+        maximum tile radii in radians.
+    """
+    tile_positions_by_owner: dict[int, list[int]] = defaultdict(list)
+    for tile_position, owner_entity_ids in enumerate(geometry.owner_entity_ids_by_tile):
+        for owner_entity_id in owner_entity_ids:
+            tile_positions_by_owner[owner_entity_id].append(tile_position)
+
+    return {
+        owner_entity_id: _OwnerTileBounds(
+            cKDTree(geometry.unit_sphere_centers[tile_positions]),
+            float(geometry.angular_radii[tile_positions].max()),
+        )
+        for owner_entity_id, tile_positions in tile_positions_by_owner.items()
+    }
+
+
+class ShoreTileBoundsIndex:
+    """Find candidate owners, measure shore distances, and check competitors."""
 
     def __init__(
         self,
-        width: int,
-        height: int,
-        step: float,
-        north: float,
-        tiles: Sequence[tuple[int, int, Collection[int]]],
-        reps: ArrayLike,
-        tile_cells: int = 1024,
-        refinement: CertificateIndex | None = None,
+        grid: Grid,
+        sampled_shore_cells: np.ndarray,
+        tile_geometry_by_size: Sequence[ShoreTileGeometry],
     ) -> None:
-        """Prepare per-category indexes over occupied shore tiles and sampled cells.
+        """Index the shore samples once and each tile size separately.
 
         Args:
-            width: Grid width in cells.
-            height: Number of grid rows.
-            step: Angular size of one cell in degrees.
-            north: Latitude of the top edge in degrees.
-            tiles: (tile_row, tile_column, codes) for each occupied tile.
-            reps: N-by-3 records of (row, column, code) for actual shore cells.
-            tile_cells: Side length of a tile in cells.
-            refinement: Optional finer index for cases the coarse one cannot
-                resolve.
-        """
-        if (
-            type(width) is not int
-            or type(height) is not int
-            or width < 2
-            or height < 1
-            or not math.isfinite(step)
-            or step <= 0
-            or step != 360 / width
-            or north > 90
-            or north - height * step < -90
-        ):
-            raise ValueError('invalid global grid')
-        if type(tile_cells) is not int or tile_cells < 1:
-            raise ValueError('tile size must be a positive integer')
-        self.w = width
-        self.h = height
-        self.step = step
-        self.north = north
-        self.C = tile_cells
-        self.refinement = refinement
-        if refinement is not None and (
-            not isinstance(refinement, CertificateIndex)
-            or (refinement.w, refinement.h, refinement.step, refinement.north)
-            != (width, height, step, north)
-        ):
-            raise ValueError('invalid certificate refinement')
-        self.trees = {}
-        self.radii = {}
-        self.reptrees = {}
-        self.repcoords = {}
-        rep = np.asarray(reps, dtype=np.int64)
-        if (
-            rep.ndim != 2
-            or rep.shape[1] != 3
-            or not len(rep)
-            or np.any(
-                (rep[:, 0] < 0)
-                | (rep[:, 0] >= height)
-                | (rep[:, 1] < 0)
-                | (rep[:, 1] >= width)
-                | (rep[:, 2] <= 0)
-                | (rep[:, 2] >= 2**32)
-            )
-        ):
-            raise ValueError('invalid representatives')
-        self.codes = tuple(map(int, np.unique(rep[:, 2])))
-        if refinement is not None and refinement.codes != self.codes:
-            raise ValueError("certificate categories differ")
-        for code in self.codes:
-            positions = []
-            rad = []
-            for ty, tx, codes in tiles:
-                if code not in codes:
-                    continue
-                if type(ty) is not int or type(tx) is not int or ty < 0 or tx < 0:
-                    raise ValueError('invalid tile')
-                y0 = ty * tile_cells
-                y1 = min(height, y0 + tile_cells)
-                x0 = tx * tile_cells
-                x1 = min(width, x0 + tile_cells)
-                if y0 >= y1 or x0 >= x1:
-                    raise ValueError('tile outside grid')
-                positions.append(
-                    (north - (y0 + y1) * step / 2, -180 + (x0 + x1) * step / 2)
-                )
-                rad.append(((y1 - y0) + (x1 - x0)) * step * math.pi / 360)
-            if not positions:
-                raise ValueError('missing category tile')
-            pos = np.asarray(positions)
-            self.trees[code] = cKDTree(unit_sphere(pos[:, 0], pos[:, 1]))
-            self.radii[code] = max(rad)
-            if refinement is None:
-                v = rep[rep[:, 2] == code]
-                coords = np.column_stack(
-                    (north - (v[:, 0] + 0.5) * step, -180 + (v[:, 1] + 0.5) * step)
-                )
-                self.repcoords[code] = coords
-                self.reptrees[code] = cKDTree(unit_sphere(coords[:, 0], coords[:, 1]))
-        if refinement is not None:
-            self.repcoords = refinement.repcoords
-            self.reptrees = refinement.reptrees
-
-    def witnesses(
-        self, rows: ArrayLike, cols: ArrayLike, hints: ArrayLike
-    ) -> tuple[np.ndarray, np.ndarray]:
-        """Find real reference cells that give upper bounds on the closest distance.
-
-        Args:
-            rows: Query row indices.
-            cols: Corresponding column indices.
-            hints: Candidate owner for each query.
-
-        Returns:
-            (upper, chosen). Upper is a 1-D float array in metres and chosen
-            is an N-by-2 array of (latitude, longitude) for the reference cells.
-        """
-        rows = np.asarray(rows, dtype=np.int64)
-        cols = np.asarray(cols, dtype=np.int64)
-        hints = np.asarray(hints, dtype=np.int64)
-        if (
-            rows.ndim != 1
-            or len(rows) != len(cols)
-            or len(rows) != len(hints)
-            or np.any(
-                (rows < 0)
-                | (rows >= self.h)
-                | (cols < 0)
-                | (cols >= self.w)
-                | ~np.isin(hints, self.codes)
-            )
-        ):
-            raise ValueError('invalid query witnesses')
-        lat = self.north - (rows + 0.5) * self.step
-        lon = -180 + (cols + 0.5) * self.step
-        xyz = unit_sphere(lat, lon)
-        upper = np.full(len(rows), np.nan)
-        chosen = np.empty((len(rows), 2), dtype=float)
-        for code in self.codes:
-            k = np.flatnonzero(hints == code)
-            if not len(k):
-                continue
-            _, ix = self.reptrees[code].query(xyz[k], k=1, workers=1)
-            p = self.repcoords[code][ix]
-            chosen[k] = p
-            upper[k] = geodesic_distances(lon[k], lat[k], p[:, 1], p[:, 0])
-        if not np.all(np.isfinite(upper)) or np.any(upper < 0):
-            raise ValueError('invalid WGS84 upper')
-        return upper, chosen
-
-    def certify_runs(
-        self,
-        rows: ArrayLike,
-        starts: ArrayLike,
-        ends: ArrayLike,
-        uppers: ArrayLike,
-        hints: ArrayLike,
-    ) -> np.ndarray:
-        """Check whether any other owner could win for these runs.
-
-        Args:
-            rows: Row of each query run.
-            starts: First column of each run.
-            ends: Exclusive end column of each run.
-            uppers: Known distance bounds in metres.
-            hints: Candidate owner for each run.
-
-        Returns:
-            Bool array marking runs whose hints beat every competing lower bound.
+            grid: Layout of the map cells.
+            sampled_shore_cells: N-by-3 array of (map row, map column, owner ID)
+                from the validated shore runs.
+            tile_geometry_by_size: Occupied tile geometry in largest-to-smallest
+                order. Each tile size covers the same shore cells.
 
         Raises:
-            ValueError: A run, distance bound, or candidate is invalid.
+            ValueError: There are no samples, or a tile layout covers different
+                owners from the samples.
         """
-        rows = np.asarray(rows, dtype=np.int64)
-        starts = np.asarray(starts, dtype=np.int64)
-        ends = np.asarray(ends, dtype=np.int64)
-        uppers = np.asarray(uppers, dtype=float)
-        hints = np.asarray(hints, dtype=np.int64)
-        n = len(rows)
-        if (
-            any(z.ndim != 1 or len(z) != n for z in (rows, starts, ends, uppers, hints))
-            or np.any(
-                (rows < 0)
-                | (rows >= self.h)
-                | (starts < 0)
-                | (starts >= ends)
-                | (ends > self.w)
-                | ~np.isin(hints, self.codes)
+        if not len(sampled_shore_cells):
+            raise ValueError("shore bounds need at least one sample")
+        self.grid = grid
+        sample_rows, sample_columns, sample_owner_entity_ids = sampled_shore_cells.T
+        sample_latitudes = grid.latitude(sample_rows)
+        sample_longitudes = grid.longitude(sample_columns)
+        sample_coordinates = np.column_stack((sample_latitudes, sample_longitudes))
+        sample_points = unit_sphere(sample_latitudes, sample_longitudes)
+        # Search all samples to pick a candidate, then only that owner's samples
+        # to find a distance to beat.
+        self._sample_owner_entity_ids = sample_owner_entity_ids
+        self._all_samples_tree = cKDTree(sample_points)
+        self.samples_by_owner: dict[int, tuple[np.ndarray, cKDTree]] = {}
+        for owner_entity_id in map(int, np.unique(sample_owner_entity_ids)):
+            owner_samples = sample_owner_entity_ids == owner_entity_id
+            self.samples_by_owner[owner_entity_id] = (
+                sample_coordinates[owner_samples],
+                cKDTree(sample_points[owner_samples]),
             )
-            or not np.all(np.isfinite(uppers))
-            or np.any(uppers < 0)
-        ):
-            raise ValueError('invalid runs or bound')
-        lat = self.north - (rows + 0.5) * self.step
-        lon = -180 + ((starts + ends - 1) / 2 + 0.5) * self.step
-        xyz = unit_sphere(lat, lon)
-        qr = (ends - starts - 1) * self.step * math.pi / 360
-        return self._certify_points(xyz, qr, uppers, hints)
 
-    def _certify_points(
-        self,
-        xyz: np.ndarray,
-        qr: np.ndarray,
-        uppers: np.ndarray,
-        hints: np.ndarray,
-        candidates: np.ndarray | None = None,
+        self.tile_bounds_by_size = tuple(
+            _index_tile_bounds(geometry) for geometry in tile_geometry_by_size
+        )
+        if any(
+            bounds_by_owner.keys() != self.samples_by_owner.keys()
+            for bounds_by_owner in self.tile_bounds_by_size
+        ):
+            raise ValueError("shore tiles and samples cover different owners")
+
+    def nearest_sample_owner_ids(
+        self, rows: np.ndarray, columns: np.ndarray
     ) -> np.ndarray:
-        # Only this method forwards candidate masks, after its own conservative
-        # bounds have ruled out every omitted category. Fine trees therefore never
-        # search the faraway continents already excluded by a cheap coarse tree.
-        """Reject competing categories using their nearest possible tile.
+        """Pick a starting owner per cell using the nearest shore sample on a sphere.
 
         Args:
-            xyz: N-by-3 unit-sphere positions for query centres.
-            qr: Angular radii of the query runs in radians.
-            uppers: Current bounds in metres.
-            hints: Candidate owners.
-            candidates: Optional query-by-category mask of remaining competitors.
+            rows: One map row per starting cell.
+            columns: Matching map columns.
 
         Returns:
-            Bool array marking queries for which the supplied owner is proven.
+            One uint32 candidate owner ID per starting cell, in input order.
         """
-        n = len(hints)
-        danger = np.zeros((n, len(self.codes)), dtype=bool)
-        for column, code in enumerate(self.codes):
-            selected = np.flatnonzero(
-                (hints != code) if candidates is None else candidates[:, column]
+        candidate_owner_entity_ids = np.empty(len(rows), dtype=np.uint32)
+        cells_per_batch = 8192
+        for first_cell_position in range(0, len(rows), cells_per_batch):
+            check_cancelled()
+            cell_batch = slice(
+                first_cell_position, first_cell_position + cells_per_batch
             )
-            if not len(selected):
+            starting_points = unit_sphere(
+                self.grid.latitude(rows[cell_batch]),
+                self.grid.longitude(columns[cell_batch]),
+            )
+            _, sample_positions = self._all_samples_tree.query(starting_points)
+            candidate_owner_entity_ids[cell_batch] = self._sample_owner_entity_ids[
+                sample_positions
+            ]
+        return candidate_owner_entity_ids
+
+    def distances_to_sampled_shores(
+        self,
+        rows: np.ndarray,
+        columns: np.ndarray,
+        candidate_owner_entity_ids: np.ndarray,
+    ) -> np.ndarray:
+        """Measure WGS84 distances to nearby samples of the candidate owners.
+
+        Args:
+            rows: One map row per query cell.
+            columns: Matching map columns.
+            candidate_owner_entity_ids: One sampled owner ID per query cell.
+
+        Returns:
+            One float distance in metres per query cell. The closest shore
+            cell of that owner can only be as far or closer.
+
+        Raises:
+            ValueError: A candidate has no samples or a distance is invalid.
+        """
+        latitudes = np.asarray(self.grid.latitude(rows))
+        longitudes = np.asarray(self.grid.longitude(columns))
+        query_points = unit_sphere(latitudes, longitudes)
+        distances = np.full(len(rows), np.nan)
+        for owner_entity_id, (
+            sample_coordinates,
+            sample_tree,
+        ) in self.samples_by_owner.items():
+            query_positions = np.flatnonzero(
+                candidate_owner_entity_ids == owner_entity_id
+            )
+            if not len(query_positions):
                 continue
-            chord, _ = self.trees[code].query(xyz[selected], k=1, workers=1)
-            limit = (
-                (uppers[selected] + DISTANCE_BOUND_ROUNDING_METRES) / M_MIN
-                + self.radii[code]
-                + qr[selected]
+            _, sample_positions = sample_tree.query(query_points[query_positions])
+            shore_latitudes, shore_longitudes = sample_coordinates[sample_positions].T
+            distances[query_positions] = geodesic_distances(
+                longitudes[query_positions],
+                latitudes[query_positions],
+                shore_longitudes,
+                shore_latitudes,
             )
-            danger[selected, column] = (limit >= math.pi) | (
-                chord
-                <= 2 * np.sin(np.minimum(math.pi, limit) / 2) + CHORD_BOUND_ROUNDING
+        if np.isnan(distances).any():
+            raise ValueError("missing sampled shore for a candidate owner")
+        return distances
+
+    def prove_run_owners(
+        self,
+        rows: np.ndarray,
+        start_columns: np.ndarray,
+        end_columns: np.ndarray,
+        distance_upper_bounds: np.ndarray,
+        candidate_owner_entity_ids: np.ndarray,
+    ) -> np.ndarray:
+        """Check if every competing shore is farther than the candidate's bound.
+
+        Args:
+            rows: One map row per query run.
+            start_columns: Matching inclusive start columns.
+            end_columns: Matching exclusive end columns.
+            distance_upper_bounds: One measured distance to beat per run, in metres.
+            candidate_owner_entity_ids: One candidate owner ID per run.
+
+        Returns:
+            One bool per run. True means every competing owner was ruled out.
+
+        Raises:
+            ValueError: A distance bound is invalid.
+        """
+        if not np.all(np.isfinite(distance_upper_bounds)) or np.any(
+            distance_upper_bounds < 0
+        ):
+            raise ValueError("invalid shore distance bound")
+
+        # Use signed columns so finding the centre cannot wrap in uint32.
+        center_columns = (start_columns.astype(np.int64) + end_columns - 1) / 2
+        query_centers = unit_sphere(
+            self.grid.latitude(rows), self.grid.longitude(center_columns)
+        )
+        query_angular_radii = (
+            (end_columns - start_columns - 1) * self.grid.step * math.pi / 360
+        )
+        angular_upper_bounds = (
+            distance_upper_bounds + DISTANCE_BOUND_ROUNDING_METRES
+        ) / MIN_RADIUS
+
+        owners_are_proven = np.ones(len(rows), dtype=bool)
+        for competing_owner in self.samples_by_owner:
+            query_positions = np.flatnonzero(
+                owners_are_proven & (candidate_owner_entity_ids != competing_owner)
             )
-        good = ~danger.any(axis=1)
-        if self.refinement is not None:
-            selected = np.flatnonzero(~good)
-            if len(selected):
-                good[selected] = self.refinement._certify_points(
-                    xyz[selected],
-                    qr[selected],
-                    uppers[selected],
-                    hints[selected],
-                    danger[selected],
+            for bounds_by_owner in self.tile_bounds_by_size:
+                if not len(query_positions):
+                    break
+                tile_bounds = bounds_by_owner[competing_owner]
+                chords, _ = tile_bounds.center_tree.query(
+                    query_centers[query_positions]
                 )
-        return good
+                # Include the whole query run and the whole tile around their centres.
+                angular_limits = (
+                    angular_upper_bounds[query_positions]
+                    + tile_bounds.max_angular_radius
+                    + query_angular_radii[query_positions]
+                )
+                chord_limits = (
+                    2 * np.sin(np.minimum(math.pi, angular_limits) / 2)
+                    + CHORD_BOUND_ROUNDING
+                )
+                query_positions = query_positions[
+                    (angular_limits >= math.pi) | (chords <= chord_limits)
+                ]
+            # A single possible competitor is enough to require an exact search.
+            owners_are_proven[query_positions] = False
+        return owners_are_proven

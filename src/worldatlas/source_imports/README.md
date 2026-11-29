@@ -34,7 +34,7 @@ Every construction cites cataloged raw sources. Figure traces and explicitly sto
 
 ## How it works
 
-[`shared/`](shared/) holds the recipe contracts, input acquisition, and storage workflow used by the import methods. Source imports and map building use [`worldatlas.source_assets`](../source_assets/README.md) for catalog lookup and verified downloads and [`worldatlas.geodesy.geojson`](../geodesy/geojson.py) for GeoJSON validation.
+[`shared/`](shared/) holds the recipe contracts, input acquisition, and storage workflow used by the import methods. Source imports and map building share catalog lookup, verified downloads, and GeoJSON validation. [Source assets](../source_assets/README.md) · [GeoJSON validation](../geodesy/README.md#validate-geojson)
 
 Each row in `atlas.construction_records` has an `id`, a `method`, a nonblank `basis` explaining the construction, and the method's named `arguments` in JSONB. The importer passes the arguments to the method. Imported geometry links to the construction by `construction_id`. Each map build freezes the recipes and their explanations along with the geometry and raw catalog records it used. Release archives retain those copies for replay.
 

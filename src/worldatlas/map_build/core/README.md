@@ -1,0 +1,40 @@
+# Shared map grid operations
+
+This package defines the map grid and how to read, write, group, divide, and compare its cells. Physical map building and geographic assignment share these operations. [Map build guide](../README.md)
+
+## Use
+
+Call these operations through the map builder. For example, a division rule uses the same component builder to find an island or group unassigned water. [Run a map build](../README.md#use)
+
+## How it works
+
+### Grid coordinates and saved rows
+
+A grid defines the map dimensions and the location of each cell centre. A layer stores values on that grid. It saves a stretch of identical cells as one run. For example, `(3, 17), (5, 1)` describes a five-cell row with land in columns 0 through 2 and water in columns 3 and 4. A separate index tells the reader where each row starts in the run file. [Grid coordinates](grid.py) · [Layer format](layers.py)
+
+### Connected components
+
+A component is a group of cells joined through shared edges. Cells on opposite sides of the map's east-west seam can share an edge. Cells that meet at a corner stay separate. The caller chooses which cells to group within the parent, such as land, water, or unassigned water. [Component builder](component_builder.py) · [Run joining](run_components.py)
+
+The component grid keeps the rows from the first occupied row through the last. Rows keep their original map positions, even if the grid starts partway down the map. Each saved run contains a start column, an exclusive end column, and a component ID. For example, `(3, 6, 12)` means columns 3 through 5 belong to component 12. [Component grid reader](component_grid.py)
+
+## Code and tests
+
+| File | Responsibility |
+| --- | --- |
+| [`grid.py`](grid.py) | Convert between map coordinates and grid positions, including across the longitude seam. |
+| [`physical_codes.py`](physical_codes.py) | Define the codes for land and water in the physical grid. |
+| [`rle.py`](rle.py) | Read row-run grids and line up runs from multiple layers. |
+| [`layers.py`](layers.py) | Merge assignment rows and write layer files and counts. |
+| [`component_builder.py`](component_builder.py) | Group touching cells and write a component grid. |
+| [`component_grid.py`](component_grid.py) | Read a component grid, find the component at a point, and count cells covered by polygons. |
+| [`run_components.py`](run_components.py) | Track which runs belong to the same component as they are joined. |
+| [`geometry.py`](geometry.py) | Find which grid cells a polygon covers. |
+| [`partition.py`](partition.py) | Split a grid area along boundary lines. |
+| [`distances.py`](distances.py) | Calculate shortest WGS84 distances between cell runs. |
+| [`tiles.py`](tiles.py) | Split runs at tile column boundaries. |
+| [`comparison.py`](comparison.py) | Find and count cells whose assignment changed between two finished maps. |
+
+The shared geodesy package documents coordinate validation, WGS84 distance helpers, and GDAL layers. [Geodesy guide](../../geodesy/README.md)
+
+Tests beside the code check wrapped coordinates, compact layer round trips, component connectivity, boundary splits, and changed cell counts. [Run the map-building tests](../README.md#run-the-tests)

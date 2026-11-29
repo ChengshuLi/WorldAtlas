@@ -1,13 +1,14 @@
 """Describe the geographic records and source catalog saved with a map build."""
 
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, NotRequired, TypedDict
 
-from pydantic import JsonValue
+from pydantic import Field, JsonValue
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
 
 type PhysicalClass = Literal["land", "water"]
 type EligibleClass = Literal["land", "water", "mixed"]
+type RuleUnit = Literal["cell", "component"]
 type RuleOperation = Literal[
     "assign_area",
     "divide_area",
@@ -56,8 +57,9 @@ class RuleSettings(TypedDict):
     id: str
     operation: RuleOperation
     physical_class: EligibleClass
-    unit: Literal["cell", "component"]
+    unit: RuleUnit
     unassigned_only: bool
+    coastal_band_metres: NotRequired[Annotated[float, Field(ge=0, allow_inf_nan=False)]]
 
 
 class GeographicRule(RuleSettings):

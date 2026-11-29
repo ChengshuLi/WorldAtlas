@@ -180,13 +180,13 @@ class BoundaryTests(unittest.TestCase):
             (first, 'joins coincide'),
             (Join((.01, 0.)), 'does not identify a divide edge'),
             (Join((.02, 0.), {graph: first_edge}), 'outside its divide edge'),
-            (Join((.005, 91.), {graph: first_edge}), 'invalid WGS84 boundary coordinates'),
+            (Join((.005, 91.), {graph: first_edge}), 'invalid WGS84 coordinates'),
         ):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 graph.shortest_divide_path(first, last)
         with self.assertRaisesRegex(ValueError, 'selected divide is empty'):
             Divide().join_at_nearest_corner((0., 0.))
-        with self.assertRaisesRegex(ValueError, 'invalid geographic connector anchor'):
+        with self.assertRaisesRegex(ValueError, 'invalid WGS84 coordinates'):
             graph.join_at_nearest_corner((0., 91.))
 
     def test_native_overlapping_domains_share_the_same_grid_edges(self):

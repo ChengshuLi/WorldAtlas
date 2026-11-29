@@ -29,10 +29,13 @@ def column_windows(first: int, end: int, width: int) -> tuple[tuple[int, int], .
 
 @dataclass(frozen=True)
 class Grid:
-    """Describe a WGS84 grid that starts at 90°N and wraps at ±180°.
+    """Describe where the cells of the world map sit in WGS84 coordinates.
 
-    The step is 360 / width degrees. Height counts the rows retained from
-    the north. Row zero is the northernmost row.
+    This object holds the dimensions, cell size, and starting coordinates.
+    A ``RowRunGrid`` uses this layout to store values for the cells.
+
+    Row zero starts at 90°N. The height counts the rows from there. Columns
+    wrap at ±180°, and the cell size is 360 / width degrees.
     """
 
     width: int

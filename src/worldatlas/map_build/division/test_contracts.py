@@ -1,9 +1,36 @@
 """Rule filters may overlap physical classes without changing owner eligibility."""
 
 import unittest
+from contextlib import redirect_stderr
+from io import StringIO
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from worldatlas.map_build.division.contracts import RuleIndex
+from worldatlas.map_build.division.database_contracts import main as generate_database_contracts
 from worldatlas.map_build.test_support import selection
+
+
+class DatabaseContractGeneration(unittest.TestCase):
+    def test_command_writes_current_sql_and_rejects_stale_sql(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "geographic_rule_contracts.sql"
+            with patch("sys.argv", ["database_contracts", str(output)]):
+                generate_database_contracts()
+            generated = output.read_text()
+            self.assertIn("CREATE FUNCTION atlas.geographic_feature_role_geometry_types", generated)
+            self.assertIn("CREATE FUNCTION atlas.geographic_operation_requirements", generated)
+            self.assertIn("CREATE FUNCTION atlas.geographic_operation_feature_limits", generated)
+            with patch("sys.argv", ["database_contracts", str(output), "--check"]):
+                generate_database_contracts()
+                output.write_text("-- Stale SQL\n")
+                errors = StringIO()
+                with redirect_stderr(errors), self.assertRaises(SystemExit) as failure:
+                    generate_database_contracts()
+                self.assertEqual(failure.exception.code, 1)
+                self.assertIn("Geographic rule checks are stale", errors.getvalue())
+                self.assertEqual(output.read_text(), "-- Stale SQL\n")
 
 
 class PhysicalEligibility(unittest.TestCase):
@@ -21,10 +48,14 @@ class PhysicalEligibility(unittest.TestCase):
         self.geo["features"].append(dict(id="inside", geometry={"type": "Point"}))
 
     def test_missing_parent_and_parent_without_rules_fail(self):
-        with self.assertRaisesRegex(ValueError, "missing geographic parent"):
-            RuleIndex(self.geo).compile(404)
-        with self.assertRaisesRegex(ValueError, "needs child entities and rules"):
-            RuleIndex(self.geo).compile(807)
+        index = RuleIndex(self.geo)
+        with self.assertRaisesRegex(ValueError, "missing geographic parent 404"):
+            index.compile(404)
+        with self.assertRaisesRegex(
+            ValueError, "parent 807: .*needs child entities and rules"
+        ):
+            index.compile(807)
+        self.assertEqual(list(index.compile_divisions()), [0])
 
     def test_links_for_other_parents_are_outside_this_division(self):
         self.geo["rule_features"].extend([dict(self.link, rule_id="elsewhere"), self.link])
@@ -45,19 +76,31 @@ class PhysicalEligibility(unittest.TestCase):
 
     def test_feature_roles_and_target_points_are_checked(self):
         for link, error in (
-            (dict(self.link, role="typo"), "unresolved rule feature"),
-            (dict(self.link, role="scope_area"), "invalid scope_area geometry"),
-            (dict(self.link, role="distance_reference"), "invalid distance-reference"),
-            (dict(self.link, feature_id="missing"), "unresolved rule feature"),
+            (
+                dict(self.link, role="typo"),
+                "rule 'area': .*role 'typo' and feature 'inside'",
+            ),
+            (
+                dict(self.link, role="scope_area"),
+                "rule 'area'.*invalid scope_area geometry: feature 'inside' is Point",
+            ),
+            (dict(self.link, role="distance_reference"), "distance_reference link count must be zero"),
+            (
+                dict(self.link, feature_id="missing"),
+                "rule 'area': .*role 'scope_component' and feature 'missing'",
+            ),
         ):
             self.geo["rule_features"][:] = [link]
             with self.subTest(link=link), self.assertRaisesRegex(ValueError, error):
                 RuleIndex(self.geo).compile(0)
         self.geo["rule_features"].clear()
         for overrides, error in (
-            ({"entity_id": 0}, "not a direct child"),
-            ({"label_point_id": "missing"}, "must reference a Point"),
-            ({"label_point_id": "inside"}, "invalid target contract"),
+            ({"entity_id": 0}, "rule 'area': target 0 is not a direct child of 0"),
+            (
+                {"label_point_id": "missing"},
+                "rule 'area': target 807's label 'missing' must reference a Point",
+            ),
+            ({"label_point_id": "inside"}, "target label points are forbidden"),
         ):
             self.geo["rule_targets"][:] = [self.target | overrides]
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, error):
@@ -70,11 +113,16 @@ class PhysicalEligibility(unittest.TestCase):
             ({"physical_class": "ice"}, [], "invalid operation settings"),
             ({"unit": "row"}, [], "invalid operation settings"),
             ({"unassigned_only": "false"}, [], "invalid operation settings"),
-            ({"operation": "divide_area"}, [], "invalid boundary links"),
-            ({"operation": "nearest_land"}, [], "invalid distance-reference"),
-            ({"operation": "nearest_basin_water"}, [], "requires exactly one area"),
-            ({"operation": "assign_area"}, [], "invalid target contract"),
-            ({"operation": "nearest_water"}, [], "water distance rules require water cells"),
+            ({"operation": "divide_area"}, [], "boundary_line link count must be at least one"),
+            ({"operation": "nearest_land"}, [], "distance_reference link count must be at least one"),
+            ({"operation": "nearest_basin_water"}, [], "scope_area link count must be exactly one"),
+            ({"operation": "assign_area"}, [], "target link count must be exactly one"),
+            ({"operation": "nearest_water"}, [], "requires physical_class=water"),
+            (
+                {"operation": "nearest_water", "physical_class": "water", "unit": "component"},
+                [],
+                "requires unit=cell",
+            ),
         )
         for overrides, links, error in cases:
             self.geo["rules"][:] = [original | overrides]
@@ -84,12 +132,39 @@ class PhysicalEligibility(unittest.TestCase):
                 RuleIndex(self.geo).compile(0)
         self.geo["rules"][:] = [original | {"operation": "nearest_land"}]
         self.geo["rule_features"][:] = [self.link | {"role": "distance_reference"}]
-        with self.assertRaisesRegex(ValueError, "nearest_land requires land components"):
+        with self.assertRaisesRegex(ValueError, "requires unit=component"):
             RuleIndex(self.geo).compile(0)
+
+    def test_divide_area_requires_a_label_point_on_each_target(self):
+        self.rule["operation"] = "divide_area"
+        self.geo["features"].append(
+            dict(id="cut", geometry=dict(type="LineString", coordinates=[[0, 0], [0, 1]]))
+        )
+        self.geo["rule_features"].append(
+            dict(self.link, feature_id="cut", role="boundary_line")
+        )
+        with self.assertRaisesRegex(ValueError, "target label points are required"):
+            RuleIndex(self.geo).compile(0)
+
+    def test_only_coastal_rules_accept_a_finite_nonnegative_cutoff(self):
+        self.rule["coastal_band_metres"] = 22224
+        with self.assertRaisesRegex(ValueError, "coastal_band_metres is forbidden"):
+            RuleIndex(self.geo).compile(0)
+        self.rule.update(operation="nearest_coastal_water", physical_class="water")
+        self.geo["rule_targets"].clear()
+        for distance in (-1, float("inf"), float("nan")):
+            self.rule["coastal_band_metres"] = distance
+            with self.subTest(distance=distance):
+                with self.assertRaisesRegex(ValueError, "invalid operation settings"):
+                    RuleIndex(self.geo).compile(0)
+        self.rule["coastal_band_metres"] = 0
+        self.assertEqual(RuleIndex(self.geo).compile(0).rules[0]["coastal_band_metres"], 0)
 
     def test_rule_cannot_assign_incompatible_physical_class_within_parent(self):
         self.geo["entities"][0]["physical_class"] = "water"
-        with self.assertRaisesRegex(ValueError, "incompatible with its parent"):
+        with self.assertRaisesRegex(
+            ValueError, r"rule 'area': .*'land' is incompatible with its parent 0 \(water\)"
+        ):
             RuleIndex(self.geo).compile(0)
 
     def test_duplicate_rule_ids_are_rejected_in_saved_input(self):
@@ -116,5 +191,8 @@ class PhysicalEligibility(unittest.TestCase):
         )
         self.assertEqual(RuleIndex(geo).compile(0).rules[0]["targets"][0]["entity_id"], 807)
         geo["rules"][0]["physical_class"] = "land"
-        with self.assertRaisesRegex(ValueError, "incompatible with its target"):
+        with self.assertRaisesRegex(
+            ValueError,
+            r"rule 'area': .*'land' is incompatible with its target 807 \(water\)",
+        ):
             RuleIndex(geo).compile(0)

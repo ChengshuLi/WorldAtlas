@@ -7,7 +7,7 @@ basin covering that point can identify the water's destination.
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import numpy as np
 from osgeo import gdal
@@ -19,6 +19,31 @@ from shapely.strtree import STRtree
 
 from worldatlas.source_imports.watersheds.drainage import index_incoming_flow
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
+
+
+class ResolvedOutlet(TypedDict):
+    """Record the basin and reference that identify a shoreline outlet's group."""
+
+    outlet: tuple[float, ...]
+    group: int
+    basin_values: list[str | int]
+    upstream_reference: tuple[float, ...]
+
+
+class ConflictingOutlet(TypedDict):
+    """Record multiple drainage groups found upstream of one outlet."""
+
+    outlet: tuple[float, ...]
+    groups: list[int]
+    basin_values: list[str | int]
+
+
+class OutletCoverage(TypedDict):
+    """Describe which shoreline outlets could be labeled from upstream evidence."""
+
+    resolved: list[ResolvedOutlet]
+    conflicting: list[ConflictingOutlet]
+    unreferenced: int
 
 
 class Basins:
@@ -281,7 +306,7 @@ class Basins:
         exits: np.ndarray,
         labels: np.ndarray,
         seeds: dict[int, np.ndarray],
-    ) -> tuple[np.ndarray, dict[str, Any]]:
+    ) -> tuple[np.ndarray, OutletCoverage]:
         """Look upstream for evidence when an outlet's group is unknown.
 
         If the basin map ends before the shore, start at the unlabeled shore
@@ -311,7 +336,7 @@ class Basins:
             raise ValueError('selected exits must be flow terminals')
         result = labels.copy()
         unresolved = np.flatnonzero(np.asarray(exits).ravel() & (result.ravel() < 0))
-        report = {'resolved': [], 'conflicting': [], 'unreferenced': 0}
+        report: OutletCoverage = {'resolved': [], 'conflicting': [], 'unreferenced': 0}
         if not unresolved.size:
             return result, report
         heads, following = index_incoming_flow(flow)

@@ -3,7 +3,7 @@
 import math
 from bisect import bisect_left
 from collections import defaultdict
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from fractions import Fraction
 from itertools import groupby, pairwise
 from pathlib import Path
@@ -21,7 +21,7 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.rle import open_mapped_array
+from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
 from worldatlas.map_build.execution.control import check_cancelled
 
@@ -35,10 +35,10 @@ class CutEdges:
 
     def __init__(self) -> None:
         """Start with no cuts or source paths."""
-        self.horizontal = defaultdict(set)
-        self.vertical = defaultdict(set)
-        self.wrap = set()  # blocks (x=W-1) <-> (x=0) on this row
-        self.paths = []
+        self.horizontal: defaultdict[int, set[int]] = defaultdict(set)
+        self.vertical: defaultdict[int, set[int]] = defaultdict(set)
+        self.wrap: set[int] = set()  # blocks (x=W-1) <-> (x=0) on this row
+        self.paths: list[tuple[tuple[Fraction, Fraction], ...]] = []
 
     def add_h(self, y: int, x: int) -> None:
         """Block the move between neighbouring columns.
@@ -231,20 +231,6 @@ def split_eligible(
     return out
 
 
-def _blocked_count(sorted_x: Sequence[int], lo: int, hi: int) -> int:
-    """Count blocked columns within an interval.
-
-    Args:
-        sorted_x: Sorted columns with a blocked vertical edge.
-        lo: First column in the interval.
-        hi: Exclusive end column.
-
-    Returns:
-        Number of blocked columns in [lo, hi).
-    """
-    return bisect_left(sorted_x, hi) - bisect_left(sorted_x, lo)
-
-
 def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
     """Translate WGS84 lines into cuts in the cell grid.
 
@@ -379,13 +365,12 @@ def _boundary_corridor_faces(
     ]
 
 
-def continuous_face_links(
+def reconnect_runs_within_faces(
     path: Path,
-    offsets: Sequence[int],
+    row_index: RowRunIndex,
     paths: Iterable[Sequence[tuple[Fraction, Fraction]]],
     dsu: RunComponents,
     uncut: RunComponents,
-    grid: Grid,
 ) -> None:
     """Rejoin pieces of the same geometric face through a narrow passage.
 
@@ -395,11 +380,10 @@ def continuous_face_links(
 
     Args:
         path: Binary file of (first_column, end_column, node_id) records.
-        offsets: Run-record offsets for each row, with an ending offset.
+        row_index: Window of offsets into the run records.
         paths: Boundary paths in grid coordinates.
         dsu: Sets of connected runs to update.
         uncut: Sets of connected scope runs before applying the boundary.
-        grid: Grid occupied by the runs.
     """
     faces = _boundary_corridor_faces(paths)
     with open_mapped_array(path, "<u4") as node_values:
@@ -408,10 +392,11 @@ def continuous_face_links(
             xmin, ymin, xmax, ymax = face.bounds
             scope_nodes = {}
             for y in range(
-                max(0, math.floor(ymin)), min(grid.height, math.floor(ymax) + 1)
+                max(row_index.first_row, math.floor(ymin)),
+                min(row_index.end_row, math.floor(ymax) + 1),
             ):
                 check_cancelled()
-                current = nodes[offsets[y] : offsets[y + 1]]
+                current = nodes[row_index.run_slice(y)]
                 first = np.searchsorted(current[:, 1], xmin, side="right")
                 last = np.searchsorted(current[:, 0], xmax, side="left")
                 for left, right, node in current[first:last]:
@@ -433,8 +418,8 @@ def divide_regions(
     labels: Sequence[tuple[int, int, int]],
     directory: Path | str,
     *,
-    rows: Collection[int] | None = None,
-) -> dict[int, int]:
+    rows: range | None = None,
+) -> tuple[RowRunIndex, dict[int, int]]:
     """Build and label connected regions without expanding runs into cells.
 
     Args:
@@ -442,12 +427,12 @@ def divide_regions(
         grid: Grid to divide.
         cuts: Connections blocked by boundaries.
         labels: (entity_id, column, row) for each label cell.
-        directory: New directory for node records and row offsets.
-        rows: Optional subset of grid rows to consider.
+        directory: New directory for the temporary node records.
+        rows: Global row range to consider. Omit to consider the whole grid.
 
     Returns:
-        Dictionary that maps a connected region's root ID to its owner ID.
-        Unlabelled regions are absent from the dictionary.
+        Compact row index and a mapping from region root IDs to owner IDs.
+        Unlabelled regions are absent from the mapping.
 
     Raises:
         ValueError: A label falls outside the scope, labels disagree within
@@ -467,69 +452,52 @@ def divide_regions(
     dsu = RunComponents()
     uncut = RunComponents() if cuts.paths else None
     offsets = [0]
-    previous = []
+    previous_runs = np.empty((0, 3), dtype=np.uint32)
+    no_cuts = np.empty(0, dtype=np.int64)
     label_nodes = {}
     rows = range(grid.height) if rows is None else rows
     with (directory / "nodes.u32le").open("xb") as output:
-        for y in range(grid.height):
+        for y in rows:
             check_cancelled()
-            if y not in rows:
-                offsets.append(len(dsu))
-                previous = []
-                continue
             raw = list(eligible_rows(y))
             if raw != sorted(raw) or any(a[1] > b[0] for a, b in zip(raw, raw[1:])):
                 raise ValueError("partition scope intervals overlap or are unordered")
-            current = []
-            horizontal_cuts = cuts.horizontal.get(y, ())
-            for a, b in split_eligible(raw, sorted(horizontal_cuts), grid.width):
-                node = dsu.add()
-                if uncut is not None:
-                    uncut.add()
-                # Adjacent input spans can share a face even when supplied
-                # separately. A cut between them is the only barrier here.
-                if current and current[-1][1] == a:
-                    left_node = current[-1][2]
-                    if uncut is not None:
-                        uncut.union(left_node, node)
-                    if a - 1 not in horizontal_cuts:
-                        dsu.union(left_node, node)
-                current.append((a, b, node))
-                for index, entity, x in labels_by_row.get(y, ()):
-                    if a <= x < b:
-                        label_nodes[index] = (entity, node)
-            if previous and current:
-                blocked = sorted(cuts.vertical.get(y - 1, ()))
-                i = j = 0
-                while i < len(previous) and j < len(current):
-                    a, b, n = previous[i]
-                    c, d, m = current[j]
-                    lo, hi = max(a, c), min(b, d)
-                    if lo < hi:
-                        if uncut is not None:
-                            uncut.union(n, m)
-                        if hi - lo > _blocked_count(blocked, lo, hi):
-                            dsu.union(n, m)
-                    if b <= d:
-                        i += 1
-                    if d <= b:
-                        j += 1
-            if current and current[0][0] == 0 and current[-1][1] == grid.width:
-                if uncut is not None:
-                    uncut.union(current[0][2], current[-1][2])
-                if y not in cuts.wrap:
-                    dsu.union(current[0][2], current[-1][2])
-            np.asarray(current, dtype="<u4").tofile(output)
+            horizontal_cuts = sorted(cuts.horizontal.get(y, ()))
+            intervals = split_eligible(raw, horizontal_cuts, grid.width)
+            current_runs = np.empty((len(intervals), 3), dtype=np.uint32)
+            current_runs[:, :2] = np.asarray(intervals, dtype=np.uint32).reshape(-1, 2)
+            current_runs[:, 2] = dsu.add_runs(len(intervals))
+            if uncut is not None:
+                # Keep the same run IDs in both versions of the scope.
+                uncut.add_runs(len(intervals))
+                uncut.connect_partition_row(
+                    previous_runs, current_runs, no_cuts, no_cuts, grid.width, True
+                )
+            dsu.connect_partition_row(
+                previous_runs,
+                current_runs,
+                np.asarray(horizontal_cuts, dtype=np.int64),
+                np.asarray(sorted(cuts.vertical.get(y - 1, ())), dtype=np.int64),
+                grid.width,
+                y not in cuts.wrap,
+            )
+            for index, entity, column in labels_by_row.get(y, ()):
+                # Exclusive end columns locate the first run that could contain the label.
+                run = int(np.searchsorted(current_runs[:, 1], column, side="right"))
+                if run < len(current_runs) and current_runs[run, 0] <= column:
+                    label_nodes[index] = (entity, int(current_runs[run, 2]))
+            current_runs.astype("<u4", copy=False).tofile(output)
             offsets.append(len(dsu))
-            previous = current
+            previous_runs = current_runs
     if len(label_nodes) != len(labels):
         raise ValueError("a divided-face label lies outside the computational scope")
-    initial_roots = np.fromiter((dsu.find(i) for i in range(len(dsu))), dtype=np.uint32)
+    initial_roots = dsu.root_ids()
     distinct, inverse = np.unique(initial_roots, return_inverse=True)
+    row_index = RowRunIndex(rows.start, np.asarray(offsets, dtype=np.uint64)).trimmed()
     # Join pieces in the same geometric face before checking its labels.
     if len(distinct) > 1 and uncut is not None:
-        continuous_face_links(
-            directory / "nodes.u32le", offsets, cuts.paths, dsu, uncut, grid
+        reconnect_runs_within_faces(
+            directory / "nodes.u32le", row_index, cuts.paths, dsu, uncut
         )
     roots = np.fromiter((dsu.find(int(root)) for root in distinct), dtype=np.uint32)[
         inverse
@@ -542,9 +510,8 @@ def divide_regions(
                 f"conflicting labels {owners[root]} and {entity} share a face"
             )
         owners[root] = entity
-    np.asarray(offsets, dtype="<u8").tofile(directory / "rows.u64le")
     # Save the final component ID in each run so readers can use it directly.
     with open_mapped_array(directory / "nodes.u32le", "<u4", writable=True) as nodes:
         records = nodes.reshape(-1, 3)
         records[:, 2] = roots[records[:, 2]]
-    return owners
+    return row_index, owners

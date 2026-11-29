@@ -248,7 +248,7 @@ class RasterizeLandTests(unittest.TestCase):
             b.shutil, 'disk_usage',
             side_effect=lambda path: SimpleNamespace(free=0 if Path(path) == output.resolve() else 1024),
         ):
-            with self.assertRaisesRegex(ValueError, 'partial output preserved'):
+            with self.assertRaisesRegex(ValueError, 'partial output left in place'):
                 self.rasterize(self.config, output, self.grid)
         self.assertFalse((output / 'report.json').exists())
 

@@ -63,7 +63,7 @@ class ExactCrossings(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             for index, boundary in enumerate(representations):
                 output = Path(temp) / str(index)
-                owners = divide_regions(
+                _, owners = divide_regions(
                     lambda _: [(0, 8)],
                     grid,
                     geographic_cuts([boundary, unchanged], grid),
@@ -101,7 +101,7 @@ class ExactCrossings(unittest.TestCase):
                 self.assertIn(4, cuts.vertical[1])
                 self.assertNotIn(4, cuts.vertical[2])
                 output = Path(temp) / str(index)
-                owners = divide_regions(
+                row_index, owners = divide_regions(
                     lambda _: [(1, 12)],
                     grid,
                     cuts,
@@ -109,7 +109,6 @@ class ExactCrossings(unittest.TestCase):
                     output,
                 )
                 self.assertEqual(sorted(owners.values()), [11, 22])
-                offsets = np.fromfile(output / "rows.u64le", dtype="<u8")
                 records = np.fromfile(output / "nodes.u32le", dtype="<u4").reshape(
                     -1, 3
                 )
@@ -117,10 +116,10 @@ class ExactCrossings(unittest.TestCase):
                     (4, 5, 11),
                     [
                         (start, end, owners[node])
-                        for start, end, node in records[offsets[2] : offsets[3]]
+                        for start, end, node in records[row_index.run_slice(2)]
                     ],
                 )
-                streams.append((owners, offsets.tobytes(), records.tobytes()))
+                streams.append((owners, row_index.offsets.tobytes(), records.tobytes()))
         self.assertEqual(streams, [streams[0]] * len(representations))
 
     def test_horizontal_centre_hits_are_independent_of_path_direction(self):
@@ -204,18 +203,17 @@ class ContinuousFaces(unittest.TestCase):
         # four-neighbour centre path through those cells.
         path = [(-1, 6), (5, 6), (5, 4.8), (15, 4.8), (15, 6), (25, 6)]
         cuts = rasterize_barriers([path], self.grid.width, self.grid.height)
-        owners = divide_regions(self.intervals, self.grid, cuts, labels, directory)
-        offsets = np.fromfile(directory / "rows.u64le", dtype="<u8")
+        row_index, owners = divide_regions(self.intervals, self.grid, cuts, labels, directory)
         nodes = np.fromfile(directory / "nodes.u32le", dtype="<u4").reshape(-1, 3)
-        return owners, offsets, nodes
+        return owners, row_index, nodes
 
     def test_narrow_same_face_strip_needs_no_additional_geographic_label(self):
         with tempfile.TemporaryDirectory() as temp:
-            owners, offsets, nodes = self.solve(
+            owners, row_index, nodes = self.solve(
                 [(101, 1, 2), (807, 1, 10)], Path(temp) / "faces"
             )
             self.assertTrue(set(map(int, nodes[:, 2])) <= owners.keys())
-            row = nodes[int(offsets[5]) : int(offsets[6])]
+            row = nodes[row_index.run_slice(5)]
             root = int(row[(row[:, 0] <= 10) & (row[:, 1] > 10)][0, 2])
             self.assertEqual(owners[root], 807)
 
@@ -271,7 +269,7 @@ class ContinuousFaces(unittest.TestCase):
 
     def test_no_boundary_preserves_one_connected_face(self):
         with tempfile.TemporaryDirectory() as temp:
-            roots = divide_regions(
+            _, roots = divide_regions(
                 lambda y: [(0, 24)],
                 self.grid,
                 geographic_cuts([], self.grid),
@@ -282,7 +280,7 @@ class ContinuousFaces(unittest.TestCase):
 
     def test_disjoint_scope_areas_keep_their_own_labels_without_a_boundary(self):
         with tempfile.TemporaryDirectory() as temp:
-            roots = divide_regions(
+            _, roots = divide_regions(
                 lambda y: [(1, 3), (10, 13)],
                 self.grid,
                 geographic_cuts([], self.grid),
@@ -295,14 +293,18 @@ class ContinuousFaces(unittest.TestCase):
         grid = Grid(12, 6, 30)
         cuts = rasterize_barriers([[(3, 0), (3, 6)]], grid.width, grid.height)
         with tempfile.TemporaryDirectory() as temp:
-            roots = divide_regions(
+            row_index, roots = divide_regions(
                 lambda y: [(1, 2)] if y in (1, 3) else [],
                 grid,
                 cuts,
                 [(11, 1, 1), (22, 1, 3)],
                 Path(temp) / "faces",
+                rows=range(0, 5),
             )
         self.assertEqual(sorted(roots.values()), [11, 22])
+        self.assertEqual(row_index.first_row, 1)
+        self.assertEqual(row_index.end_row, 4)
+        self.assertEqual(row_index.offsets.tolist(), [0, 1, 1, 2])
 
     def test_seam_boundary_keeps_opposite_faces_separate(self):
         grid = Grid(8, 4, 45)
@@ -314,7 +316,7 @@ class ContinuousFaces(unittest.TestCase):
             grid,
         )
         with tempfile.TemporaryDirectory() as temp:
-            owners = divide_regions(
+            _, owners = divide_regions(
                 lambda _: [(0, 8)],
                 grid,
                 cuts,
@@ -329,7 +331,7 @@ class ContinuousFaces(unittest.TestCase):
             [[(3, 0), (3, 6)], [(5, 3), (4, 3)]], grid.width, grid.height
         )
         with tempfile.TemporaryDirectory() as temp:
-            owners = divide_regions(
+            _, owners = divide_regions(
                 lambda _: [(0, 10)],
                 grid,
                 cuts,
@@ -343,7 +345,7 @@ class ContinuousFaces(unittest.TestCase):
             return [(3, 4), (6, 7)] if y == 0 else [(3, 7)] if y == 1 else []
 
         with tempfile.TemporaryDirectory() as temp:
-            roots = divide_regions(
+            _, roots = divide_regions(
                 intervals,
                 self.grid,
                 geographic_cuts([], self.grid),
@@ -360,7 +362,7 @@ class ContinuousFaces(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             open_directory = Path(temp) / "open"
-            owners = divide_regions(
+            _, owners = divide_regions(
                 intervals,
                 grid,
                 geographic_cuts([], grid),
@@ -372,7 +374,7 @@ class ContinuousFaces(unittest.TestCase):
 
             cuts = rasterize_barriers([[(3, 0), (3, 4)]], grid.width, grid.height)
             divided_directory = Path(temp) / "divided"
-            owners = divide_regions(
+            _, owners = divide_regions(
                 intervals, grid, cuts, [(11, 1, 1), (22, 3, 1)], divided_directory
             )
             nodes = np.fromfile(divided_directory / "nodes.u32le", dtype="<u4")
@@ -388,7 +390,7 @@ class ContinuousFaces(unittest.TestCase):
                     [path, [(3, 6), (3, 6)]], self.grid.width, self.grid.height
                 )
                 directory = Path(temp) / str(index)
-                owners = divide_regions(
+                _, owners = divide_regions(
                     lambda _: [(0, 24)],
                     self.grid,
                     cuts,
@@ -410,7 +412,7 @@ class ContinuousFaces(unittest.TestCase):
         )
         self.assertEqual(cuts.horizontal[1], {1})
         with tempfile.TemporaryDirectory() as temp:
-            owners = divide_regions(
+            _, owners = divide_regions(
                 lambda y: [(0, 3)] if y == 1 else [],
                 self.grid,
                 cuts,

@@ -1,76 +1,56 @@
-"""Extract physical shores once; attach owners and select reference views."""
-
-from __future__ import annotations
+"""Find physical shores and attach owner IDs for nearest-shore searches."""
 
 import threading
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator
 
 import numpy as np
+from numba import njit
 
+from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.rle import row
+from worldatlas.map_build.core.rle import (
+    RowRunGrid,
+    RowRunIndex,
+    concatenate_uint32_parts,
+)
 from worldatlas.map_build.division.scope import selected
-from worldatlas.map_build.inputs.selection_types import GeographicSelection
-from worldatlas.map_build.land.components import ComponentGrid
-from worldatlas.map_build.water.shared_nearest import ShoreIndexes, make_indexes
-from worldatlas.map_build.water.shore_index import ShoreIndex
-from worldatlas.map_build.water.shore_spans import ShoreSpans
+from worldatlas.map_build.water.shore_distance import (
+    OwnedShoreCenters,
+    ShoreIndexes,
+    build_owner_shore_indexes,
+)
+from worldatlas.map_build.water.shore_index import PhysicalShoreRuns
 
 
-def land_owner_order(
-    geography: GeographicSelection, children: Collection[int]
-) -> list[int]:
-    """Record the existing tie order as child IDs.
-
-    Args:
-        geography: Frozen category bindings and geographic records.
-        children: Child entities in this division.
-
-    Returns:
-        Land-owning children in the order of their land map codes.
-    """
-    return [
-        binding["entity_id"]
-        for binding in sorted(
-            geography["category_bindings"], key=lambda item: item["code"]
-        )
-        if binding["physical_class"] == "land" and binding["entity_id"] in children
-    ]
-
-
-class ReferenceCells(ShoreSpans):
+class OwnedShoreRuns:
     """Store shore runs labelled with the owners of the adjacent land."""
 
     def __init__(
         self,
         grid: Grid,
-        offsets: np.ndarray,
+        row_index: RowRunIndex,
         starts: np.ndarray,
         ends: np.ndarray,
-        owners: np.ndarray,
-        order: Sequence[int],
+        owner_entity_ids_by_run: np.ndarray,
     ) -> None:
         """Keep labelled runs and prepare the search order.
 
         Args:
             grid: Dimensions and coordinates of the source grid.
-            offsets: First shore-run index per row, plus the final offset.
+            row_index: Compact window of rows that contain labelled shores.
             starts: First column of each run.
             ends: Exclusive end column of each run.
-            owners: Child entity ID of each run.
-            order: Child IDs in the order used for exact ties.
+            owner_entity_ids_by_run: Child entity ID of each stored run.
         """
         self.grid = grid
-        self.width = grid.width
-        self.height = grid.height
-        self.offsets = offsets
+        self.row_index = row_index
         self.starts = starts
         self.ends = ends
-        self.codes = owners
-        present = set(map(int, np.unique(owners)))
-        self.owners = tuple(owner for owner in order if owner in present)
-        if present - set(self.owners):
-            raise ValueError("shore owner is not a selected child")
+        self.owner_entity_ids_by_run = owner_entity_ids_by_run
+        self.shore_owner_entity_ids = tuple(
+            map(int, np.unique(owner_entity_ids_by_run))
+        )
         self._indexes = None
         self._index_lock = threading.Lock()
 
@@ -79,76 +59,120 @@ class ReferenceCells(ShoreSpans):
         """Build or read the complete shore indexes for the participating owners.
 
         Returns:
-            Owner ID mapped to its shore coordinates and complete spatial index.
+            Entity ID mapped to its shore coordinates and complete spatial index.
 
         Raises:
             ValueError: There are no eligible shores.
         """
         with self._index_lock:
             if self._indexes is None:
-                if not self.owners:
+                if not self.shore_owner_entity_ids:
                     raise ValueError("no eligible physical shores")
-                centers = self.centers_for_crop(
-                    self.grid.bounds, self.grid.step, self.owners
+                centers = self.shore_cell_centers()
+                self._indexes = build_owner_shore_indexes(
+                    centers, self.shore_owner_entity_ids
                 )
-                self._indexes = make_indexes(centers, self.owners)
             return self._indexes
 
-    def layer_rows(self) -> Iterator[tuple[int, np.ndarray]]:
+    def shore_cell_centers(self) -> OwnedShoreCenters:
+        """Expand the stored shore runs to one center per cell in row order.
+
+        Returns:
+            An ``OwnedShoreCenters`` dictionary for N shore cells.
+            ``unit_sphere_points`` has shape (N, 3) with one (x, y, z) per cell.
+            ``latitudes`` and ``longitudes`` in degrees and ``owner_entity_ids``
+            each have shape (N,). The same index refers to the same cell in
+            all four arrays.
+        """
+        cells_per_run = self.ends - self.starts
+        cell_offsets = np.empty(len(cells_per_run) + 1, dtype=np.intp)
+        cell_offsets[0] = 0
+        np.cumsum(cells_per_run, out=cell_offsets[1:])
+
+        # Convert run offsets into cell offsets so each row gets one latitude
+        # per shore cell. Empty rows have equal offsets and add no cells.
+        rows = np.arange(self.row_index.first_row, self.row_index.end_row)
+        cells_per_row = np.diff(cell_offsets[self.row_index.offsets])
+        latitudes = np.repeat(self.grid.latitude(rows), cells_per_row)
+
+        # A run starting at column 9 and output index 2 needs a shift of 7.
+        # Adding that shift to indices 2, 3, 4 gives columns 9, 10, 11.
+        columns = np.repeat(self.starts - cell_offsets[:-1], cells_per_run)
+        columns += np.arange(len(columns))
+        longitudes = np.asarray(self.grid.longitude(columns))
+        del columns, cell_offsets
+        return {
+            "unit_sphere_points": unit_sphere(latitudes, longitudes),
+            "latitudes": latitudes,
+            "longitudes": longitudes,
+            "owner_entity_ids": np.repeat(self.owner_entity_ids_by_run, cells_per_run),
+        }
+
+    def iter_shore_runs_by_row(self) -> Iterator[tuple[int, np.ndarray]]:
         """Read labelled runs in row order without expanding the cells.
 
         Yields:
             (row, records), where records is an N-by-3 array of
-            (start_column, end_column, owner_id).
+            (start_column, end_column, owner_entity_id).
         """
-        for y in range(self.height):
-            lo, hi = map(int, self.offsets[y : y + 2])
-            if lo != hi:
+        for y in range(self.row_index.first_row, self.row_index.end_row):
+            runs = self.row_index.run_slice(y)
+            if runs.start != runs.stop:
                 yield (
                     y,
                     np.column_stack(
-                        (self.starts[lo:hi], self.ends[lo:hi], self.codes[lo:hi])
+                        (
+                            self.starts[runs],
+                            self.ends[runs],
+                            self.owner_entity_ids_by_run[runs],
+                        )
                     ),
                 )
 
-    def filtered(self, owners: Collection[int]) -> ReferenceSubset:
-        """Use only the shore indexes for a given set of owners.
 
-        Args:
-            owners: IDs allowed to receive the assignments.
+@njit(cache=True, boundscheck=True)
+def _label_shore_spans(
+    shore_starts: np.ndarray,
+    shore_ends: np.ndarray,
+    owner_run_ends: np.ndarray,
+    owner_entity_ids: np.ndarray,
+    excluded_owner_ids: np.ndarray,
+) -> np.ndarray:
+    """Split the shore spans at owner changes and keep the allowed owners.
 
-        Returns:
-            View of the reference cells for those owners.
-        """
-        return ReferenceSubset(self, owners)
+    Args:
+        shore_starts: Inclusive starts of the row's shore spans, in order.
+        shore_ends: Matching exclusive end columns.
+        owner_run_ends: Exclusive ends of the runs covering the ownership row.
+        owner_entity_ids: Entity ID for each ownership run. Zero is unassigned.
+        excluded_owner_ids: Sorted IDs of owners whose shore spans are skipped.
 
-
-class ReferenceSubset:
-    """Expose selected owners' shore indexes without copying their cells."""
-
-    def __init__(self, source: ReferenceCells, owners: Collection[int]) -> None:
-        """Select the participating owner records.
-
-        Args:
-            source: Complete shore run and index data.
-            owners: Allowed owner IDs.
-
-        Raises:
-            ValueError: An allowed owner has no eligible shore.
-        """
-        self.source = source
-        self.owners = tuple(owner for owner in source.owners if owner in owners)
-        if set(owners) - set(self.owners):
-            raise ValueError("basin participant lacks an eligible physical shore")
-
-    @property
-    def indexes(self) -> ShoreIndexes:
-        """Find the shared indexes for the selected owners.
-
-        Returns:
-            Owner IDs mapped to their complete spatial indexes and shore coordinates.
-        """
-        return {owner: self.source.indexes[owner] for owner in self.owners}
+    Returns:
+        An (N, 3) uint32 array of (start column, exclusive end, owner ID) rows.
+        For example, shore [2, 6) crossing an owner change at 4 yields two spans.
+    """
+    # Each ownership boundary can add at most one piece to the shore spans.
+    labelled = np.empty((len(shore_starts) + len(owner_run_ends), 3), dtype=np.uint32)
+    owner_run = count = 0
+    for shore_start, shore_end in zip(shore_starts, shore_ends):
+        first_column = shore_start
+        while first_column < shore_end:
+            while owner_run_ends[owner_run] <= first_column:
+                owner_run += 1
+            end_column = min(shore_end, owner_run_ends[owner_run])
+            owner_id = owner_entity_ids[owner_run]
+            excluded_index = np.searchsorted(excluded_owner_ids, owner_id)
+            if owner_id and (
+                excluded_index == len(excluded_owner_ids)
+                or excluded_owner_ids[excluded_index] != owner_id
+            ):
+                labelled[count, 0] = first_column
+                labelled[count, 1] = end_column
+                labelled[count, 2] = owner_id
+                count += 1
+            first_column = end_column
+    # Keep only the used records while the next rows are scanned.
+    return labelled[:count].copy()
 
 
 class ShoreGeometry:
@@ -156,8 +180,7 @@ class ShoreGeometry:
 
     def __init__(
         self,
-        physical: tuple[np.ndarray, np.ndarray],
-        grid: Grid,
+        physical: RowRunGrid,
         *,
         rows_per_batch: int = 256,
     ) -> None:
@@ -165,119 +188,92 @@ class ShoreGeometry:
 
         Args:
             physical: Physical row offsets and run data.
-            grid: Dimensions and coordinates of the physical grid.
             rows_per_batch: Number of rows to process at a time.
         """
-        self.grid = grid
-        self.spans = ShoreIndex(
-            physical, grid.width, grid.height, rows_per_batch=rows_per_batch
+        self.grid = physical.grid
+        self.physical_shore_runs = PhysicalShoreRuns(
+            physical, rows_per_batch=rows_per_batch
         )
 
-    def attach(
+    def label_by_land_owner(
         self,
-        ownership: tuple[np.ndarray, np.ndarray],
-        order: Sequence[int],
+        ownership: RowRunGrid,
         *,
-        components: ComponentGrid | None = None,
-        reference_components: Collection[int] | None = None,
-        reference_owners: Collection[int] | None = None,
-    ) -> ReferenceCells:
-        """Label physical shores with their current owners.
-
-        Keep the same physical shore when ownership changes.
+        excluded_owner_entity_ids: Collection[int] = (),
+        reference_components: tuple[ComponentGrid, Collection[int]] | None = None,
+    ) -> OwnedShoreRuns:
+        """Split shore runs where land ownership changes and keep selected runs.
 
         Args:
-            ownership: Row-run streams of current owners.
-            order: Owner IDs in exact tie order.
-            components: Physical component grid when selecting reference components.
-            reference_components: Optional IDs of land components eligible as
-                references.
-            reference_owners: Optional filter for eligible owners.
+            ownership: Current ownership grid, with adjacent runs of the same
+                owner already merged.
+            excluded_owner_entity_ids: IDs whose shores to omit. Water rules
+                pass the land-only children.
+            reference_components: Pair of the parent land component grid and
+                the IDs of the components whose shores to keep.
 
         Returns:
-            Labelled shore runs for the eligible owners and components.
+            An ``OwnedShoreRuns`` with one owner ID per retained run.
+
+        Raises:
+            ValueError: An owned shore falls outside the supplied land component grid.
         """
-        grid = self.grid
-        source = self.spans
         offsets = [0]
-        starts, ends, owners = [], [], []
-        roots = (
-            np.asarray(sorted(reference_components), dtype=np.uint32)
-            if reference_components is not None
-            else None
+        starts, ends, owner_entity_id_parts = [], [], []
+        excluded_owner_ids = np.asarray(
+            sorted(excluded_owner_entity_ids), dtype=np.uint32
         )
-        eligible_owners = (
-            np.asarray(sorted(reference_owners), dtype=np.uint32)
-            if reference_owners is not None and set(order) - set(reference_owners)
-            else None
-        )
-        for y in range(grid.height):
-            lo, hi = map(int, source.offsets[y : y + 2])
-            if lo == hi:
-                offsets.append(offsets[-1])
-                continue
-            a, b = source.starts[lo:hi], source.ends[lo:hi]
-            stops, codes = row(ownership, y, grid.width)
-            first = np.searchsorted(stops, a, side="right")
-            last = np.searchsorted(stops, b, side="left")
-            if np.any(first != last):
-                # A shore span can cross an ownership boundary on continuous land.
-                # Expand only by overlapping owner runs, never by grid cells.
-                lengths = last - first + 1
-                index = np.repeat(np.arange(len(a)), lengths)
-                offsets_in_span = np.arange(len(index)) - np.repeat(
-                    lengths.cumsum() - lengths, lengths
-                )
-                first = first[index] + offsets_in_span
-                a = np.maximum(a[index], np.r_[0, stops[:-1]][first])
-                b = np.minimum(b[index], stops[first])
-            owner = codes[first]
-            keep = owner != 0
-            if eligible_owners is not None:
-                keep &= np.isin(owner, eligible_owners)
-            if roots is not None and keep.any():
-                if components is None:
-                    raise ValueError(
-                        "component-filtered shores need physical components"
-                    )
-                records = components.row(y)
-                positions = np.searchsorted(records[:, 1], a[keep], side="right")
-                valid = positions < len(records)
-                safe = np.minimum(positions, len(records) - 1)
-                if not valid.all() or np.any(records[safe, 0] > a[keep]):
-                    raise ValueError("owned shore is outside parent land components")
-                allowed = selected(records[safe, 2], roots)
-                keep[np.flatnonzero(keep)] = allowed
-            a, b, owner = a[keep], b[keep], owner[keep]
-            if len(a):
-                joins = (b[:-1] == a[1:]) & (owner[:-1] == owner[1:])
-                starts.append(a[np.r_[True, ~joins]])
-                ends.append(b[np.r_[~joins, True]])
-                owners.append(owner[np.r_[True, ~joins]])
-                offsets.append(offsets[-1] + len(starts[-1]))
-            else:
-                offsets.append(offsets[-1])
-
-        def combine(parts: Sequence[np.ndarray]) -> np.ndarray:
-            """Join the nonempty arrays collected from each row.
-
-            Args:
-                parts: Arrays of columns or owner IDs.
-
-            Returns:
-                One uint32 array in row order, empty when there are no parts.
-            """
-            return (
-                np.concatenate(parts, dtype=np.uint32)
-                if parts
-                else np.empty(0, dtype=np.uint32)
+        component_filter = None
+        if reference_components is not None:
+            component_grid, component_ids = reference_components
+            component_filter = (
+                component_grid,
+                np.asarray(sorted(component_ids), dtype=np.uint32),
             )
 
-        return ReferenceCells(
-            grid,
-            np.asarray(offsets, dtype=np.uint64),
-            combine(starts),
-            combine(ends),
-            combine(owners),
-            order,
+        for row in ownership.stored_rows:
+            shore_runs = self.physical_shore_runs.row_index.run_slice(row)
+            if shore_runs.start == shore_runs.stop:
+                offsets.append(offsets[-1])
+                continue
+            shore_starts = self.physical_shore_runs.start_columns[shore_runs]
+            shore_ends = self.physical_shore_runs.end_columns[shore_runs]
+            owner_run_ends, row_owner_entity_ids = ownership.row(row)
+            labelled_runs = _label_shore_spans(
+                shore_starts,
+                shore_ends,
+                owner_run_ends,
+                row_owner_entity_ids,
+                excluded_owner_ids,
+            )
+            if component_filter is not None and len(labelled_runs):
+                # Nearest-land uses the shores of components chosen by reference points.
+                # In the World division, those points select four connected mainlands.
+                component_grid, selected_component_ids = component_filter
+                component_runs = component_grid.row(row)
+                owned_shore_starts = labelled_runs[:, 0]
+                component_run_indices = np.searchsorted(
+                    component_runs[:, 1], owned_shore_starts, side="right"
+                )
+                if np.any(component_run_indices == len(component_runs)) or np.any(
+                    component_runs[component_run_indices, 0] > owned_shore_starts
+                ):
+                    raise ValueError("owned shore is outside parent land components")
+                keep = selected(
+                    component_runs[component_run_indices, 2], selected_component_ids
+                )
+                labelled_runs = labelled_runs[keep]
+            starts.append(labelled_runs[:, 0])
+            ends.append(labelled_runs[:, 1])
+            owner_entity_id_parts.append(labelled_runs[:, 2])
+            offsets.append(offsets[-1] + len(starts[-1]))
+
+        return OwnedShoreRuns(
+            self.grid,
+            RowRunIndex(
+                ownership.row_index.first_row, np.asarray(offsets, dtype=np.uint64)
+            ).trimmed(),
+            concatenate_uint32_parts(starts),
+            concatenate_uint32_parts(ends),
+            concatenate_uint32_parts(owner_entity_id_parts),
         )

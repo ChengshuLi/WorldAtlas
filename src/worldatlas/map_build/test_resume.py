@@ -1,12 +1,14 @@
 """Resume validates selected data and outputs while trusting code changes."""
 
+from base64 import b64encode
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
 from worldatlas.map_build import build as pipeline
-from worldatlas.map_build.execution import runtime, timing
-from worldatlas.map_build.test_support import r2_file_pin, selection
+from worldatlas.map_build.execution import runtime
+from worldatlas.map_build.test_support import open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import json_bytes, pin_file, read_json, write_json
 
 
@@ -45,137 +47,128 @@ class ExecutorResumeTests(unittest.TestCase):
         self.out = self.root / "run"
 
     def runner(self, resume=False):
-        runner = pipeline.Pipeline(
+        return pipeline.Pipeline(
             self.config, self.out, work_dir=self.root,
             resume=resume, selection=None if resume else self.saved_selection,
         )
-        self.addCleanup(runner.close)
+
+    def finish_setup(self, resume=False):
+        runner = self.runner(resume)
+        with open_prepared_pipeline(runner):
+            pass
         return runner
 
     def test_changed_completed_output_fails_before_reuse(self):
         first = self.runner()
-        self.execute(first)
-        first.close()
+        with open_prepared_pipeline(first):
+            self.execute(first)
         (self.out / "result/result.bin").write_bytes(b"changed")
         attempts = self.out / "attempts"
         with self.assertRaisesRegex(ValueError, "output changed"):
-            self.runner(resume=True)
-        self.assertEqual(list(attempts.iterdir()), [first.attempt_dir])
+            self.runner(resume=True).run()
+        failed_attempt, = set(attempts.iterdir()) - {first.attempt.directory}
+        self.assert_setup_failed(failed_attempt)
+
+    def assert_setup_failed(self, attempt):
+        lines = (self.out / "timing-events.jsonl").read_text().splitlines()
+        event = json.loads(lines[-1])
+        self.assertEqual(event["id"], "setup/stage-total")
+        self.assertEqual(event["event"], "failed")
+        self.assertEqual(event["attempt"], attempt.name)
 
     def test_changed_input_pin_fails_before_reuse(self):
         first = self.runner()
-        self.execute(first)
-        first.close()
+        with open_prepared_pipeline(first):
+            self.execute(first)
         self.source.write_bytes(b"changed input")
         with self.assertRaisesRegex(ValueError, "checkpoint/input hash mismatch"):
-            self.runner(resume=True)
+            self.runner(resume=True).run()
 
     def test_lost_timing_prefix_is_rejected_before_checkpoint_reuse(self):
         first = self.runner()
-        self.execute(first)
-        first.close()
-        (self.out / "timing-events.jsonl").write_bytes(b"")
+        with open_prepared_pipeline(first):
+            self.execute(first)
+        journal = self.out / "timing-events.jsonl"
+        journal.write_bytes(b"")
         with self.assertRaisesRegex(ValueError, "timing journal lost"):
-            self.runner(resume=True)
-        self.assertEqual(list((self.out / "attempts").iterdir()), [first.attempt_dir])
+            self.runner(resume=True).run()
+        self.assertEqual(list((self.out / "attempts").iterdir()), [first.attempt.directory])
+        self.assertEqual(journal.read_bytes(), b"")
 
     def test_changed_code_is_recorded_and_resume_keeps_the_original_identity(self):
-        first = self.runner()
+        first = self.finish_setup()
         self.assertEqual(
             (self.out / "build-config.json").read_bytes(), self.config.read_bytes()
         )
-        first.close()
         identity_path = self.out / "run-identity.json"
         identity = read_json(identity_path)
         for key in ("code", "repository", "runtime", "runtime_paths", "scripts_root"):
             self.assertNotIn(key, identity)
         original = pin_file(identity_path)
-        with (
-            patch.object(
-                runtime, "code_identity", return_value={"changed.py": "0" * 64}
-            ),
-            patch.object(
-                runtime, "repository_identity", return_value={"commit": "changed"}
-            ),
-        ):
-            resumed = self.runner(resume=True)
-            self.assertEqual(pin_file(self.out / "run-identity.json"), original)
-            self.assertEqual(
-                read_json(resumed.attempt_dir / "producer.json")["code"],
-                {"changed.py": "0" * 64},
-            )
+        capture_source = runtime.capture_source
 
-    def test_resume_rejects_an_earlier_checkpoint_layout_before_starting_an_attempt(self):
-        first = self.runner()
-        first.close()
+        def capture_with_new_file(package):
+            snapshot = capture_source(package)
+            snapshot["files"]["src/worldatlas/changed.py"] = b64encode(
+                b"# A source file added between attempts.\n"
+            ).decode("ascii")
+            return snapshot
+
+        with patch.object(runtime, "capture_source", side_effect=capture_with_new_file):
+            resumed = self.finish_setup(resume=True)
+        self.assertEqual(pin_file(identity_path), original)
+        first_producer = read_json(first.attempt.directory / "producer.json")
+        resumed_producer = read_json(resumed.attempt.directory / "producer.json")
+        self.assertNotIn("code", resumed_producer)
+        self.assertEqual(
+            resumed_producer["source_archive"],
+            pin_file(resumed.attempt.directory / "source-code.json.gz"),
+        )
+        self.assertNotEqual(
+            first_producer["source_archive"]["sha256"],
+            resumed_producer["source_archive"]["sha256"],
+        )
+
+    def test_resume_rejects_an_earlier_checkpoint_layout_during_setup(self):
+        first = self.finish_setup()
         identity = self.out / "run-identity.json"
         identity.write_bytes(json_bytes(read_json(identity) | {"schema": "worldatlas-end-to-end-run-identity-v1"}))
         with self.assertRaisesRegex(ValueError, "original checkpoint format"):
-            self.runner(resume=True)
-        self.assertEqual(list((self.out / "attempts").iterdir()), [first.attempt_dir])
+            self.runner(resume=True).run()
+        failed_attempt, = set((self.out / "attempts").iterdir()) - {first.attempt.directory}
+        self.assert_setup_failed(failed_attempt)
 
     def test_two_live_runners_cannot_resume_same_run(self):
-        self.runner()
-        with self.assertRaisesRegex(ValueError, "another pipeline runner"):
-            self.runner(resume=True)
+        with open_prepared_pipeline(self.runner()):
+            with self.assertRaisesRegex(ValueError, "another pipeline runner"):
+                self.runner(resume=True).run()
 
     def test_saved_build_configuration_must_match_on_resume(self):
-        first = self.runner()
-        first.close()
+        first = self.finish_setup()
         (self.out / "build-config.json").write_bytes(b"{}")
         with self.assertRaisesRegex(ValueError, "saved build configuration changed"):
-            self.runner(resume=True)
-        self.assertEqual(list((self.out / "attempts").iterdir()), [first.attempt_dir])
+            self.runner(resume=True).run()
+        failed_attempt, = set((self.out / "attempts").iterdir()) - {first.attempt.directory}
+        self.assert_setup_failed(failed_attempt)
 
-    def test_resume_marks_an_interrupted_setup_with_no_sealed_timing(self):
-        runner = self.runner()
-        runner.close()
-        interrupted = self.out / "attempts" / "interrupted"
-        interrupted.mkdir()
-        resumed = self.runner(resume=True)
-        summary = resumed.timing.summary()["setup"]
-        self.assertEqual(
-            [event["attempt"] for event in summary["unmeasured_interrupted_attempts"]],
-            ["interrupted"],
-        )
-        self.assertNotIn(
-            "unmeasured-initialization", (self.out / "timing-events.jsonl").read_text()
-        )
-        resumed.close()
-        resumed_again = self.runner(resume=True)
-        summary = resumed_again.timing.summary()["setup"]
-        self.assertFalse(summary["timing_complete"])
-        self.assertEqual(
-            [event["attempt"] for event in summary["unmeasured_interrupted_attempts"]],
-            ["interrupted"],
-        )
+    def test_resume_requires_timing_log_even_before_first_checkpoint(self):
+        self.finish_setup()
+        journal = self.out / "timing-events.jsonl"
+        journal.unlink()
 
-    def test_resume_starts_the_timing_log_if_first_setup_failed_before_opening_it(self):
-        with patch.object(timing, "create_journal", side_effect=OSError("disk unavailable")):
-            with self.assertRaisesRegex(OSError, "disk unavailable"):
-                self.runner()
-        interrupted, = (self.out / "attempts").iterdir()
-        self.assertFalse((self.out / "timing-events.jsonl").exists())
-
-        resumed = self.runner(resume=True)
-        setup = resumed.timing.summary()["setup"]
-        self.assertTrue(setup["outputs_complete"])
-        self.assertFalse(setup["timing_complete"])
-        self.assertEqual(
-            setup["unmeasured_interrupted_attempts"],
-            [{"attempt": interrupted.name, "id": "setup/interrupted-initialization"}],
-        )
+        with self.assertRaisesRegex(FileNotFoundError, r"timing-events\.jsonl"):
+            self.runner(resume=True).run()
+        self.assertFalse(journal.exists())
 
     def test_corrupt_unsealed_timing_releases_the_run_lock(self):
-        runner = self.runner()
-        runner.close()
+        self.finish_setup()
         journal = self.out / "timing-events.jsonl"
         prior = journal.read_bytes()
         journal.write_bytes(prior + b'bad JSON\n{"event": "attempt"}\n')
         with self.assertRaisesRegex(ValueError, "invalid timing journal before final"):
-            self.runner(resume=True)
+            self.runner(resume=True).run()
         journal.write_bytes(prior)
-        self.runner(resume=True)
+        self.finish_setup(resume=True)
 
     def test_each_failed_attempt_keeps_its_own_failure_report(self):
         first = self.runner()
@@ -184,29 +177,31 @@ class ExecutorResumeTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "first failure"),
         ):
             first.run()
-        first_failure = first.attempt_dir / "failure.json"
+        first_failure = first.attempt.directory / "failure.json"
         first_report = first_failure.read_bytes()
 
-        def write(path, value):
-            if path.name == "setup-timing.json":
-                raise OSError("cannot save setup timing")
-            return write_json(path, value)
-
-        with patch.object(timing, "write_json", side_effect=write):
-            with self.assertRaisesRegex(OSError, "cannot save setup timing"):
-                self.runner(resume=True)
+        snapshot_failure = self.runner(resume=True)
+        with (
+            patch.object(runtime, "capture_source", side_effect=OSError("snapshot failed")),
+            patch.object(snapshot_failure, "_prepare_build_inputs") as prepare_inputs,
+            self.assertRaisesRegex(OSError, "snapshot failed"),
+        ):
+            snapshot_failure.run()
+        prepare_inputs.assert_not_called()
+        failed_setup = snapshot_failure.attempt.directory
+        self.assert_setup_failed(failed_setup)
+        self.assertEqual(read_json(failed_setup / "failure.json")["status"], "incomplete")
 
         resumed = self.runner(resume=True)
-        resumed_failure = resumed.attempt_dir / "failure.json"
-        self.assertFalse(resumed_failure.exists())
-        summary = resumed.timing.summary()["setup"]
-        self.assertTrue(summary["timing_complete"])
-        self.assertEqual(summary["unmeasured_interrupted_attempts"], [])
         with (
             patch.object(resumed, "physical", side_effect=ValueError("second failure")),
             self.assertRaisesRegex(ValueError, "second failure"),
         ):
             resumed.run()
+        resumed_failure = resumed.attempt.directory / "failure.json"
+        summary = resumed.attempt.timing.summary()["setup"]
+        self.assertTrue(summary["timing_complete"])
+        self.assertEqual(summary["interrupted_interval_details"], [])
         self.assertEqual(read_json(resumed_failure)["status"], "incomplete")
         self.assertEqual(first_failure.read_bytes(), first_report)
         self.assertFalse((self.out / "failure.json").exists())
@@ -219,11 +214,11 @@ class ExecutorResumeTests(unittest.TestCase):
             (output / "result.bin").write_bytes(self.source.read_bytes())
             return {"directory": str(output)}
 
-        return runner.checkpoints.run_function(
+        return runner.attempt.checkpoints.run_function(
             "fixture-stage",
             "water",
             calculate,
-            timing=runner.timing,
+            timing=runner.attempt.timing,
             inputs=[pin_file(self.source)],
             outputs=[output],
         )

@@ -3,13 +3,13 @@ import numpy as np
 from scipy.spatial import cKDTree
 from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.geodesy.wgs84 import geodesic_distances
-from worldatlas.map_build.water import shared_nearest as s
+from worldatlas.map_build.water import shore_distance as s
 
 
 def run(lat, lon, qlat, qlon):
-    d = {"lat": np.asarray(lat, dtype=float), "lon": np.asarray(lon, dtype=float)}
-    d["mids"] = unit_sphere(d["lat"], d["lon"])
-    t = cKDTree(d["mids"])
+    d = {"latitudes": np.asarray(lat, dtype=float), "longitudes": np.asarray(lon, dtype=float)}
+    d["unit_sphere_points"] = unit_sphere(d["latitudes"], d["longitudes"])
+    t = cKDTree(d["unit_sphere_points"])
     p = unit_sphere([qlat], [qlon])[0]
 
     class Track:
@@ -23,13 +23,13 @@ def run(lat, lon, qlat, qlon):
             return t.query(*args, **kwargs)
 
     t2 = Track()
-    got = s.exact_minima_by_ordered_chord(
+    got = s.measure_nearest_shore_distances(
         p[None], np.array([qlon]), np.array([qlat]), d, t2
     )[0]
     expect = float(
         np.min(
             geodesic_distances(
-                np.full(len(lat), qlon), np.full(len(lat), qlat), d["lon"], d["lat"]
+                np.full(len(lat), qlon), np.full(len(lat), qlat), d["longitudes"], d["latitudes"]
             )
         )
     )
@@ -42,35 +42,29 @@ class Tests(unittest.TestCase):
         self.assertEqual(got, expected)
         self.assertLessEqual(k, 4097)
 
-    def test_more_than_old_limit_is_complete_and_tie_priority_is_preserved(self):
+    def test_more_than_old_limit_is_complete_and_ties_choose_lowest_entity_id(self):
         n = 100005
-        data = {"lat": np.zeros(n), "lon": np.zeros(n)}
-        data["mids"] = unit_sphere(data["lat"], data["lon"])
-        tree = cKDTree(data["mids"])
-        owners = [17, 18]
-        indexes = {17: (data, tree), 18: (data, tree)}
-        (codes, stats) = s.classify_wgs84(
+        data = {"latitudes": np.zeros(n), "longitudes": np.zeros(n)}
+        data["unit_sphere_points"] = unit_sphere(data["latitudes"], data["longitudes"])
+        tree = cKDTree(data["unit_sphere_points"])
+        data["sample_index"] = (np.array([0]), cKDTree(data["unit_sphere_points"][:1]))
+        indexes = {18: (data, tree), 17: (data, tree)}
+        codes = s.assign_points_to_nearest_shore(
             np.array([0.0]),
             np.array([0.0]),
-            (0, 360, 0, 180),
-            360,
-            180,
-            1.0,
-            owners,
             indexes,
         )
         self.assertEqual(codes.tolist(), [17])
-        self.assertEqual(stats["exact"], 1)
 
     def test_tied_chord_order_can_change_between_prefix_queries(self):
         lat = np.zeros(33)
         lon = np.full(33, 10.0)
         lat[16] = 10.0
         lon[16] = 0.0
-        data = {"lat": lat, "lon": lon}
-        data["mids"] = unit_sphere(lat, lon)
+        data = {"latitudes": lat, "longitudes": lon}
+        data["unit_sphere_points"] = unit_sphere(lat, lon)
         point = unit_sphere([0.0], [0.0])[0]
-        chord = float(np.linalg.norm(data["mids"][0] - point))
+        chord = float(np.linalg.norm(data["unit_sphere_points"][0] - point))
 
         class TiedTree:
             n = 33
@@ -83,7 +77,7 @@ class Tests(unittest.TestCase):
                 )
                 return (np.full(k, chord), np.asarray(order[:k]))
 
-        got = s.exact_minima_by_ordered_chord(
+        got = s.measure_nearest_shore_distances(
             point[None], np.array([0.0]), np.array([0.0]), data, TiedTree()
         )[0]
         expected = float(geodesic_distances([0.0], [0.0], [0.0], [10.0])[0])

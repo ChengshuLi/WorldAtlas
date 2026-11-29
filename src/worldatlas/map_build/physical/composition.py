@@ -6,14 +6,16 @@ import os
 import shutil
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO, TypedDict, cast
 
 import numpy as np
 from osgeo import gdal
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE, WATER_CELL_CODE
+from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
+from worldatlas.map_build.inputs.configuration import GridSettings
 from worldatlas.map_build.physical.sources import create_mask, open_mask
 from worldatlas.shared.files import FilePin, write_json
 
@@ -53,11 +55,23 @@ def write_run_block(
     terminal_slots = run_ends - 1
     pairs[terminal_slots, 0] = width
     pairs[terminal_slots, 1] = dry_land[:, -1]
-    # Encode each run once. Physical streams use 1 for water and 17 for land.
-    pairs[:, 1] *= 16
-    pairs[:, 1] += 1
+    # Convert the binary mask values to physical grid codes in place.
+    pairs[:, 1] *= LAND_CELL_CODE - WATER_CELL_CODE
+    pairs[:, 1] += WATER_CELL_CODE
     pairs.tofile(runs)
     offsets.extend((run_ends + previous_end).tolist())
+
+
+class CompositionReport(TypedDict):
+    """Record inputs, counts, and checksums from the composition step."""
+
+    status: str
+    configuration_sha256: str
+    grid: GridSettings
+    rows_per_block: int
+    inputs: dict[str, FilePin]
+    candidate_dry_cells: int
+    output_sha256: dict[str, str]
 
 
 def run(
@@ -70,8 +84,8 @@ def run(
     minimum_free_bytes: int,
     rows_per_block: int,
     files: RunFilePins,
-    emit: Callable[..., None] | None = None,
-) -> dict[str, Any]:
+    emit: Callable[[str], None] = emit_progress,
+) -> CompositionReport:
     """Combine the coastline land mask and inland water mask.
 
     Args:
@@ -83,7 +97,7 @@ def run(
         minimum_free_bytes: Shared disk reserve in bytes.
         rows_per_block: Number of grid rows to process at a time.
         files: Attempt-local file checksum verifier.
-        emit: Optional progress callback.
+        emit: Function that receives each progress message.
 
     Returns:
         Report with output digests and physical cell counts.
@@ -106,7 +120,7 @@ def run(
             check_cancelled()
             if shutil.disk_usage(out).free < minimum_free_bytes:
                 raise ValueError(
-                    'free disk below configured reserve; partial output preserved'
+                    'free disk below configured reserve; partial output left in place'
                 )
             n = min(rows_per_block, h - y)
             land_values = land_mask.ReadAsArray(0, y, w, n)
@@ -121,13 +135,9 @@ def run(
             tif.GetRasterBand(1).WriteArray(land_values, 0, y)
             candidate_count += int(np.count_nonzero(land_values))
             write_run_block(land_values, runs, offsets)
-            if emit is not None:
-                emit(
-                    json.dumps(
-                        {'rows_done': y + n, 'candidate_dry_cells': candidate_count}
-                    ),
-                    flush=True,
-                )
+            emit(
+                json.dumps({'rows_done': y + n, 'candidate_dry_cells': candidate_count})
+            )
     check_cancelled()
     tif.FlushCache()
     tif = None
@@ -136,10 +146,10 @@ def run(
     with (out / 'rows.u32le').open('xb') as f:
         np.asarray(offsets, dtype='<u4').tofile(f)
     files.verify(source_masks.values())
-    report = {
+    report: CompositionReport = {
         'status': 'candidate-only',
         'configuration_sha256': configuration_sha256,
-        'grid': vars(grid),
+        'grid': cast(GridSettings, vars(grid)),
         'rows_per_block': rows_per_block,
         'inputs': source_masks,
         'candidate_dry_cells': candidate_count,

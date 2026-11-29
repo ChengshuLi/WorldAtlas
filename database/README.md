@@ -16,6 +16,12 @@ Raw identity, storage location, size, checksum and capture time are immutable; c
 python -m worldatlas.source_imports.shared.contracts database/schema/construction_contracts.sql
 ```
 
+The map compiler's [rule requirements](../src/worldatlas/map_build/division/contracts.py) also define the database checks for feature roles and their geometry types, link and target counts, label points, physical class, and unit. Regenerate the geographic rule checks after editing those tables:
+
+```bash
+python -m worldatlas.map_build.division.database_contracts database/schema/geographic_rule_contracts.sql
+```
+
 For an existing database, back up its data, rehearse the transition locally, then apply the tested change in one transaction. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
 
 ## How it works
@@ -30,6 +36,7 @@ For an existing database, back up its data, rehearse the transition locally, the
 | [`sources.sql`](schema/sources.sql) | `source_assets`: one immutable raw-file capture; `construction_records`: typed editable import settings; `construction_sources`: generated raw-source links. |
 | [`source_features.sql`](schema/source_features.sql) | Imported geometry and its producing construction. |
 | [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities, and entity/physical-class map codes. |
+| [`geographic_rule_contracts.sql`](schema/geographic_rule_contracts.sql) | Generated geometry types by feature role, and settings and link limits by operation. |
 | [`geographic_rules.sql`](schema/geographic_rules.sql) | Parent-division rules and their feature, child-target and supporting-source links. |
 | [`releases.sql`](schema/releases.sql) | Immutable R2 bundle identity and publication-state flags. |
 
@@ -39,11 +46,13 @@ Required nonblank text must contain at least one character outside Unicode's `Wh
 
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
 
-`geographic_levels` describes the hierarchy; `geographic_entities` links each entity to its level and parent, records its physical eligibility, and stores its color. World has ID zero. Deferred constraints validate the final state of a transaction, including edits involving a parent and its children. Independent families do not require a database-wide entity lock.
+`geographic_levels` describes the hierarchy. `geographic_entities` links each entity to its level and parent and records its physical class. World has ID zero. Deferred constraints validate the final state of a transaction, including edits involving a parent and its children. Independent families do not require a database-wide entity lock.
+
+`geographic_entities.color_rgb` stores the latest generated land RGB written by a completed map build. Water-only entities leave it blank and use the viewer's shared water blue.
 
 Edit the entity to change the land or water classes it supports. The database maintains one map code for each supported class, preserves the codes for classes that still apply, and removes an entity's codes when it is deleted. Release bundles keep the mappings used by their grids.
 
-`geographic_rules` selects one of six operations. `geographic_rule_features` provides source areas, component-identifying points, boundaries or distance references. Optional `connected_to` links retain cells connected to any of the linked points. `geographic_rule_targets` identifies direct-child owners and, for divisions, their label points. Each rule stores its rationale. `geographic_rule_sources` links supporting raw sources and records the cited section and interpretation for each one. Ordinary foreign keys and deferred checks reject missing/forbidden roles, incorrect geometry types and invalid targets. See the [division guide](../src/worldatlas/map_build/division/README.md).
+`geographic_rules` selects one of six operations. A coastal assignment stores its own distance limit in `coastal_band_metres`. `geographic_rule_features` provides source areas, component-identifying points, boundaries or distance references. Optional `connected_to` links retain cells connected to any of the linked points. `geographic_rule_targets` identifies direct-child owners and, for divisions, their label points. Each rule stores its rationale. `geographic_rule_sources` links supporting raw sources and records the cited section and interpretation for each one. Ordinary foreign keys and deferred checks reject missing/forbidden roles, incorrect geometry types and invalid targets. See the [division guide](../src/worldatlas/map_build/division/README.md).
 
 Add a rule citation when it helps a reviewer understand a current decision beyond what the feature's construction already documents. Keep the decision in `rationale` and use each citation's `interpretation` to state what that source establishes. Review the citations alongside the rule when changing its scope.
 

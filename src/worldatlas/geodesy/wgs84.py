@@ -62,14 +62,17 @@ def geodesic_distances(
     Returns:
         A float64 array of distances in metres, in the common broadcast shape
         of the four inputs. For example, length-N starting arrays and scalar
-        ending coordinates give N distances to the same point. Invalid
-        coordinates can produce NaN values.
+        ending coordinates give N distances to the same point.
 
     Raises:
-        ValueError: The four inputs cannot be broadcast to a common shape.
+        ValueError: The inputs cannot be broadcast to a common shape or a
+            pair of coordinates does not yield a finite distance.
     """
     lon1, lat1, lon2, lat2 = np.broadcast_arrays(lon1, lat1, lon2, lat2)
-    return np.asarray(_GEOD.inv(lon1, lat1, lon2, lat2)[2], dtype=np.float64)
+    distances = np.asarray(_GEOD.inv(lon1, lat1, lon2, lat2)[2], dtype=np.float64)
+    if not np.isfinite(distances).all():
+        raise ValueError("invalid WGS84 coordinates")
+    return distances
 
 
 def geodesic(

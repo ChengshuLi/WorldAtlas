@@ -7,14 +7,18 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, cast
 
 from osgeo import gdal, ogr
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
-from worldatlas.map_build.inputs.configuration import LandLayer, LandSettings
+from worldatlas.map_build.inputs.configuration import (
+    GridSettings,
+    LandLayer,
+    LandSettings,
+)
 from worldatlas.map_build.physical.sources import (
     checked_files,
     create_mask,
@@ -116,6 +120,18 @@ def _rasterize_strip(
         gdal.RasterizeLayer(target, [1], selected, burn_values=[1])
 
 
+class LandRasterReport(TypedDict):
+    """Record inputs, counts, and checksums from the landraster step."""
+
+    status: str
+    configuration_sha256: str
+    grid: GridSettings
+    feature_counts: list[int]
+    land_cells: int
+    land_sha256: str
+    gdal: str
+
+
 def run(
     configuration_sha256: str,
     output: Path | str,
@@ -124,8 +140,8 @@ def run(
     settings: LandSettings[FilePin],
     minimum_free_bytes: int,
     files: RunFilePins,
-    emit: Callable[..., None] = print,
-) -> dict[str, Any]:
+    emit: Callable[[str], None] = emit_progress,
+) -> LandRasterReport:
     """Mark each grid cell whose centre lies in a selected coastline polygon.
 
     Args:
@@ -135,7 +151,7 @@ def run(
         settings: Local coastline files, selection, and rasterization options.
         minimum_free_bytes: Shared physical build disk reserve in bytes.
         files: Attempt-local file checksum verifier.
-        emit: Progress callback.
+        emit: Function that receives each progress message.
 
     Returns:
         Report with selected layer counts, the grid, and the land raster's SHA-256.
@@ -159,7 +175,7 @@ def run(
         check_cancelled()
         if shutil.disk_usage(output).free < minimum_free_bytes:
             raise ValueError(
-                'free disk below configured reserve; partial output preserved'
+                'free disk below configured reserve; partial output left in place'
             )
         row_count = min(strip_rows, height - first_row)
         top = north - first_row * step
@@ -172,18 +188,15 @@ def run(
         values = strip_raster.ReadAsArray()
         land_cells += int(values.sum())
         land_mask.GetRasterBand(1).WriteArray(values, 0, first_row)
-        emit(
-            json.dumps({'rows_done': first_row + row_count, 'land_cells': land_cells}),
-            flush=True,
-        )
+        emit(json.dumps({'rows_done': first_row + row_count, 'land_cells': land_cells}))
     check_cancelled()
     land_mask.Close()
     for spec in specs:
         checked_files(spec, files)
-    report = {
+    report: LandRasterReport = {
         'status': 'candidate-only',
         'configuration_sha256': configuration_sha256,
-        'grid': vars(grid),
+        'grid': cast(GridSettings, vars(grid)),
         'feature_counts': feature_counts,
         'land_cells': land_cells,
         'land_sha256': files.pin(output / 'land.tif')['sha256'],

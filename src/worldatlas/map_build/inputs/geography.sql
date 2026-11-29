@@ -18,7 +18,7 @@ SELECT jsonb_build_object(
   'entities',COALESCE((SELECT jsonb_agg(to_jsonb(e)-'color_rgb' ORDER BY id) FROM selected_entities e),'[]'::jsonb),
   'category_bindings',COALESCE((SELECT jsonb_agg((to_jsonb(b)-'id')||jsonb_build_object('code',id)
       ORDER BY id) FROM atlas.map_category_bindings b WHERE entity_id IN (SELECT id FROM selected_entities)),'[]'::jsonb),
-  'rules',COALESCE((SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM selected_rules r),'[]'::jsonb),
+  'rules',COALESCE((SELECT jsonb_agg(jsonb_strip_nulls(to_jsonb(r)) ORDER BY id) FROM selected_rules r),'[]'::jsonb),
   'rule_features',COALESCE((SELECT jsonb_agg(to_jsonb(l) ORDER BY rule_id,role,feature_id)
       FROM atlas.geographic_rule_features l WHERE rule_id IN (SELECT id FROM selected_rules)),'[]'::jsonb),
   'rule_targets',COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM atlas.geographic_rule_targets t WHERE rule_id IN (SELECT id FROM selected_rules)),'[]'::jsonb),

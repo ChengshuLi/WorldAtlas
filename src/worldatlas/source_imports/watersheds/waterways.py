@@ -11,10 +11,11 @@ import zipfile
 from collections import defaultdict
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any, cast
+from typing import NotRequired, TypedDict, cast
 
 import numpy as np
 import osmium
@@ -38,6 +39,76 @@ from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     wrap_array_as_raster,
 )
+
+
+class SharedDrainageContact(TypedDict):
+    """Identify one accepted fork and the groups reached by its branches."""
+
+    node: str
+    groups: list[int]
+
+
+class RiverCrossing(TypedDict):
+    """Locate a crossing and list the OSM ways involved."""
+
+    point: list[float]
+    ways: list[str]
+
+
+class RiverCrossingReport(TypedDict):
+    """Describe how the mapped stream network meets the finished boundary."""
+
+    indexed_river_and_stream_ways: int
+    junction_contacts: list[str]
+    river_endpoint_contacts: list[str]
+    shared_drainage_contacts: list[SharedDrainageContact]
+    crossings: list[RiverCrossing]
+
+
+class DrainageSection(TypedDict):
+    """Identify one stream segment and the known drainage groups it reaches."""
+
+    nodes: list[str]
+    groups: list[int]
+    source_segments: list[list[str | int]]
+
+
+class UnresolvedDrainageSection(DrainageSection):
+    """Identify the first node without a known destination on a branch."""
+
+    unresolved_node: str
+
+
+class BasinExit(TypedDict):
+    """Locate where a mapped stream leaves its last known basin."""
+
+    way: str
+    group: int
+    point: list[float]
+
+
+class MappedDrainage(TypedDict):
+    """Record the mapping gaps and shared streams in a source network."""
+
+    ambiguous: list[str]
+    unassigned: list[str]
+    incomplete: list[str]
+    shared_sections: list[DrainageSection]
+    basin_exit_before_way_endpoint: NotRequired[list[BasinExit]]
+
+
+class DrainageReport(MappedDrainage):
+    """Record mapped destinations and any unresolved downstream sections."""
+
+    unresolved_sections: list[UnresolvedDrainageSection]
+
+
+class WaterwayRasterReport(TypedDict):
+    """Count the crop cells marked by streams with known destinations."""
+
+    shared_seed_cells: int
+    seed_cells: dict[str, int]
+    nearby_ways: int
 
 
 def _stage_osm_files(
@@ -348,7 +419,7 @@ class Waterways:
             or any(n not in self.nodes for n in self.ways[ident].nodes)
         }
         self._connect_streams()
-        self._lines, self._waterway_index = {}, None
+        self._lines = {}
 
     def _read_osm_files(
         self, paths: Iterable[Path | str | tuple[Path | str, str]]
@@ -600,6 +671,16 @@ class Waterways:
         """
         return self._way_ids_intersecting_shapes(_rectangles_from_wgs84_bounds(bounds))
 
+    @cached_property
+    def _waterway_index(self) -> tuple[list[str], STRtree]:
+        """Index complete rivers and streams on the first spatial query.
+
+        Returns:
+            Sorted OSM way IDs and a tree that returns positions in that list.
+        """
+        way_ids = sorted(self.river_and_stream_ids - self.incomplete)
+        return way_ids, STRtree([self.way_line(way_id) for way_id in way_ids])
+
     def _way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
         """Find indexed stream ways that intersect any supplied shape.
 
@@ -609,24 +690,18 @@ class Waterways:
         Returns:
             Unique OSM way IDs in spatial index order.
         """
-        # Build the lookup on the first search. Later searches reuse it.
-        # The tree returns line positions, so keep their OSM IDs in that order.
-        if self._waterway_index is None:
-            self._indexed_way_ids = sorted(self.river_and_stream_ids - self.incomplete)
-            self._waterway_index = STRtree(
-                [self.way_line(way_id) for way_id in self._indexed_way_ids]
-            )
+        way_ids, tree = self._waterway_index
         indices = {
             int(index)
             for shape in shapes
-            for index in self._waterway_index.query(shape, predicate='intersects')
+            for index in tree.query(shape, predicate='intersects')
         }
-        return [self._indexed_way_ids[index] for index in sorted(indices)]
+        return [way_ids[index] for index in sorted(indices)]
 
     def require_known_drainage_in_bounds(
         self,
         bounds: Iterable[tuple[float, float, float, float]],
-        report: dict[str, Any],
+        report: DrainageReport,
     ) -> None:
         """Stop if missing stream data could change the divide in a crop.
 
@@ -708,7 +783,7 @@ class Waterways:
         *,
         shared_forks: Mapping[str, dict[str, int]] | None = None,
         followed_source_line: BaseGeometry | None = None,
-    ) -> dict[str, Any]:
+    ) -> RiverCrossingReport:
         """Check whether water crosses the finished boundary.
 
         A river can touch the boundary and turn back to the same side. A
@@ -750,8 +825,9 @@ class Waterways:
             shared_forks,
             crossings,
         )
-        result = {
-            'indexed_river_and_stream_ways': len(self._indexed_way_ids),
+        indexed_way_ids, _ = self._waterway_index
+        result: RiverCrossingReport = {
+            'indexed_river_and_stream_ways': len(indexed_way_ids),
             'junction_contacts': sorted(junctions),
             'river_endpoint_contacts': sorted(river_ends),
             'shared_drainage_contacts': [
@@ -1070,7 +1146,7 @@ class Waterways:
         self,
         groups: Mapping[int, Collection[int | str]]
         | Mapping[str, Collection[int | str]],
-    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], dict[str, Any]]:
+    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], DrainageReport]:
         """Find which streams flow to the ends of the selected OSM ways.
 
         Args:
@@ -1110,7 +1186,7 @@ class Waterways:
 
     def trace_destinations_from_basins(
         self, basins: Basins
-    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], dict[str, Any]]:
+    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], DrainageReport]:
         """Find each stream's drainage group using the basin map at its end.
 
         Args:
@@ -1122,7 +1198,8 @@ class Waterways:
             a stream left a basin before its mapped line ended.
         """
         roots = defaultdict(set)
-        coastal, seen = [], set()
+        coastal: list[BasinExit] = []
+        seen = set()
         # Start where an OSM stream ends. The basin covering the end point
         # can tell us where all connected streams upstream drain.
         todo = sorted(node for node in self.topology_nodes if not self.downstream[node])
@@ -1165,7 +1242,7 @@ class Waterways:
 
     def _trace_upstream_destinations(
         self, roots: Mapping[int, set[str]]
-    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], dict[str, Any]]:
+    ) -> tuple[dict[tuple[str, str], tuple[int, ...]], DrainageReport]:
         """Find which known and unknown outlets can be reached from each stream segment.
 
         Args:
@@ -1212,7 +1289,9 @@ class Waterways:
                 if parent not in unresolved:
                     unresolved[parent] = unresolved[node]
                     todo.append(parent)
-        assigned, ambiguous, unassigned, shared, missing = {}, set(), set(), [], []
+        assigned, ambiguous, unassigned = {}, set(), set()
+        shared: list[DrainageSection] = []
+        missing: list[UnresolvedDrainageSection] = []
         # For A → B, read B's destinations. Record both group 3 and the
         # unresolved branch when B can reach C and D in the example above.
         for edge, references in sorted(self.edge_sources.items()):
@@ -1286,7 +1365,7 @@ def rasterize_waterway_destinations(
     network: Waterways,
     assigned: Mapping[tuple[str, str], tuple[int, ...]],
     grid: TerrainGrid,
-) -> tuple[dict[int, np.ndarray], dict[str, Any], list[str]]:
+) -> tuple[dict[int, np.ndarray], WaterwayRasterReport, list[str]]:
     """Mark terrain cells touched by mapped rivers with known destinations.
 
     Args:
@@ -1316,7 +1395,7 @@ def rasterize_waterway_destinations(
     count = np.zeros(grid.elevation.shape, dtype='int64')
     for cells in seeds.values():
         count += cells
-    report = {
+    report: WaterwayRasterReport = {
         'shared_seed_cells': int((count > 1).sum()),
         'seed_cells': {str(group): int(cells.sum()) for group, cells in seeds.items()},
         'nearby_ways': len(way_ids),

@@ -1,79 +1,55 @@
-from worldatlas.map_build.water.test_helpers import classify_points
 import unittest
 from unittest.mock import patch
 import numpy as np
 from worldatlas.geodesy.wgs84 import unit_sphere
-from worldatlas.map_build.water import rectangle_nearest as r
-from worldatlas.map_build.water import shared_nearest as s
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.water import nearest_shore_rectangles as r
+from worldatlas.map_build.water import shore_distance as s
+
+GRID = Grid(360, 180, 1)
 
 
 class RectangleNearest(unittest.TestCase):
     def test_empty_selection_needs_no_point_calculations(self):
-        def unused(*_):
-            self.fail("empty selection called the point classifier")
-
-        result, totals = r.classify(
-            np.zeros((2, 3), dtype=bool), 0, 0, (0, 360, 0, 180),
-            360, 180, 1, [], {}, unused, band=22224,
-        )
+        with patch.object(s, "assign_points_to_nearest_shore") as search_points:
+            result = r.assign_water_cells_to_nearest_shore(
+                np.zeros((2, 3), dtype=bool), 0, 0, GRID, {}, band=22224,
+            )
+        search_points.assert_not_called()
         self.assertFalse(result.any())
-        self.assertFalse(any(totals.values()))
 
     def test_rejects_inconsistent_rectangle_inputs(self):
         valid = dict(
-            water=np.ones((2, 3), dtype=bool), x0=0, y0=0,
-            bounds=(0, 360, 0, 180), width=360, height=180,
-            step=1, owners=[1, 2], indexes={},
-            point_classifier=lambda *_: self.fail("validation was skipped"),
+            water=np.ones((2, 3), dtype=bool), first_column=0, first_row=0,
+            grid=GRID, indexes={},
         )
         for definitions, error in (
             (dict(water=np.ones((2, 3))), "boolean selection grid required"),
-            (dict(owners=[1, 1]), "invalid participant classes"),
-            (dict(x0=359), "invalid grid or classifier"),
-            (dict(band=-1), "invalid coastal band"),
-            (dict(bounds=(0, 360)), "invalid crop"),
-            (dict(bounds=(0, 361, 0, 180)), "invalid crop"),
-            (dict(y0=181, height=184), "query latitude outside globe"),
+            (dict(first_column=359), "water mask extends outside the grid"),
+            (dict(first_row=181), "water mask extends outside the grid"),
+            (dict(block=0), "tile side length must be positive"),
         ):
             with self.subTest(definitions=definitions):
                 with self.assertRaisesRegex(ValueError, error):
-                    r.classify(**(valid | definitions))
-
-    def test_rectangle_requires_one_valid_point_result_per_uncertain_cell(self):
-        with self.assertRaisesRegex(ValueError, "invalid point classifier result"):
-            r.classify(
-                np.ones((1, 1), dtype=bool), 180, 89, (180, 360, 0, 180),
-                360, 180, 1, [17], {}, lambda *_: ([99], 1, 0),
-                band=100000,
-            )
-
-    def test_unbounded_cells_use_point_search_if_rectangle_index_is_incomplete(self):
-        result, stats = r.classify(
-            np.ones((1, 2), dtype=bool), 180, 89, (180, 360, 0, 180),
-            360, 180, 1, [17, 18], {},
-            lambda lat, lon: (np.full(lat.shape, 18), 0, len(lat)),
-        )
-        self.assertEqual(result.tolist(), [[18, 18]])
-        self.assertEqual(stats["exact_cells"], 2)
+                    r.assign_water_cells_to_nearest_shore(**(valid | definitions))
 
     def test_incomplete_rectangle_search_never_publishes_codes(self):
         owners = [17, 18]
         lat, lon = np.array([0, 0]), np.array([-5, 5])
-        indexes = s.make_indexes(
-            dict(lat=lat, lon=lon, category=np.array([17, 18]), mids=unit_sphere(lat, lon)),
+        indexes = s.build_owner_shore_indexes(
+            dict(latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18]), unit_sphere_points=unit_sphere(lat, lon)),
             owners,
         )
         settings = (
-            np.ones((4, 4), dtype=bool), 179, 85, (0, 360, 0, 180),
-            360, 180, 1, owners, indexes,
-            lambda *_: self.fail("should fail before classifying individual cells"),
+            np.ones((4, 4), dtype=bool), 179, 85, GRID, indexes,
         )
-        with patch.object(s, "exact_minima_by_ordered_chord", return_value=np.array([np.inf])):
-            with self.assertRaisesRegex(RuntimeError, "invalid exact rectangle distances"):
-                r.classify(*settings, block=4)
-        with patch.object(r, "rectangle_counts", return_value=lambda a, *_: np.zeros_like(a)):
+        with patch.object(
+            r,
+            "count_selected_cells",
+            side_effect=lambda _table, rectangles: np.zeros_like(rectangles.first_rows),
+        ):
             with self.assertRaisesRegex(RuntimeError, "rectangle classification accounting mismatch"):
-                r.classify(*settings, block=4)
+                r.assign_water_cells_to_nearest_shore(*settings, block=4)
 
     def test_block_counts_match_direct_sums_including_partial_edges(self):
         rng = np.random.default_rng(1729)
@@ -87,7 +63,7 @@ class RectangleNearest(unittest.TestCase):
             if shape == (95, 197):
                 water[:64, :64] = True
                 water[:64, 64:128] = False
-            count = r.rectangle_counts(water, block)
+            table = r.build_rectangle_count_table(water, block)
             rectangles = []
             for y in range(0, shape[0], block):
                 for x in range(0, shape[1], block):
@@ -97,46 +73,41 @@ class RectangleNearest(unittest.TestCase):
                         c = int(rng.integers(x, min(x + block, shape[1])))
                         d = int(rng.integers(c + 1, min(x + block, shape[1]) + 1))
                         rectangles.append((a, b, c, d))
-            coordinates = np.array(rectangles).T
+            bounds = r._RectangleBatch(*np.array(rectangles).T)
             expected = [water[a:b, c:d].sum() for a, b, c, d in rectangles]
-            np.testing.assert_array_equal(count(*coordinates), expected)
-            a, b, c, d = rectangles[0]
-            self.assertEqual(count(a, b, c, d), water[a:b, c:d].sum())
+            np.testing.assert_array_equal(
+                r.count_selected_cells(table, bounds), expected
+            )
 
-    def test_optional_coastal_band_and_missing_classes(self):
-        owners = [17, 18, 19]
+    def test_coastal_band_filters_distant_cells(self):
+        owners = [17, 18]
         (lat, lon) = (np.array([0.5, 0.5]), np.array([-0.5, 5.5]))
-        indexes = s.make_indexes(
+        indexes = s.build_owner_shore_indexes(
             {
-                "lat": lat,
-                "lon": lon,
-                "mids": unit_sphere(lat, lon),
-                "category": np.array([17, 18], dtype="u1"),
+                "latitudes": lat,
+                "longitudes": lon,
+                "unit_sphere_points": unit_sphere(lat, lon),
+                "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
-            owners[:2],
+            owners,
         )
-        bounds = (0, 360, 0, 180)
 
         def point(lat, lon):
-            (codes, stats) = s.classify_wgs84(
-                lat, lon, bounds, 360, 180, 1.0, owners, indexes, band=100000.0
+            return s.assign_points_to_nearest_shore(
+                lat, lon, indexes, band=100000.0
             )
-            return (codes, stats["bounded"], stats["exact"])
 
         water = np.ones((7, 40), dtype=bool)
-        (actual, stats) = r.classify(
-            water, 160, 86, bounds, 360, 180, 1.0, owners, indexes, point, band=100000.0
+        actual = r.assign_water_cells_to_nearest_shore(
+            water, 160, 86, GRID, indexes, band=100000.0
         )
         (yy, xx) = np.indices(water.shape)
         expected = point(
             (90 - (86 + yy + 0.5)).ravel(), (-180 + (160 + xx + 0.5)).ravel()
-        )[0].reshape(water.shape)
+        ).reshape(water.shape)
         np.testing.assert_array_equal(actual, expected)
         self.assertTrue(np.any(actual == 0))
         self.assertTrue(np.any(actual != 0))
-        self.assertEqual(
-            stats["bounded_cells"] + stats["exact_cells"], int(water.sum())
-        )
 
     def test_global_masks_and_seams_against_complete_point_classifier(self):
         rng = np.random.default_rng(29485)
@@ -144,13 +115,12 @@ class RectangleNearest(unittest.TestCase):
         lat = rng.uniform(-85, 85, 120)
         lon = rng.uniform(-180, 180, 120)
         categories = np.tile([17, 18, 19], 40).astype("u1")
-        indexes = s.make_indexes(
-            {"lat": lat, "lon": lon, "mids": unit_sphere(lat, lon), "category": categories},
+        indexes = s.build_owner_shore_indexes(
+            {"latitudes": lat, "longitudes": lon, "unit_sphere_points": unit_sphere(lat, lon), "owner_entity_ids": categories},
             owners,
         )
-        bounds = (0, 360, 0, 180)
-        point = lambda lat, lon: classify_points(
-            lat, lon, bounds, 360, 180, 1.0, owners, indexes
+        point = lambda lat, lon: s.assign_points_to_nearest_shore(
+            lat, lon, indexes
         )
         for x0, y0, nr, nc in (
             (0, 0, 5, 30),
@@ -159,86 +129,58 @@ class RectangleNearest(unittest.TestCase):
             (160, 80, 9, 30),
         ):
             water = rng.random((nr, nc)) > 0.2
-            (actual, stats) = r.classify(
-                water, x0, y0, bounds, 360, 180, 1.0, owners, indexes, point, block=8
+            actual = r.assign_water_cells_to_nearest_shore(
+                water, x0, y0, GRID, indexes, block=8
             )
             (yy, xx) = np.nonzero(water)
-            expected = point(90 - (y0 + yy + 0.5), -180 + (x0 + xx + 0.5))[0]
+            expected = point(90 - (y0 + yy + 0.5), -180 + (x0 + xx + 0.5))
             np.testing.assert_array_equal(actual[water], expected)
             self.assertTrue(np.all(actual[~water] == 0))
-            self.assertEqual(
-                stats["bounded_cells"] + stats["exact_cells"], int(water.sum())
-            )
 
-    def test_coastal_band_accepts_one_or_no_participant(self):
-        bounds = (0, 360, 0, 180)
+    def test_coastal_band_accepts_one_participant(self):
         data = {
-            "lat": np.array([0.5]),
-            "lon": np.array([0.5]),
-            "mids": unit_sphere(np.array([0.5]), np.array([0.5])),
-            "category": np.array([17], dtype="u1"),
+            "latitudes": np.array([0.5]),
+            "longitudes": np.array([0.5]),
+            "unit_sphere_points": unit_sphere(np.array([0.5]), np.array([0.5])),
+            "owner_entity_ids": np.array([17], dtype="u1"),
         }
-        for owners in ([17], []):
-            indexes = s.make_indexes(data, owners)
+        indexes = s.build_owner_shore_indexes(data, [17])
+        water = np.ones((5, 8), dtype=bool)
+        actual = r.assign_water_cells_to_nearest_shore(
+            water, 177, 87, GRID, indexes, band=100000.0
+        )
+        yy, xx = np.indices(water.shape)
+        expected = s.assign_points_to_nearest_shore(
+            (90 - (87 + yy + 0.5)).ravel(),
+            (-180 + (177 + xx + 0.5)).ravel(),
+            indexes, band=100000.0,
+        ).reshape(water.shape)
+        np.testing.assert_array_equal(actual, expected)
 
-            def point(lat, lon):
-                (codes, stats) = s.classify_wgs84(
-                    lat, lon, bounds, 360, 180, 1.0, owners, indexes, band=100000.0
-                )
-                return (codes, stats["bounded"], stats["exact"])
-
-            water = np.ones((5, 8), dtype=bool)
-            (actual, stats) = r.classify(
-                water,
-                177,
-                87,
-                bounds,
-                360,
-                180,
-                1.0,
-                owners,
-                indexes,
-                point,
-                band=100000.0,
-            )
-            (yy, xx) = np.indices(water.shape)
-            expected = point(
-                (90 - (87 + yy + 0.5)).ravel(), (-180 + (177 + xx + 0.5)).ravel()
-            )[0].reshape(water.shape)
-            np.testing.assert_array_equal(actual, expected)
-            self.assertEqual(
-                stats["bounded_cells"] + stats["exact_cells"], int(water.sum())
-            )
-
-    def test_tie_priority_matches_point_reference(self):
+    def test_exact_tie_uses_lowest_entity_id(self):
         owners = [18, 17]
         (lat, lon) = (np.array([0.5, 0.5]), np.array([-0.5, 1.5]))
-        indexes = s.make_indexes(
+        indexes = s.build_owner_shore_indexes(
             {
-                "lat": lat,
-                "lon": lon,
-                "mids": unit_sphere(lat, lon),
-                "category": np.array([17, 18], dtype="u1"),
+                "latitudes": lat,
+                "longitudes": lon,
+                "unit_sphere_points": unit_sphere(lat, lon),
+                "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
             owners,
         )
-        bounds = (0, 360, 0, 180)
-        point = lambda lat, lon: classify_points(
-            lat, lon, bounds, 360, 180, 1.0, owners, indexes
-        )
-        (actual, _) = r.classify(
-            np.ones((3, 12), dtype=bool),
-            175,
-            88,
-            bounds,
-            360,
-            180,
-            1.0,
-            owners,
-            indexes,
-            point,
-        )
-        self.assertEqual(actual[1, 5], 18)
+        with patch.object(
+            s, "assign_points_to_nearest_shore", wraps=s.assign_points_to_nearest_shore
+        ) as search_points:
+            actual = r.assign_water_cells_to_nearest_shore(
+                np.ones((3, 12), dtype=bool),
+                175,
+                88,
+                GRID,
+                indexes,
+            )
+        search_points.assert_called_once()
+        self.assertEqual(actual[1, 5], 17)
 
 
 if __name__ == "__main__":

@@ -163,7 +163,7 @@ class AggregateTests(unittest.TestCase):
             return SimpleNamespace(free=free)
 
         with patch.object(c.shutil, "disk_usage", side_effect=disk_usage):
-            with self.assertRaisesRegex(ValueError, "partial output preserved"):
+            with self.assertRaisesRegex(ValueError, "partial output left in place"):
                 self.build(out)
         self.assertTrue((out / "water-union.tif").exists())
         self.assertFalse((out / "report.json").exists())

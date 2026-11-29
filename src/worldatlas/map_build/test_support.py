@@ -5,6 +5,11 @@ from contextlib import closing, contextmanager
 from unittest.mock import Mock, patch
 
 from worldatlas.map_build.core.rle import open_grid
+from worldatlas.map_build.execution.runtime import (
+    RunLock,
+    open_run_attempt,
+    save_attempt_code_snapshot,
+)
 from worldatlas.shared import r2
 from worldatlas.shared.files import sha256_file
 from worldatlas.source_assets.cache import SourceCache
@@ -32,6 +37,22 @@ def cache_fixture_file(cache_directory, path, source):
         closing(SourceCache(cache_directory)) as cache,
     ):
         return cache.acquire(source)
+
+
+@contextmanager
+def open_prepared_pipeline(runner):
+    """Let tests inspect prepared state or run one stage under the run lock."""
+    runner._prepare_workspace()
+    with closing(RunLock(runner.out / "run.lock")):
+        attempt = open_run_attempt(runner.out, resume=runner.resume)
+        runner.attempt = attempt
+        with closing(attempt.timing):
+            with attempt.timing.stage("setup"):
+                save_attempt_code_snapshot(attempt.directory)
+                runner._prepare_build_inputs()
+                for receipt in attempt.completed_checkpoints:
+                    attempt.checkpoints.verify_checkpoint_files(receipt)
+            yield
 
 
 @contextmanager

@@ -17,6 +17,7 @@ from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.ops import substring
 from shapely.strtree import STRtree
 
+from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, geodesic_distances
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -225,8 +226,6 @@ class Divide:
         lengths = geodesic_distances(
             coordinates[:, 0], coordinates[:, 1], point[0], point[1]
         )
-        if not np.isfinite(lengths).all():
-            raise ValueError('invalid geographic connector anchor')
         key = keys[int(np.argmin(lengths))]
         edge = min(edge for edge in self.edges if key in edge)
         return Join(self.coordinates[key], {self: edge})
@@ -283,8 +282,6 @@ class Divide:
         lon1, lat1 = positions[rows].T
         lon2, lat2 = positions[columns].T
         lengths = geodesic_distances(lon1, lat1, lon2, lat2)
-        if not np.isfinite(lengths).all():
-            raise ValueError('invalid WGS84 boundary coordinates')
         # Each divide edge is traversable in both directions.
         graph = csr_array(
             (np.concatenate((lengths, lengths)), (rows + columns, columns + rows)),
@@ -429,9 +426,32 @@ def _nearest_waypoint_attachments(
     return groups
 
 
+class WaypointConnector(TypedDict):
+    """Describe a geodesic detour through one or more waypoints on the divide."""
+
+    points: list[list[float]]
+    start: list[float]
+    end: list[float]
+    length_m: float
+
+
+class WaypointConnection(TypedDict):
+    """List the detours added to one boundary section."""
+
+    waypoints: list[WaypointConnector]
+
+
+class StreamHeadConnection(TypedDict):
+    """Describe the terrain route from the divide to a mapped stream head."""
+
+    flow_cells: int
+    point_snap_m: float
+    interface_cells: list[list[int]]
+
+
 def route_line_through_waypoints(
     line: LineString, points: Sequence[Sequence[float]], max_step_m: float
-) -> tuple[LineString, list[dict[str, Any]]]:
+) -> tuple[LineString, list[WaypointConnector]]:
     """Make the divide pass through the points named in the recipe.
 
     Say the divide runs A–B–C–D and we want to pass through P near B.
@@ -510,7 +530,8 @@ def route_line_through_waypoints(
             else:
                 merged.append(group)
         groups = merged
-    result, receipts, position = [], [], 0
+    result, position = [], 0
+    receipts: list[WaypointConnector] = []
     for group in groups:
         curve = connector(group)
         result.extend(map(tuple, coordinates[position : group['first'] + 1]))
@@ -540,9 +561,9 @@ def assemble_boundary_line(
     end: Sequence[float] | Join,
     *,
     waypoints: dict[int, dict[str, Any]] | None = None,
-    connections: dict[str, Any] | None = None,
+    connections: dict[str, StreamHeadConnection | WaypointConnection] | None = None,
     source_sections: Collection[int] = (),
-) -> tuple[dict[str, Any], list[LineString]]:
+) -> tuple[GeoJSONLineString, list[LineString]]:
     """Trim each section at its joins and put the pieces together.
 
     If the source line is A–B–C–D and the joins are B and C, keep B–C.
@@ -708,7 +729,7 @@ def connect_divide_to_stream_head(
     inside_group: int,
     outside_groups: Sequence[int],
     max_step_m: float,
-) -> tuple[LineString, dict[str, Any]]:
+) -> tuple[LineString, StreamHeadConnection]:
     """Find a route from the divide to the mapped start of a stream.
 
     A nearby cell may drain somewhere else. First find the cells water can

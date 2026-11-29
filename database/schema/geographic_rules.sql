@@ -1,21 +1,34 @@
 -- Geographic algorithms reference imported geometry and direct-child targets.
+CREATE FUNCTION atlas.valid_geographic_operation_settings(
+  operation_name text, kind text, unit_name text, coastal_band_metres double precision
+) RETURNS boolean LANGUAGE sql IMMUTABLE PARALLEL SAFE AS $$
+  SELECT EXISTS (
+    SELECT FROM atlas.geographic_operation_requirements(operation_name) AS r
+    WHERE (r.required_physical_class IS NULL OR r.required_physical_class=kind)
+      AND (r.required_unit IS NULL OR r.required_unit=unit_name)
+      AND r.coastal_band_required = (coastal_band_metres IS NOT NULL)
+  );
+$$;
+
 CREATE TABLE atlas.geographic_rules (
     id text PRIMARY KEY CHECK (atlas.nonblank(id)),
     parent_id bigint NOT NULL REFERENCES atlas.geographic_entities(id),
-    operation text NOT NULL CHECK (operation IN (
-      'assign_area','divide_area','nearest_land','nearest_coastal_water','nearest_basin_water','nearest_water')),
+    operation text NOT NULL,
     physical_class text NOT NULL CHECK (physical_class IN ('land','water','mixed')),
     unit text NOT NULL CHECK (unit IN ('cell','component')),
     unassigned_only boolean NOT NULL DEFAULT false,
     rationale text NOT NULL CHECK (atlas.nonblank(rationale)),
-    CHECK (operation <> 'nearest_land' OR (physical_class='land' AND unit='component')),
-    CHECK (operation NOT IN ('nearest_coastal_water','nearest_basin_water','nearest_water')
-           OR (physical_class='water' AND unit='cell'))
+    coastal_band_metres double precision CHECK (
+      coastal_band_metres >= 0 AND coastal_band_metres < 'Infinity'::double precision),
+    CONSTRAINT geographic_rule_operation_settings CHECK (
+      atlas.valid_geographic_operation_settings(operation,physical_class,unit,coastal_band_metres))
 );
 CREATE TABLE atlas.geographic_rule_features (
     rule_id text NOT NULL REFERENCES atlas.geographic_rules(id) ON DELETE CASCADE,
     feature_id text NOT NULL REFERENCES atlas.source_features(id),
-    role text NOT NULL CHECK (role IN ('boundary_line','scope_area','scope_component','distance_reference','connected_to')),
+    role text NOT NULL,
+    CONSTRAINT geographic_rule_feature_role CHECK (
+      atlas.geographic_feature_role_geometry_types(role) IS NOT NULL),
     PRIMARY KEY (rule_id, feature_id, role)
 );
 CREATE TABLE atlas.geographic_rule_targets (
@@ -35,30 +48,29 @@ CREATE TABLE atlas.geographic_rule_sources (
 );
 
 CREATE FUNCTION atlas.validate_geographic_rule(ident text) RETURNS void LANGUAGE plpgsql AS $$
-DECLARE r atlas.geographic_rules%ROWTYPE; lines integer; areas integer;
-        components integer; refs integer; targets integer;
+DECLARE r atlas.geographic_rules%ROWTYPE; requirements record; targets bigint;
 BEGIN
   -- Serialize validation without blocking foreign-key references to this rule.
   SELECT * INTO r FROM atlas.geographic_rules WHERE id=ident FOR NO KEY UPDATE;
   IF NOT FOUND THEN RETURN; END IF;
   IF EXISTS (
     SELECT FROM atlas.geographic_rule_features l JOIN atlas.source_features f ON f.id=l.feature_id
-    WHERE l.rule_id=r.id AND NOT CASE l.role
-      WHEN 'boundary_line' THEN f.geometry->>'type' IN ('LineString','MultiLineString')
-      WHEN 'scope_area' THEN f.geometry->>'type' IN ('Polygon','MultiPolygon')
-      ELSE f.geometry->>'type'='Point' END
+    WHERE l.rule_id=r.id
+      AND NOT (f.geometry->>'type' = ANY (atlas.geographic_feature_role_geometry_types(l.role)))
   ) THEN RAISE EXCEPTION 'invalid feature geometry for rule %', r.id; END IF;
-  SELECT count(*) FILTER (WHERE role='boundary_line'), count(*) FILTER (WHERE role='scope_area'),
-         count(*) FILTER (WHERE role='scope_component'), count(*) FILTER (WHERE role='distance_reference')
-  INTO lines,areas,components,refs FROM atlas.geographic_rule_features WHERE rule_id=r.id;
-  IF (r.operation='divide_area' AND lines=0) OR (r.operation<>'divide_area' AND lines<>0)
-     OR (r.operation='nearest_land' AND refs=0) OR (r.operation<>'nearest_land' AND refs<>0)
-     OR (r.operation='nearest_basin_water' AND (areas<>1 OR components<>0)) THEN
+  IF EXISTS (
+    SELECT FROM atlas.geographic_operation_feature_limits(r.operation) AS limits
+    LEFT JOIN (
+      SELECT role, count(*) AS link_count
+      FROM atlas.geographic_rule_features WHERE rule_id=r.id GROUP BY role
+    ) AS actual USING (role)
+    WHERE NOT (COALESCE(actual.link_count,0) <@ limits.allowed_count)
+  ) THEN
     RAISE EXCEPTION 'invalid feature role counts for rule %', r.id;
   END IF;
+  SELECT * INTO STRICT requirements FROM atlas.geographic_operation_requirements(r.operation);
   SELECT count(*) INTO targets FROM atlas.geographic_rule_targets WHERE rule_id=r.id;
-  IF (r.operation='assign_area' AND targets<>1) OR (r.operation='divide_area' AND targets=0)
-     OR (r.operation NOT IN ('assign_area','divide_area') AND targets<>0) THEN
+  IF NOT (targets <@ requirements.target_count) THEN
     RAISE EXCEPTION 'invalid target count for rule %', r.id;
   END IF;
   IF EXISTS (
@@ -67,8 +79,8 @@ BEGIN
     WHERE t.rule_id=r.id AND (
       e.parent_id IS DISTINCT FROM r.parent_id
       OR (r.physical_class<>'mixed' AND e.physical_class<>'mixed' AND e.physical_class<>r.physical_class)
-      OR (r.operation='divide_area' AND (t.label_point_id IS NULL OR p.geometry->>'type'<>'Point'))
-      OR (r.operation<>'divide_area' AND t.label_point_id IS NOT NULL))
+      OR (requirements.label_points_required AND p.geometry->>'type' IS DISTINCT FROM 'Point')
+      OR (NOT requirements.label_points_required AND t.label_point_id IS NOT NULL))
   ) THEN RAISE EXCEPTION 'invalid child target or label point for rule %', r.id; END IF;
   IF EXISTS (SELECT FROM atlas.geographic_entities p WHERE p.id=r.parent_id
              AND r.physical_class<>'mixed' AND p.physical_class<>'mixed' AND p.physical_class<>r.physical_class) THEN

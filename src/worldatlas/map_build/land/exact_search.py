@@ -1,310 +1,289 @@
-"""Complete WGS84 tile/run search with conservative bounds and no cache limit."""
+"""Measure exact WGS84 distances between land runs and reference shore runs."""
 
 import hashlib
 import math
-from collections.abc import Collection, Sequence
-from pathlib import Path
+from dataclasses import dataclass
+from functools import cached_property
 
 import numpy as np
 
 # SciPy publishes the compiled tree without type information.
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS as M_MIN
-from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.geodesy.wgs84 import MIN_RADIUS, unit_sphere
 from worldatlas.map_build.core.distances import (
     CHORD_BOUND_ROUNDING,
     DISTANCE_BOUND_ROUNDING_METRES,
-    run_pairs_batch,
+    best_reference_run_match,
+)
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.tiles import tile_cell_bounds
+from worldatlas.map_build.land.reference_index import (
+    ReferenceTile,
+    ShoreReferenceIndex,
+    ShoreTileGeometry,
 )
 
+MAX_SMALL_TILE_SIDE_CELLS = 128
 
-class ExactIndex:
+
+@dataclass(frozen=True)
+class _SmallShoreTile:
+    """Locate and clip a small tile's runs within its verified source array."""
+
+    first_column: int
+    end_column: int
+    source_runs: np.ndarray
+    run_positions: np.ndarray
+
+
+@dataclass(frozen=True)
+class _SmallShoreTileIndex:
+    """Keep occupied small tiles in the same order as their search arrays."""
+
+    tiles: list[_SmallShoreTile]
+    geometry: ShoreTileGeometry
+    center_tree: cKDTree
+    max_angular_radius: float
+
+
+class ExactShoreSearch:
     """Read tile runs and find exact WGS84 distances to reference shores."""
 
-    def __init__(
-        self,
-        directory: Path | str,
-        width: int,
-        height: int,
-        step: float,
-        north: float,
-        tiles: Sequence[tuple[int, int, Collection[int], int, str]],
-        tile_cells: int = 1024,
-    ) -> None:
-        """Index the position and extent of every occupied tile.
+    def __init__(self, grid: Grid, shore_index: ShoreReferenceIndex) -> None:
+        """Keep the map layout and tile files for the exact search.
 
         Args:
-            directory: Directory with the verified reference manifest and tiles.
-            width: Grid width in cells.
-            height: Number of grid rows.
-            step: Cell size in degrees.
-            north: Latitude of the northern edge in degrees.
-            tiles: Records of (tile_row, tile_column, codes, run_count, sha256).
-            tile_cells: Side length of a tile in cells.
-
-        Raises:
-            ValueError: Grid settings or the tile manifest are invalid.
+            grid: Layout of the full map.
+            shore_index: Directory, tile size, and metadata from the shore writer.
         """
-        self.dir = Path(directory)
-        self.w = width
-        self.h = height
-        self.step = step
-        self.north = north
-        self.C = tile_cells
-        self.cache = {}
-        # A fine tile must fit exactly into a source tile for both indexes.
-        self.leaf_cells = math.gcd(tile_cells, 128)
-        self.leaves: list[tuple[tuple[int, int], int, int, int, int, np.ndarray]] = []
-        self.leaf_cache = {}
-        if width < 2 or height < 1 or step != 360 / width or tile_cells < 1:
-            raise ValueError('invalid config')
-        self.records = {}
-        self.ids = []
-        for ty, tx, codes, count, sha in tiles:
-            if (
-                (ty, tx) in self.records
-                or count <= 0
-                or not codes
-                or len(sha) != 64
-                or any(type(c) is not int or not 0 < c < 2**32 for c in codes)
-            ):
-                raise ValueError('invalid tile manifest')
-            y0 = ty * tile_cells
-            y1 = min(height, y0 + tile_cells)
-            x0 = tx * tile_cells
-            x1 = min(width, x0 + tile_cells)
-            if not (0 <= y0 < y1 and 0 <= x0 < x1):
-                raise ValueError('tile outside grid')
-            self.records[(ty, tx)] = (set(codes), count, sha)
-            self.ids.append((ty, tx))
-        if not self.ids:
-            raise ValueError('empty tile index')
-        self.codes = tuple(
-            sorted(
-                {code for codes, count, sha in self.records.values() for code in codes}
-            )
+        self.grid = grid
+        self.shore_index = shore_index
+        # Each small tile must fit inside its original tile.
+        self.small_tile_side_cells = math.gcd(
+            shore_index.tile_side_cells, MAX_SMALL_TILE_SIDE_CELLS
         )
+        self.clipped_runs_by_small_tile: dict[int, np.ndarray] = {}
 
-    def _load(self, key: tuple[int, int]) -> np.ndarray:
-        """Read and verify a tile's reference runs, then cache them.
+    def _read_tile_runs(
+        self, tile: ReferenceTile, bounds: tuple[int, int, int, int]
+    ) -> np.ndarray:
+        """Read a tile and check that its bytes and runs match its metadata.
 
         Args:
-            key: (tile_row, tile_column).
+            tile: Tile address, owner IDs, run count and checksum from the writer.
+            bounds: (first column, end column, first row, end row), with exclusive ends.
 
         Returns:
-            N-by-4 uint32 array of (row, first_column, end_column, code).
+            Read-only N-by-4 uint32 array of (row, first column, exclusive end
+            column, owner entity ID).
 
         Raises:
-            ValueError: The tile file differs from the manifest or has invalid runs.
+            ValueError: The bytes differ from the metadata or a run is invalid.
         """
-        if key in self.cache:
-            return self.cache[key]
-        codes, count, sha = self.records[key]
-        ty, tx = key
-        max_records = min(self.C, self.h - ty * self.C) * min(
-            self.C, self.w - tx * self.C
+        first_column, end_column, first_row, end_row = bounds
+        path = (
+            self.shore_index.directory
+            / f"{tile.tile_row:05d}-{tile.tile_column:05d}.bin"
         )
-        path = self.dir / f'{ty:05d}-{tx:05d}.bin'
-        if path.stat().st_size != count * 16 or count > max_records:
-            raise ValueError('seed tile dimensions or record count differ')
         raw = path.read_bytes()
-        if len(raw) != count * 16 or hashlib.sha256(raw).hexdigest() != sha:
-            raise ValueError('tile integrity failure')
-        x = np.frombuffer(raw, dtype='<u4').reshape(-1, 4)
-        if (
-            np.any(x[:, 0] >= self.h)
-            or np.any(x[:, 1] >= x[:, 2])
-            or np.any(x[:, 2] > self.w)
-            or set(map(int, np.unique(x[:, 3]))) != codes
+        if len(raw) != tile.run_count * 16:
+            raise ValueError("shore tile run count does not match its file size")
+        if hashlib.sha256(raw).hexdigest() != tile.sha256:
+            raise ValueError("shore tile checksum mismatch")
+
+        runs = np.frombuffer(raw, dtype="<u4").reshape(-1, 4)
+        rows, starts, ends, owner_entity_ids = runs.T
+        if np.any(
+            (rows < first_row)
+            | (rows >= end_row)
+            | (starts < first_column)
+            | (starts >= ends)
+            | (ends > end_column)
         ):
-            raise ValueError('invalid tile data')
-        # The complete pinned seed-tile index is small enough for normal host RAM;
-        # retain verified tiles so a global exact pass does not repeatedly reread
-        # and re-hash them as the component stream revisits nearby regions.
-        self.cache[key] = x
-        return x
+            raise ValueError("shore run outside tile or empty")
+        owners_in_file = set(map(int, np.unique(owner_entity_ids)))
+        if 0 in owners_in_file or owners_in_file != set(tile.owner_entity_ids):
+            raise ValueError("shore tile owner IDs do not match its metadata")
+        return runs
 
-    def prepare_leaves(self) -> None:
-        """Index occupied subtiles using the original tile files.
+    @cached_property
+    def _small_tile_index(self) -> _SmallShoreTileIndex:
+        """Find occupied small tiles and index their centres.
 
-        Smaller tiles give tighter bounds when the reference shore takes up
-        only a small part of the larger tile.
+        Returns:
+            Small-tile records, their unit-sphere centre tree and radius bounds.
         """
-        if self.leaves:
-            return
-        C = self.leaf_cells
-        leaves = []
-        positions = []
-        radii = []
-        codes = []
-        for key in self.ids:
-            data = self._load(key)
-            ty, tx = key
-            y0 = ty * self.C
-            y1 = min(self.h, y0 + self.C)
-            x0 = tx * self.C
-            x1 = min(self.w, x0 + self.C)
-            if np.any(
-                (data[:, 0] < y0)
-                | (data[:, 0] >= y1)
-                | (data[:, 1] < x0)
-                | (data[:, 2] > x1)
-            ):
-                raise ValueError('seed run outside authenticated tile')
-            for sy in range(y0, y1, C):
-                ey = min(y1, sy + C)
-                band = np.flatnonzero((data[:, 0] >= sy) & (data[:, 0] < ey))
-                if not len(band):
+        tiles = []
+        bounds_and_owners = []
+        small_tile_side_cells = self.small_tile_side_cells
+        for tile in self.shore_index.tile_metadata:
+            bounds = tile_cell_bounds(
+                self.grid,
+                tile.tile_row,
+                tile.tile_column,
+                self.shore_index.tile_side_cells,
+            )
+            source_runs = self._read_tile_runs(tile, bounds)
+            tile_first_column, tile_end_column, tile_first_row, tile_end_row = bounds
+            for first_row in range(tile_first_row, tile_end_row, small_tile_side_cells):
+                end_row = min(tile_end_row, first_row + small_tile_side_cells)
+                row_run_positions = np.flatnonzero(
+                    (source_runs[:, 0] >= first_row) & (source_runs[:, 0] < end_row)
+                )
+                if not len(row_run_positions):
                     continue
-                rows = data[band]
-                for sx in range(x0, x1, C):
-                    ex = min(x1, sx + C)
-                    selected = band[(rows[:, 1] < ex) & (rows[:, 2] > sx)]
-                    if not len(selected):
+                row_runs = source_runs[row_run_positions]
+                for first_column in range(
+                    tile_first_column, tile_end_column, small_tile_side_cells
+                ):
+                    end_column = min(
+                        tile_end_column, first_column + small_tile_side_cells
+                    )
+                    run_positions = row_run_positions[
+                        (row_runs[:, 1] < end_column) & (row_runs[:, 2] > first_column)
+                    ]
+                    if not len(run_positions):
                         continue
-                    leaves.append((key, sy, ey, sx, ex, selected))
-                    positions.append(
-                        (
-                            self.north - (sy + ey) * self.step / 2,
-                            -180 + (sx + ex) * self.step / 2,
+                    owner_entity_ids = tuple(
+                        map(int, np.unique(source_runs[run_positions, 3]))
+                    )
+                    # Neighbouring small tiles can share the same source run.
+                    # Save positions now and clip to the column bounds on demand.
+                    tiles.append(
+                        _SmallShoreTile(
+                            first_column,
+                            end_column,
+                            source_runs,
+                            run_positions,
                         )
                     )
-                    radii.append(((ey - sy) + (ex - sx)) * self.step * math.pi / 360)
-                    codes.append(tuple(map(int, np.unique(data[selected, 3]))))
-        self.leaves = leaves
-        self.leaf_codes = codes
-        latitudes, longitudes = np.asarray(positions).T
-        self.leaf_xyz = unit_sphere(latitudes, longitudes)
-        self.leaf_tree = cKDTree(self.leaf_xyz)
-        self.leaf_radii = np.asarray(radii)
-        self.leaf_maxrad = float(max(radii))
+                    bounds_and_owners.append(
+                        (
+                            (first_column, end_column, first_row, end_row),
+                            owner_entity_ids,
+                        )
+                    )
+
+        geometry = ShoreTileGeometry.from_cell_bounds(self.grid, bounds_and_owners)
+        return _SmallShoreTileIndex(
+            tiles,
+            geometry,
+            cKDTree(geometry.unit_sphere_centers),
+            float(geometry.angular_radii.max()),
+        )
 
     @property
-    def certificate_tiles(self) -> list[tuple[int, int, Collection[int]]]:
-        """List occupied subtiles and their owner codes.
+    def small_tile_geometry(self) -> ShoreTileGeometry:
+        """Share the exact search's small-tile geometry with the bounds check.
 
         Returns:
-            (tile_row, tile_column, codes) records on the finer tile grid.
+            The centres, radii, and entity IDs with shore cells for each tile,
+            in the order used by the exact search.
         """
-        self.prepare_leaves()
-        return [
-            (sy // self.leaf_cells, sx // self.leaf_cells, codes)
-            for (_, sy, ey, sx, ex, selected), codes in zip(
-                self.leaves, self.leaf_codes
-            )
-        ]
+        return self._small_tile_index.geometry
 
-    def _load_leaf(self, i: int) -> np.ndarray:
-        """Read and cache the runs clipped to a finer tile.
+    def _clipped_small_tile_runs(self, tile_position: int) -> np.ndarray:
+        """Get a small tile's runs, clipping and caching them on first use.
 
         Args:
-            i: Subtile index.
+            tile_position: Position in the small-tile index.
 
         Returns:
-            N-by-4 uint32 array of (row, first_column, end_column, code).
+            N-by-4 uint32 array of (row, first column, exclusive end
+            column, owner entity ID).
         """
-        if i not in self.leaf_cache:
-            key, sy, ey, sx, ex, selected = self.leaves[i]
-            data = self._load(key)[selected].copy()
-            data[:, 1] = np.maximum(data[:, 1], sx)
-            data[:, 2] = np.minimum(data[:, 2], ex)
-            self.leaf_cache[i] = data
-        return self.leaf_cache[i]
+        if tile_position not in self.clipped_runs_by_small_tile:
+            tile = self._small_tile_index.tiles[tile_position]
+            runs = tile.source_runs[tile.run_positions]
+            runs[:, 1] = np.maximum(runs[:, 1], tile.first_column)
+            runs[:, 2] = np.minimum(runs[:, 2], tile.end_column)
+            self.clipped_runs_by_small_tile[tile_position] = runs
+        return self.clipped_runs_by_small_tile[tile_position]
 
-    def nearest_run(
-        self, y: int, a: int, b: int, upper: float
-    ) -> tuple[dict[int, float], dict[str, int]]:
-        """Compare one query run with all references that could improve its distance.
+    def best_shore_match_for_run(
+        self,
+        query_row: int,
+        first_column: int,
+        end_column: int,
+        best_match: tuple[float, int],
+    ) -> tuple[float, int]:
+        """Update the closest known shore match using one component run.
 
         Args:
-            y: Query row.
-            a: First query column.
-            b: Exclusive end column.
-            upper: Known distance bound in metres.
+            query_row: Map row of the validated component run.
+            first_column: Inclusive first column.
+            end_column: Exclusive end column.
+            best_match: (measured distance in metres, owner entity ID) from the
+                samples or an earlier run of this component.
 
         Returns:
-            Minimum measured distances by code, and search counts for the report.
+            The best (distance in metres, owner entity ID) after searching this
+            run. An exact tie goes to the lower owner ID.
 
         Raises:
-            ValueError: The query is outside the grid or has an invalid bound.
+            ValueError: A shore tile or measured distance is invalid.
         """
-        if not (
-            type(y) is int
-            and type(a) is int
-            and type(b) is int
-            and 0 <= y < self.h
-            and 0 <= a < b <= self.w
-            and math.isfinite(upper)
-            and upper >= 0
-        ):
-            raise ValueError('invalid query')
-        lat = self.north - (y + 0.5) * self.step
-        lon = -180 + ((a + b - 1) / 2 + 0.5) * self.step
-        point = unit_sphere(np.array([lat]), np.array([lon]))[0]
-        qr = (b - a - 1) * self.step * math.pi / 360
-        self.prepare_leaves()
-        limit = (upper + DISTANCE_BOUND_ROUNDING_METRES) / M_MIN + self.leaf_maxrad + qr
-        indices = (
-            np.arange(len(self.leaves), dtype=np.int64)
-            if limit >= math.pi
+        center_column = np.asarray((first_column + end_column - 1) / 2)
+        query_center = unit_sphere(
+            self.grid.latitude(query_row),
+            self.grid.longitude(center_column),
+        )[0]
+        query_angular_radius = (
+            (end_column - first_column - 1) * self.grid.step * math.pi / 360
+        )
+        small_tiles = self._small_tile_index
+        search_angle = (
+            (best_match[0] + DISTANCE_BOUND_ROUNDING_METRES) / MIN_RADIUS
+            + small_tiles.max_angular_radius
+            + query_angular_radius
+        )
+        tile_positions = (
+            np.arange(len(small_tiles.tiles), dtype=np.int64)
+            if search_angle >= math.pi
             else np.asarray(
-                self.leaf_tree.query_ball_point(
-                    point,
-                    2 * math.sin(limit / 2) + CHORD_BOUND_ROUNDING,
-                    eps=0,
-                    workers=1,
+                small_tiles.center_tree.query_ball_point(
+                    query_center, 2 * math.sin(search_angle / 2) + CHORD_BOUND_ROUNDING
                 ),
                 dtype=np.int64,
             )
         )
-        # Test the nearest tile center first. A real WGS84 result found early then
-        # tightens the conservative radius for the rest of this query. Do not sort
-        # the entire candidate set: most queries need only the first few tiles, so
-        # an O(k log k) ordering cost can exceed the distance work it avoids.
-        if len(indices) > 1:
-            chords = np.linalg.norm(self.leaf_xyz[indices] - point, axis=1)
-            nearest = int(np.argmin(chords))
-            if nearest:
-                indices[[0, nearest]] = indices[[nearest, 0]]
-                chords[[0, nearest]] = chords[[nearest, 0]]
-        else:
-            chords = (
-                np.linalg.norm(self.leaf_xyz[indices] - point, axis=1)
-                if len(indices)
-                else np.empty(0)
+        center_chords = np.linalg.norm(
+            small_tiles.geometry.unit_sphere_centers[tile_positions] - query_center,
+            axis=1,
+        )
+        # Try the closest centre first to tighten the distance bound early.
+        if len(tile_positions) > 1:
+            nearest_position = int(np.argmin(center_chords))
+            if nearest_position:
+                tile_positions[[0, nearest_position]] = tile_positions[
+                    [nearest_position, 0]
+                ]
+                center_chords[[0, nearest_position]] = center_chords[
+                    [nearest_position, 0]
+                ]
+
+        for tile_position, center_chord in zip(tile_positions, center_chords):
+            tile_search_angle = (
+                (best_match[0] + DISTANCE_BOUND_ROUNDING_METRES) / MIN_RADIUS
+                + small_tiles.geometry.angular_radii[tile_position]
+                + query_angular_radius
             )
-        out = {}
-        seen = 0
-        tested = 0
-        for i, c in zip(indices, chords):
-            # Distances above the best known component-to-continent witness cannot win
-            # or tie. Since M_MIN is a conservative WGS84 lower-bound radius, this
-            # tighter test only removes tiles that cannot affect the final label.
-            incumbent = min(upper, min(out.values(), default=upper))
-            lim = (
-                (incumbent + DISTANCE_BOUND_ROUNDING_METRES) / M_MIN
-                + self.leaf_radii[i]
-                + qr
-            )
-            if lim < math.pi and c > 2 * math.sin(lim / 2) + CHORD_BOUND_ROUNDING:
+            if (
+                tile_search_angle < math.pi
+                and center_chord
+                > 2 * math.sin(tile_search_angle / 2) + CHORD_BOUND_ROUNDING
+            ):
                 continue
-            data = self._load_leaf(int(i))
-            seen += len(data)
-            ds, count = run_pairs_batch(
-                y,
-                a,
-                b,
-                data,
-                self.w,
-                north=self.north,
-                incumbent=incumbent,
+            tile_match = best_reference_run_match(
+                query_row,
+                first_column,
+                end_column,
+                self._clipped_small_tile_runs(int(tile_position)),
+                self.grid.width,
+                north=self.grid.north,
+                distance_upper_bound=best_match[0],
             )
-            tested += count
-            for code, d in ds.items():
-                out[code] = min(out.get(code, math.inf), d)
-        return out, {
-            'tiles': len(indices),
-            'seed_runs_scanned': seen,
-            'run_pairs_considered': tested,
-        }
+            if tile_match is not None and tile_match < best_match:
+                best_match = tile_match
+        return best_match

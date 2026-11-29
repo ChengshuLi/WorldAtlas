@@ -6,12 +6,13 @@ import re
 import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import NamedTuple
 
 import psycopg
 from typing_extensions import TypedDict
 
 from worldatlas.map_releases.catalog import (
+    ReleaseAsset,
     lookup_release,
     read_manifest,
 )
@@ -36,7 +37,12 @@ class ComparisonPins(TypedDict):
     reference_config: Path
 
 
-type ReleaseStream = tuple[str, R2ObjectPin, str]
+class ReleaseStream(NamedTuple):
+    """Name a compressed map stream and pin its decoded bytes."""
+
+    name: str
+    compressed: R2ObjectPin
+    decoded_sha256: str
 
 
 def read_release_assets(
@@ -76,7 +82,7 @@ def read_release_assets(
     ):
         raise ValueError("comparison release requires both decoded stream checksums")
 
-    def object_pin(asset: dict[str, Any]) -> R2ObjectPin:
+    def object_pin(asset: ReleaseAsset) -> R2ObjectPin:
         """Pair a checked manifest asset with its release bucket.
 
         Args:
@@ -93,7 +99,7 @@ def read_release_assets(
         }
 
     streams: list[ReleaseStream] = [
-        (
+        ReleaseStream(
             name,
             object_pin(objects[f"{name}.u32le.gz"]),
             hashes[name],
@@ -119,7 +125,7 @@ def cache_release_reference(version: str, cache: SourceCache) -> ComparisonPins:
     """
     streams, config = read_release_assets(version, cache.client)
     # Releases with the same decoded streams can share the comparison files.
-    decoded_hashes = {name: decoded_hash for name, _, decoded_hash in streams}
+    decoded_hashes = {stream.name: stream.decoded_sha256 for stream in streams}
     digest = hashlib.sha256(json_bytes(decoded_hashes)).hexdigest()
     directory = cache.directory / ("release-" + digest)
     directory.mkdir(parents=True, exist_ok=True)

@@ -12,7 +12,7 @@ from collections.abc import Generator
 from contextlib import closing, contextmanager
 from io import BytesIO
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
 
 import psycopg
 
@@ -21,6 +21,9 @@ from worldatlas.map_releases.catalog import (
     CANDIDATE,
     HOMEPAGE,
     RELEASE_BUCKET,
+    ManifestPin,
+    ReleaseAsset,
+    ReleaseManifest,
     lookup_release,
     read_manifest,
     release_prefix,
@@ -47,7 +50,7 @@ def verify_object(
     storage: R2Client,
     bucket: str,
     key: str,
-    expected: dict[str, Any],
+    expected: ReleaseAsset,
     *,
     destination: BinaryIO | None = None,
 ) -> None:
@@ -80,7 +83,7 @@ def verify_object(
 
 
 def read_verified_object(
-    storage: R2Client, bucket: str, key: str, expected: dict[str, Any]
+    storage: R2Client, bucket: str, key: str, expected: ReleaseAsset
 ) -> bytes:
     """Read an R2 file and return its bytes after verification.
 
@@ -99,7 +102,7 @@ def read_verified_object(
 
 
 def upload_bundle(
-    storage: R2Client, bucket: str, bundle: Path, manifest: dict[str, Any]
+    storage: R2Client, bucket: str, bundle: Path, manifest: ReleaseManifest
 ) -> None:
     """Upload and verify the release assets listed in a prepared manifest.
 
@@ -148,7 +151,7 @@ def retire_previews(
     ).fetchall()
     for candidate, bucket, checksum in rows:
         folder = release_prefix(candidate)
-        release = dict(id=candidate, r2_bucket=bucket, manifest_sha256=checksum)
+        release = ManifestPin(id=candidate, r2_bucket=bucket, manifest_sha256=checksum)
         try:
             manifest = read_manifest(storage, release)
         except R2ObjectMissing:
@@ -203,7 +206,7 @@ def stage(
     storage: R2Client,
     candidate: str,
     bundle: Path,
-    manifest: dict[str, Any],
+    manifest: ReleaseManifest,
 ) -> None:
     """Upload a numbered preview and register its manifest in the catalog.
 
@@ -236,7 +239,7 @@ def stage(
     if row is not None and row != identity:
         raise ValueError("that candidate already exists with different contents")
     upload_bundle(storage, RELEASE_BUCKET, bundle, manifest)
-    asset: dict[str, Any] = dict(
+    asset = ReleaseAsset(
         r2_key=release_prefix(candidate) + "manifest.json",
         sha256=checksum,
         size_bytes=len(data),

@@ -2,19 +2,18 @@
 
 import math
 from collections.abc import Sequence
-from typing import Any
 
-from worldatlas.geodesy.geojson import validate_geometry
+from worldatlas.geodesy.geojson import GeoJSONLineString, validate_geometry
 from worldatlas.geodesy.wgs84 import geodesic
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.storage import save_features
+from worldatlas.source_imports.shared.storage import LineResult, save_features
 
 
 def construct(
     points: Sequence[Sequence[float]], max_step_metres: float
-) -> dict[str, Any]:
+) -> GeoJSONLineString:
     """Sample the geodesic segments connecting consecutive control points.
 
     Args:
@@ -52,7 +51,10 @@ def construct(
         coordinates.extend(segment if not coordinates else segment[1:])
     if any(abs(a[0] - b[0]) > 180 for a, b in zip(coordinates, coordinates[1:])):
         raise ValueError("longitude-seam crossings need split source geometry")
-    geometry = {"type": "LineString", "coordinates": [list(p) for p in coordinates]}
+    geometry: GeoJSONLineString = {
+        "type": "LineString",
+        "coordinates": [list(p) for p in coordinates],
+    }
     if not validate_geometry(geometry).is_simple:
         raise ValueError("boundary trace must not cross or retrace itself")
     return geometry
@@ -65,7 +67,7 @@ def geodesic_trace(
     feature_id: NonEmptyText,
     points: list[tuple[float, float]],
     max_step_metres: float,
-) -> dict[str, str | int]:
+) -> LineResult:
     """Save the WGS84 trace of reviewed source-figure control points.
 
     Args:
@@ -85,4 +87,4 @@ def geodesic_trace(
         raise ValueError("trace sources must be nonempty and distinct")
     geometry = construct(points, max_step_metres)
     save_features(runtime, [{"feature_id": feature_id, "geometry": geometry}])
-    return dict(feature_id=feature_id, vertices=len(geometry['coordinates']))
+    return {'feature_id': feature_id, 'vertices': len(geometry['coordinates'])}

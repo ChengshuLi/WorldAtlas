@@ -9,11 +9,12 @@ import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
-from worldatlas.map_build.core.rle import open_grid, row
+from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
+from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.map_build.division.scope import Scope
-from worldatlas.map_build.land.components import ComponentGrid
-from worldatlas.map_build.land.connected import build_components
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.component_builder import build_components
 from worldatlas.map_build.test_support import open_test_scope_grids
 
 
@@ -59,12 +60,17 @@ class AreaOperations(unittest.TestCase):
             write_layer(root / name, grid, patch_rows(data, grid.bounds, grid))
         component_context = nullcontext()
         if unit == "component":
-            build_components(grid, root / "physical", root / "components")
-            component_context = ComponentGrid(root / "physical", root / "components", grid)
+            build_components(
+                grid,
+                root / "physical",
+                root / "components",
+                included_cell_code=LAND_CELL_CODE,
+            )
+            component_context = ComponentGrid(root / "components", grid)
         with component_context as components, open_test_scope_grids(root, grid) as data:
 
-            def component_grid(kind):
-                self.assertEqual(kind, "land")
+            def component_grid(physical_class):
+                self.assertEqual(physical_class, "land")
                 self.assertIsNotNone(components)
                 return components
 
@@ -98,7 +104,7 @@ class AreaOperations(unittest.TestCase):
                 result["counts"], {str(code): 32 for code in (101, 807, 503, 999)}
             )
             with open_grid(result["directory"], self.grid) as data:
-                ends, owners = row(data, 4, self.grid.width)
+                ends, owners = data.row(4)
                 self.assertEqual(
                     int(owners[np.searchsorted(ends, 8, side="right")]), 101
                 )
@@ -126,7 +132,7 @@ class AreaOperations(unittest.TestCase):
             write_layer(root / "snapshot", grid, ())
             with open_test_scope_grids(root, grid) as streams:
                 rule = dict(physical_class="water", unit="cell", unassigned_only=False, features={})
-                scope = Scope(rule, grid, *streams, lambda kind: self.fail("cell rule needs no components"))
+                scope = Scope(rule, grid, *streams, lambda physical_class: self.fail("cell rule needs no components"))
                 cut = grid.west + 165 * grid.step
                 line = dict(geometry=dict(type="LineString", coordinates=[[cut, 90], [cut, 80]]))
                 targets = [dict(entity_id=owner, point=dict(type="Point", coordinates=[lon, 86]))
@@ -162,7 +168,7 @@ class AreaOperations(unittest.TestCase):
                 )
                 self.assertEqual(result["counts"], counts)
 
-    def test_component_majority_requires_a_single_face(self):
+    def test_component_majority_counts_all_faces_for_each_owner(self):
         physical = np.ones((12, 24), dtype=np.uint32)
         physical[4, 5:15] = 17
         labels = [(101, 6, 4), (202, 10, 4), (101, 14, 4)]
@@ -176,10 +182,12 @@ class AreaOperations(unittest.TestCase):
                 cuts=([(8, 2), (8, 10)], [(second_cut, 2), (second_cut, 10)]),
             )
 
+        for second_cut, owner in ((12, "101"), (14, "202")):
+            with self.subTest(owner=owner), tempfile.TemporaryDirectory() as temp:
+                # Owner 101 wins with two pieces of 3 cells. Owner 202 wins
+                # when its middle piece grows to 6 cells.
+                self.assertEqual(solve(Path(temp), second_cut)["counts"], {owner: 10})
         with tempfile.TemporaryDirectory() as temp:
-            # The two 3-cell faces with the same owner cannot win together.
-            with self.assertRaisesRegex(ValueError, "lacks one majority face"):
-                solve(Path(temp), 12)
-        with tempfile.TemporaryDirectory() as temp:
-            # The middle face now contains 6 of the component's 10 cells.
-            self.assertEqual(solve(Path(temp), 14)["counts"], {"202": 10})
+            # Each owner has 5 cells, so neither has a strict majority.
+            with self.assertRaisesRegex(ValueError, "has no majority owner"):
+                solve(Path(temp), 13)

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
-from typing import Any, NotRequired, cast
+from typing import NamedTuple, NotRequired, cast
 
 import numpy as np
 import pyproj
@@ -19,17 +19,19 @@ from pyproj import Transformer, datadir
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position
+from worldatlas.geodesy.geojson import GeoJSONLineString, Position
 from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources
 from worldatlas.source_imports.shared.storage import save_features
-from worldatlas.source_imports.watersheds.basins import Basins
+from worldatlas.source_imports.watersheds.basins import Basins, OutletCoverage
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
     Join,
+    StreamHeadConnection,
+    WaypointConnection,
     assemble_boundary_line,
     cell_containing_point,
     choose_intersection_join,
@@ -52,6 +54,10 @@ from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
 )
 from worldatlas.source_imports.watersheds.waterways import (
+    DrainageReport,
+    MappedDrainage,
+    RiverCrossingReport,
+    WaterwayRasterReport,
     Waterways,
     rasterize_waterway_destinations,
 )
@@ -193,7 +199,127 @@ class TerrainSettings(TypedDict):
     ocean_mask: NotRequired[OceanMask]
 
 
-def runtime_versions() -> dict[str, Any]:
+class WatershedRuntime(TypedDict):
+    """Identify the software and projection data used for this boundary."""
+
+    python: str
+    packages: dict[str, str]
+    gdal: str
+    pyproj_proj: str
+    gdal_proj: str
+    shapely_geos: str
+    proj_database_sha256: str
+
+
+class CoastalReport(TypedDict):
+    """Count ocean cells and shore outlets and record how they were labeled."""
+
+    ocean_cells: int
+    land_outlet_cells: int
+    river_basin_conflicts: int
+    source_coverage: NotRequired[OutletCoverage]
+
+
+class CoastalStops(NamedTuple):
+    """Identify ocean and shoreline flow stops within one terrain crop."""
+
+    outlets: np.ndarray
+    ocean: np.ndarray
+    drainage_groups: np.ndarray
+    report: CoastalReport
+
+
+class TerrainCropReport(TypedDict):
+    """Describe a terrain crop's bounds, drainage counts and calculation times."""
+
+    bounds: Bounds
+    output_bounds: Bounds | None
+    shape: list[int]
+    bounds_crs: int | str
+    secondary_cells: int
+    unknown_cells: int
+    shared_drainage_cells: int
+    raised_cells: int
+    max_raise_m: float
+    seeds: WaterwayRasterReport
+    terrain_seconds: float
+    coast: CoastalReport | None
+    seed_seconds: float
+    drainage_seconds: float
+    divide_seconds: float
+    seconds: float
+
+
+class TerrainNetworkReport(MappedDrainage):
+    """Describe the part of a mapped drainage network considered for this terrain."""
+
+    river_and_stream_ways_in_domains: int
+    river_and_stream_ways_in_sources: int
+    reversed_waterways: dict[str, int]
+
+
+class TerrainDivideReport(TypedDict):
+    """Report the crops and mapped waterways used to calculate one divide."""
+
+    domains: list[TerrainCropReport]
+    network: TerrainNetworkReport
+
+
+class TerrainAnalysisReport(TerrainDivideReport):
+    """Include the time to load the stream network and complete the terrain."""
+
+    network_seconds: float
+    seconds: float
+
+
+class TerrainDivide(NamedTuple):
+    """Bundle the calculated divide, stream-head routes and terrain report."""
+
+    divide: Divide
+    routes: dict[int, tuple[LineString, StreamHeadConnection]]
+    report: TerrainDivideReport
+
+
+class ConnectorReport(TypedDict):
+    """Record a geodesic section's endpoints and length in metres."""
+
+    start: list[float]
+    end: list[float]
+    length_m: float
+
+
+class BoundaryDetails(TypedDict):
+    """Record terrain calculations and connections used by the boundary."""
+
+    terrain: dict[str, TerrainAnalysisReport]
+    connections: dict[str, StreamHeadConnection | WaypointConnection]
+    connectors: NotRequired[dict[str, ConnectorReport]]
+    source_geometry_seconds: float
+
+
+class BoundaryReport(BoundaryDetails):
+    """Describe the chosen joins, river crossing checks and construction times."""
+
+    river_checks: list[RiverCrossingReport]
+    joins: list[list[float]]
+    assembly_seconds: float
+    construction_seconds: float
+
+
+class WatershedResult(BoundaryReport):
+    """Identify the saved line and describe the inputs and runtime that built it."""
+
+    feature_id: str
+    vertices: int
+    catalog_seconds: float
+    source_staging_seconds: float
+    download_seconds: float
+    source_processing_seconds: float
+    save_seconds: float
+    runtime: WatershedRuntime
+
+
+def runtime_versions() -> WatershedRuntime:
     """Record which software and coordinate data produced this boundary.
 
     Returns:
@@ -245,7 +371,7 @@ def construct_boundary(
     end: BoundaryPoint,
     terrains: Mapping[str, TerrainSettings] | None = None,
     drainage: Mapping[str, DrainageSettings] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any]]:
+) -> tuple[GeoJSONLineString, BoundaryReport]:
     """Trace drainage, find the divide, and join the boundary sections.
 
     For a recipe with a coastline, a calculated divide, and a river,
@@ -270,14 +396,17 @@ def construct_boundary(
         ValueError: The evidence or recipe does not produce a valid connected boundary.
     """
     started = time.monotonic()
-    report: dict[str, Any] = {'terrain': {}, 'connections': {}}
     sources = Sources(files)
     # A recipe can name one line "river" and reuse that name in a section or join.
     lines = {
         name: sources.read_source_line(selection)
         for name, selection in line_selections.items()
     }
-    report['source_geometry_seconds'] = time.monotonic() - started
+    details: BoundaryDetails = {
+        'terrain': {},
+        'connections': {},
+        'source_geometry_seconds': time.monotonic() - started,
+    }
     divides, connections, networks = {}, {}, {}
     drainage_by_name = drainage or {}
     for name, settings in (terrains or {}).items():
@@ -308,30 +437,33 @@ def construct_boundary(
         divides[name] = divide
         for index, (curve, receipt) in routes.items():
             connections[index] = curve
-            report['connections'][str(index)] = receipt
-        report['terrain'][name] = {
+            details['connections'][str(index)] = receipt
+        details['terrain'][name] = {
             **terrain_report,
             'network_seconds': network_seconds,
             'seconds': time.monotonic() - phase,
         }
     phase = time.monotonic()
     geometry, followed_sources, chosen_joins = _assemble_sections(
-        sources, lines, divides, connections, sections, joins, start, end, report
+        sources, lines, divides, connections, sections, joins, start, end, details
     )
     final_line = LineString(geometry['coordinates'])
     followed_source_line = (
         shapely.union_all(followed_sources) if followed_sources else None
     )
-    report['river_checks'] = [
+    river_checks = [
         network.check_boundary_crossings(
             final_line, shared_forks=forks, followed_source_line=followed_source_line
         )
         for network, forks in networks.items()
     ]
-    report['joins'] = [list(join.point) for join in chosen_joins]
-    report['assembly_seconds'] = time.monotonic() - phase
-    report['construction_seconds'] = time.monotonic() - started
-    return geometry, report
+    return geometry, {
+        **details,
+        'river_checks': river_checks,
+        'joins': [list(join.point) for join in chosen_joins],
+        'assembly_seconds': time.monotonic() - phase,
+        'construction_seconds': time.monotonic() - started,
+    }
 
 
 @dataclass
@@ -341,7 +473,7 @@ class _TerrainDrainage:
     basins: Basins
     network: Waterways
     assigned: dict[tuple[str, str], tuple[int, ...]]
-    network_report: dict[str, Any]
+    network_report: DrainageReport
     reversed_ways: list[str]
 
 
@@ -532,7 +664,7 @@ def _classify_shore(
     selection: OceanMask,
     basins: Basins,
     seeds: Mapping[int, np.ndarray],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+) -> CoastalStops:
     """Locate ocean and shoreline stops and label them from known destinations.
 
     Args:
@@ -560,12 +692,12 @@ def _classify_shore(
     # At the shore, a river with a known route can give a
     # better answer than the basin outline. Count disagreements.
     coastal_labels[unique_seeds >= 0] = unique_seeds[unique_seeds >= 0]
-    coast_report = {
+    coast_report: CoastalReport = {
         'ocean_cells': int(ocean.sum()),
         'land_outlet_cells': int((outlets & ~ocean).sum()),
         'river_basin_conflicts': int(conflict.sum()),
     }
-    return outlets, ocean, coastal_labels, coast_report
+    return CoastalStops(outlets, ocean, coastal_labels, coast_report)
 
 
 def _add_domain_divide(
@@ -578,7 +710,10 @@ def _add_domain_divide(
     stream_head_sections: Sequence[tuple[int, FlowConnection]],
     divide: Divide,
 ) -> tuple[
-    dict[str, Any], list[str], set[int], dict[int, tuple[LineString, dict[str, Any]]]
+    TerrainCropReport,
+    list[str],
+    set[int],
+    dict[int, tuple[LineString, StreamHeadConnection]],
 ]:
     """Find the divide edges and any stream-head routes inside one terrain crop.
 
@@ -623,7 +758,7 @@ def _add_domain_divide(
         grid, seeds, sources, lines, sinks, stream_head_sections
     )
     outlets, coastal_labels, ocean = None, None, None
-    coast_report: dict[str, Any] | None = None
+    coast_report: CoastalReport | None = None
     if 'ocean_mask' in settings:
         outlets, ocean, coastal_labels, coast_report = _classify_shore(
             grid, sources, settings['ocean_mask'], basins, seeds
@@ -665,7 +800,7 @@ def _add_domain_divide(
     destination_count = np.zeros(flow.shape, dtype='int64')
     for cells in labels.values():
         destination_count += cells
-    report = {
+    report: TerrainCropReport = {
         'bounds': bounds,
         'output_bounds': output_bounds,
         'shape': list(flow.shape),
@@ -693,7 +828,7 @@ def _build_terrain_divide(
     settings: TerrainSettings,
     drainage: _TerrainDrainage,
     sections: Sequence[BoundarySection],
-) -> tuple[Divide, dict[int, tuple[LineString, dict[str, Any]]], dict[str, Any]]:
+) -> TerrainDivide:
     """Combine edges from one terrain's crops into the divide used by its sections.
 
     Args:
@@ -754,27 +889,32 @@ def _build_terrain_divide(
         )
     if len(covered_sinks) != len(sinks):
         raise ValueError('closed drainage destination is outside every analysis domain')
-    network_report = dict(drainage.network_report)
-    for category in ('ambiguous', 'unassigned'):
-        network_report[category] = [
-            way for way in network_report[category] if way in relevant_ways
-        ]
-    network_report['shared_sections'] = [
-        section
-        for section in network_report['shared_sections']
-        if any(way in relevant_ways for way, _, _ in section['source_segments'])
-    ]
-    # The check before reading terrain already rejects unknown river
-    # routes that affect a crop. Leave those outside it out of this report.
-    network_report.pop('unresolved_sections')
-    network_report['river_and_stream_ways_in_domains'] = len(relevant_ways)
-    network_report['river_and_stream_ways_in_sources'] = len(
-        drainage.network.river_and_stream_ids
-    )
-    network_report['reversed_waterways'] = {
-        ident: drainage.network.ways[ident].version for ident in drainage.reversed_ways
+    # Report only the drainage checks that apply to this terrain. Unresolved
+    # routes within the crops have already been rejected before terrain work.
+    traced = drainage.network_report
+    network_report: TerrainNetworkReport = {
+        'ambiguous': [way for way in traced['ambiguous'] if way in relevant_ways],
+        'unassigned': [way for way in traced['unassigned'] if way in relevant_ways],
+        'incomplete': traced['incomplete'],
+        'shared_sections': [
+            section
+            for section in traced['shared_sections']
+            if any(way in relevant_ways for way, _, _ in section['source_segments'])
+        ],
+        'river_and_stream_ways_in_domains': len(relevant_ways),
+        'river_and_stream_ways_in_sources': len(drainage.network.river_and_stream_ids),
+        'reversed_waterways': {
+            ident: drainage.network.ways[ident].version
+            for ident in drainage.reversed_ways
+        },
     }
-    return divide, connections, {'domains': domain_reports, 'network': network_report}
+    if 'basin_exit_before_way_endpoint' in traced:
+        network_report['basin_exit_before_way_endpoint'] = traced[
+            'basin_exit_before_way_endpoint'
+        ]
+    return TerrainDivide(
+        divide, connections, {'domains': domain_reports, 'network': network_report}
+    )
 
 
 def _assemble_sections(
@@ -786,8 +926,8 @@ def _assemble_sections(
     joins: Sequence[JoinSelection],
     start: BoundaryPoint,
     end: BoundaryPoint,
-    report: dict[str, Any],
-) -> tuple[dict[str, Any], list[LineString], list[Join]]:
+    report: BoundaryDetails,
+) -> tuple[GeoJSONLineString, list[LineString], list[Join]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
     Args:
@@ -898,7 +1038,7 @@ def watershed_boundary(
     terrains: dict[NonEmptyText, TerrainSettings] | None = None,
     drainage: dict[NonEmptyText, DrainageSettings] | None = None,
     evidence_sources: list[SourceId] | None = None,
-) -> dict[str, Any]:
+) -> WatershedResult:
     """Read the recipe's files, build the boundary, and save it to Neon.
 
     Args:
@@ -946,15 +1086,15 @@ def watershed_boundary(
     # Save only after the complete line passes the drainage and crossing checks.
     save_features(runtime, [{"feature_id": feature_id, "geometry": geometry}])
     staging_seconds = acquisition['source_staging_seconds']
-    report.update(
-        feature_id=feature_id,
-        vertices=len(geometry['coordinates']),
-        catalog_seconds=acquisition['catalog_seconds'],
-        source_staging_seconds=staging_seconds,
-        download_seconds=acquisition.get('download_seconds', 0.0),
-        source_processing_seconds=staging_seconds
-        - acquisition.get('download_seconds', 0.0),
-        save_seconds=time.monotonic() - started,
-    )
-    report['runtime'] = versions
-    return report
+    download_seconds = acquisition.get('download_seconds', 0.0)
+    return {
+        **report,
+        'feature_id': feature_id,
+        'vertices': len(geometry['coordinates']),
+        'catalog_seconds': acquisition['catalog_seconds'],
+        'source_staging_seconds': staging_seconds,
+        'download_seconds': download_seconds,
+        'source_processing_seconds': staging_seconds - download_seconds,
+        'save_seconds': time.monotonic() - started,
+        'runtime': versions,
+    }

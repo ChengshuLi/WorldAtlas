@@ -8,7 +8,7 @@ import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer
-from worldatlas.map_build.core.rle import open_grid, row
+from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division.encoding import encode
 
 
@@ -24,22 +24,21 @@ class MapEncodingTests(unittest.TestCase):
                 (1, [(0, 4, 1)]),
             ])
             write_layer(owners, grid, [(0, [(0, 4, 17)])])
-            land = dict(entity_id=17, physical_class="land", code=80)
-            water = dict(entity_id=17, physical_class="water", code=320)
-            for invalid, message in (
-                ([], "ambiguous map category bindings"),
-                ([land, dict(land, code=81)], "ambiguous map category bindings"),
-                ([land], "missing entity/physical-class map binding"),
-            ):
-                with self.subTest(invalid=invalid):
-                    output = root / ("invalid-" + str(len(invalid)))
-                    with self.assertRaisesRegex(ValueError, message):
+            map_codes = {(17, "land"): 80, (17, "water"): 320}
+            for invalid, missing_class in (({}, "land"), ({(17, "land"): 80}, "water")):
+                with self.subTest(missing_class=missing_class):
+                    output = root / f"missing-{missing_class}"
+                    with self.assertRaises(ValueError) as error:
                         encode(grid, physical, owners, invalid, output)
+                    self.assertEqual(
+                        str(error.exception),
+                        f"row 0 has no map code for entity 17 ({missing_class})",
+                    )
             output = root / "final"
             self.assertEqual(
-                encode(grid, physical, owners, [land, water], output)["counts"],
+                encode(grid, physical, owners, map_codes, output)["counts"],
                 {"80": 2, "320": 2},
             )
             with open_grid(output, grid) as encoded:
-                np.testing.assert_array_equal(row(encoded, 0, 4)[1], [80, 320])
-                np.testing.assert_array_equal(row(encoded, 1, 4)[1], [0])
+                np.testing.assert_array_equal(encoded.row(0)[1], [80, 320])
+                np.testing.assert_array_equal(encoded.row(1)[1], [0])

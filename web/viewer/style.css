@@ -92,26 +92,27 @@ button:disabled {
   gap: 8px;
   pointer-events: none;
 }
+.map-toolbar {
+  display: grid;
+  grid-template-areas: "modes tools";
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
 .tools {
-  position: absolute;
-  top: 0;
-  right: 0;
+  grid-area: tools;
   display: flex;
   gap: 6px;
 }
-.tools button {
+.map-toolbar button {
+  pointer-events: auto;
   box-shadow: 0 2px 8px #17394a33;
 }
 .map-modes {
-  align-self: flex-start;
-  max-width: calc(100% - 148px);
+  grid-area: modes;
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
-}
-.map-modes button {
-  pointer-events: auto;
-  box-shadow: 0 2px 8px #17394a33;
 }
 .map-modes button[aria-pressed="true"] {
   background: #19394a;
@@ -130,7 +131,6 @@ button:disabled {
   min-height: 0;
   display: flex;
 }
-.tools button,
 .legend-toggle,
 .legend-panel,
 .selection {
@@ -267,13 +267,13 @@ button:disabled {
   .brand p {
     max-width: 215px;
   }
-  .tools {
-    position: static;
-    align-self: flex-end;
-    flex: none;
+  .map-toolbar {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
   }
-  .map-modes {
-    max-width: 100%;
+  .tools {
+    align-self: flex-end;
   }
   .legend-dock {
     width: min(240px, 100%);

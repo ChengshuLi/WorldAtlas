@@ -3,17 +3,56 @@
 import hashlib
 import json
 import re
-from typing import Any
+from typing import NotRequired, TypedDict, cast
 
 from psycopg import Connection
 
-from worldatlas.shared.files import SHA256_PATTERN
+from worldatlas.shared.files import SHA256_PATTERN, JSONValue
 from worldatlas.shared.r2 import R2Client
 from worldatlas.shared.text import is_nonblank
 
 RELEASE_BUCKET = "worldatlas"
 HOMEPAGE = "index.html"
 CANDIDATE = re.compile(r"(?P<version>v[0-9]+\.[0-9]+)-rc\.[1-9][0-9]*")
+
+
+class ManifestPin(TypedDict):
+    """Identify the R2 manifest recorded in a release catalog row."""
+
+    id: str
+    r2_bucket: str
+    manifest_sha256: str
+
+
+class CatalogRelease(ManifestPin):
+    """Store the release identity and its publication status in Neon."""
+
+    map_version: str
+    is_official: bool
+    is_current: bool
+
+
+class ReleaseAsset(TypedDict):
+    """Record an uploaded asset's key, integrity checks, and media type."""
+
+    r2_key: str
+    sha256: str
+    size_bytes: int
+    content_type: str
+
+
+class ReleaseInputsAsset(TypedDict):
+    """Name the asset holding the archived inputs and source code."""
+
+    archive: str
+
+
+class ReleaseManifest(TypedDict):
+    """Describe release assets and optional replay and comparison metadata."""
+
+    objects: dict[str, ReleaseAsset]
+    inputs: NotRequired[ReleaseInputsAsset]
+    decoded_sha256: NotRequired[dict[str, str]]
 
 
 def release_prefix(release_id: str) -> str:
@@ -46,7 +85,7 @@ def version(candidate: str) -> str:
     return match["version"]
 
 
-def lookup_release(database: Connection, identity: str) -> dict[str, Any]:
+def lookup_release(database: Connection, identity: str) -> CatalogRelease:
     """Look up an exact release or the official choice for a map version.
 
     Args:
@@ -67,22 +106,18 @@ def lookup_release(database: Connection, identity: str) -> dict[str, Any]:
     ).fetchall()
     if len(rows) != 1:
         raise ValueError(f"no unique release for {identity}")
-    return dict(
-        zip(
-            (
-                "id",
-                "map_version",
-                "r2_bucket",
-                "manifest_sha256",
-                "is_official",
-                "is_current",
-            ),
-            rows[0],
-        )
-    )
+    release_id, map_version, bucket, checksum, official, current = rows[0]
+    return {
+        "id": release_id,
+        "map_version": map_version,
+        "r2_bucket": bucket,
+        "manifest_sha256": checksum,
+        "is_official": official,
+        "is_current": current,
+    }
 
 
-def read_manifest(storage: R2Client, release: dict[str, Any]) -> dict[str, Any]:
+def read_manifest(storage: R2Client, release: ManifestPin) -> ReleaseManifest:
     """Fetch the manifest from R2 and check it against the catalog.
 
     Args:
@@ -105,7 +140,7 @@ def read_manifest(storage: R2Client, release: dict[str, Any]) -> dict[str, Any]:
     return validate_manifest(manifest, release["id"])
 
 
-def validate_manifest(manifest: dict[str, Any], release_id: str) -> dict[str, Any]:
+def validate_manifest(manifest: JSONValue, release_id: str) -> ReleaseManifest:
     """Check where the release files belong and how to verify their bytes.
 
     Args:
@@ -146,4 +181,4 @@ def validate_manifest(manifest: dict[str, Any], release_id: str) -> dict[str, An
             raise ValueError(f"missing content type for release asset {name!r}")
     if not {"rows.u32le.gz", "runs.u32le.gz"} <= manifest["objects"].keys():
         raise ValueError("release manifest lacks map streams")
-    return manifest
+    return cast(ReleaseManifest, manifest)

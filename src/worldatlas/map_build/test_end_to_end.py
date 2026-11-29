@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from unittest.mock import Mock, patch
 
 import numpy as np
@@ -20,13 +21,15 @@ from osgeo import ogr
 
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.map_build import compare as comparison_command
+from worldatlas.map_build.division.hierarchy import read_parent_receipts
 from worldatlas.map_build.build import Pipeline, physical_reference
+from worldatlas.map_build.display import modes as display_modes
 from worldatlas.map_build.division import engine
 from worldatlas.map_build.inputs import selection as selection_inputs
 from worldatlas.map_build.inputs.selection import read_selection
 from worldatlas.map_build.physical import water as physical_water
 from worldatlas.map_build.physical.build import run as build_physical
-from worldatlas.map_build.test_support import cache_fixture_file, r2_file_pin
+from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin
 from worldatlas.shared.files import compact_json_bytes, pin_file, read_json, sha256_file, write_json
 
 
@@ -170,9 +173,9 @@ class EndToEndTests(unittest.TestCase):
                         )
                     db.execute(
                         "INSERT INTO atlas.geographic_rules VALUES "
-                        "('__e2e_coast',0,'nearest_coastal_water','water','cell',false,'Shared coast'),"
-                        "('__e2e_water',0,'nearest_water','water','cell',true,'Complete water'),"
-                        "('__e2e_island',0,'nearest_land','land','component',true,'Nearest mainland shore')"
+                        "('__e2e_coast',0,'nearest_coastal_water','water','cell',false,'Shared coast',22224),"
+                        "('__e2e_water',0,'nearest_water','water','cell',true,'Complete water',NULL),"
+                        "('__e2e_island',0,'nearest_land','land','component',true,'Nearest mainland shore',NULL)"
                     )
                     db.execute(
                         "INSERT INTO atlas.geographic_rule_features VALUES "
@@ -208,7 +211,6 @@ class EndToEndTests(unittest.TestCase):
                         display_colors=dict(water_rgb=[60, 98, 120], unbuilt_land_rgb=[227, 222, 210]),
                         selection_notes="Input-contract fixture",
                         grid=grid,
-                        coastal_band_metres=22224,
                         division_workers=1,
                         physical_controls=dict(
                             minimum_free_bytes=0, max_parallel_shards=1
@@ -223,11 +225,15 @@ class EndToEndTests(unittest.TestCase):
                         ),
                     ),
                 )
-                without_band = json.loads(cfg.read_text())
-                del without_band["coastal_band_metres"]
-                incomplete_config = write_json(raw / "without-band.json", without_band)
-                with self.assertRaisesRegex(ValueError, "requires coastal_band_metres"):
-                    Pipeline(incomplete_config, root / "invalid", work_dir=root, selection=selected)
+                without_band = read_json(selected)
+                coastal_rule = next(
+                    rule for rule in without_band["geography"]["rules"]
+                    if rule["id"] == "__e2e_coast"
+                )
+                self.assertEqual(coastal_rule.pop("coastal_band_metres"), 22224)
+                incomplete_selection = write_json(raw / "without-band.json", without_band)
+                with self.assertRaisesRegex(ValueError, "coastal_band_metres is required"):
+                    Pipeline(cfg, root / "invalid", work_dir=root, selection=incomplete_selection).run()
                 runner = Pipeline(cfg, root / "run", work_dir=root, selection=selected)
                 rasterize_water = physical_water.run
 
@@ -235,9 +241,14 @@ class EndToEndTests(unittest.TestCase):
                     runner.cancel()
                     return rasterize_water(*args, **kwargs)
 
-                with patch.object(physical_water, "run", new=interrupt_rasterization):
+                with (
+                    redirect_stderr(io.StringIO()) as interrupted_progress,
+                    patch.object(physical_water, "run", new=interrupt_rasterization),
+                ):
                     with self.assertRaisesRegex(InterruptedError, "pipeline cancelled"):
                         runner.run()
+                self.assertIn("Starting physical", interrupted_progress.getvalue())
+                self.assertNotIn("Finished physical", interrupted_progress.getvalue())
                 checkpoint_dir = root / "run/checkpoints"
                 self.assertFalse(
                     (checkpoint_dir / "physical-shard-00000/complete.json").exists()
@@ -271,11 +282,25 @@ class EndToEndTests(unittest.TestCase):
                 )
                 self.assertFalse((root / "run/logs").exists())
                 compile_rule = selection_inputs.RuleIndex.compile
-                with patch.object(
-                    selection_inputs.RuleIndex, "compile", autospec=True, side_effect=compile_rule
-                ) as compile_parent:
+                with (
+                    redirect_stderr(io.StringIO()) as progress,
+                    patch.object(
+                        selection_inputs.RuleIndex, "compile", autospec=True, side_effect=compile_rule
+                    ) as compile_parent,
+                ):
                     runner = Pipeline(cfg, root / "run", work_dir=root, resume=True)
                     report = runner.run()
+                self.assertEqual(
+                    [
+                        line for line in progress.getvalue().splitlines()
+                        if line.startswith(("Starting ", "Finished "))
+                    ],
+                    [
+                        f"{event} {stage}"
+                        for stage in ("setup", "physical", "division", "package", "verification")
+                        for event in ("Starting", "Finished")
+                    ],
+                )
                 self.assertEqual(
                     {path: path.read_bytes() for path in physical_receipts},
                     physical_receipts,
@@ -307,6 +332,9 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(set(counts), {"301", "999", "4321", "70000"})
                 self.assertEqual(counts["301"], 3)
                 self.assertEqual(counts["999"], 2)
+                journal = root / "run/timing-events.jsonl"
+                original_journal = journal.read_bytes()
+                attempts = set((root / "run/attempts").iterdir())
                 resumed = subprocess.run(
                     [
                         sys.executable,
@@ -323,6 +351,24 @@ class EndToEndTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(json.loads(resumed.stdout), report)
+                self.assertEqual(journal.read_bytes(), original_journal)
+                self.assertEqual(set((root / "run/attempts").iterdir()), attempts)
+                other_config = write_json(raw / "other-config.json", read_json(cfg))
+                with self.assertRaisesRegex(ValueError, "original build configuration"):
+                    Pipeline(other_config, root / "run", work_dir=root, resume=True).run()
+                final_runs = Path(report["final"]["runs"]["path"])
+                saved_runs = final_runs.read_bytes()
+                final_runs.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                    Pipeline(cfg, root / "run", work_dir=root, resume=True).run()
+                final_runs.write_bytes(saved_runs)
+                finished_prefix = original_journal[:report["timing_anchor"]["bytes"]]
+                truncated_prefix = finished_prefix.rsplit(b"\n", 2)[0] + b"\n"
+                journal.write_bytes(truncated_prefix)
+                with self.assertRaisesRegex(ValueError, "timing journal lost"):
+                    Pipeline(cfg, root / "run", work_dir=root, resume=True).run()
+                self.assertEqual(journal.read_bytes(), truncated_prefix)
+                journal.write_bytes(original_journal)
                 saved_modes = read_json(root / "run/map-modes.json")
                 self.assertEqual(len(saved_modes), 1)
                 expected_colors = {
@@ -356,14 +402,152 @@ class EndToEndTests(unittest.TestCase):
                     selection=selected,
                     reuse_from=root / "run",
                 )
-                new = reused.run()
+                with patch.object(
+                    display_modes,
+                    "scan_color_neighbors",
+                    side_effect=AssertionError("reused colors should skip the grid scan"),
+                ):
+                    new = reused.run()
                 self.assertEqual(
                     new["final"]["runs"]["sha256"], report["final"]["runs"]["sha256"]
                 )
-                division = json.loads(
-                    (root / "reused/division/report.json").read_text()
+                self.assertEqual(new["map_modes"]["sha256"], report["map_modes"]["sha256"])
+                division = read_parent_receipts(root / "reused/division")
+                self.assertTrue(division["0"]["reused"])
+
+                water_edit = read_json(selected)
+                water_rule = next(
+                    rule for rule in water_edit["geography"]["rules"]
+                    if rule["id"] == "__e2e_water"
                 )
-                self.assertTrue(division["parents"]["0"]["reused"])
+                water_rule["unassigned_only"] = False
+                edited_selection = write_json(raw / "water-edit.json", water_edit)
+                water_edit_run = root / "water-edit"
+                edited = Pipeline(
+                    cfg, water_edit_run, work_dir=root, selection=edited_selection,
+                    reuse_from=root / "run",
+                ).run()
+                edited_groups = read_parent_receipts(water_edit_run / "division")["0"]["groups"]
+                self.assertTrue(edited_groups["shore-water"]["reused"])
+                self.assertFalse(edited_groups["nearest-water"]["reused"])
+                for stream in ("rows", "runs"):
+                    self.assertEqual(
+                        edited["final"][stream]["sha256"], report["final"][stream]["sha256"]
+                    )
+
+                finer = read_json(selected)
+                geography = finer["geography"]
+                geography["levels"].append(dict(id="subcontinent", parent_id="continent"))
+                geography["entities"].append(
+                    dict(id=101, name="Subcontinent", level_id="subcontinent",
+                         parent_id=81, physical_class="mixed")
+                )
+                geography["category_bindings"] += [
+                    dict(code=70001, entity_id=101, physical_class="land"),
+                    dict(code=70002, entity_id=101, physical_class="water"),
+                ]
+                geography["rules"].append(
+                    dict(id="child", parent_id=81, operation="assign_area",
+                         physical_class="mixed", unit="cell", unassigned_only=False,
+                         rationale="Assign all of First to its child")
+                )
+                geography["rule_targets"].append(
+                    dict(id="child-target", rule_id="child", entity_id=101, label_point_id=None)
+                )
+                finer_selection = write_json(raw / "finer.json", finer)
+                with (
+                    patch.object(display_modes, "scan_color_neighbors",
+                                 wraps=display_modes.scan_color_neighbors) as scan,
+                    patch.object(display_modes, "assign_land_colors",
+                                 wraps=display_modes.assign_land_colors) as color,
+                ):
+                    finer_run = root / "finer"
+                    Pipeline(cfg, finer_run, work_dir=root, selection=finer_selection,
+                             reuse_from=root / "run").run()
+                scan.assert_called_once()
+                color.assert_called_once()
+                self.assertEqual(set(color.call_args.args[0]), {101})
+                continent, subcontinent = read_json(finer_run / "map-modes.json")
+                self.assertEqual(continent["legend"], saved_modes[0]["legend"])
+                self.assertEqual(continent["entity_ids_in_map_code_order"][-2:], [81, 81])
+                self.assertEqual([row["id"] for row in subcontinent["legend"]], [101])
+
+                # Continue through a third level using the two saved parents.
+                region_selection = read_json(finer_selection)
+                region_geography = region_selection["geography"]
+                region_geography["levels"].append(
+                    dict(id="region", parent_id="subcontinent")
+                )
+                region_geography["entities"].append(
+                    dict(id=102, name="Region", level_id="region",
+                         parent_id=101, physical_class="mixed")
+                )
+                region_geography["category_bindings"] += [
+                    dict(code=70003, entity_id=102, physical_class="land"),
+                    dict(code=70004, entity_id=102, physical_class="water"),
+                ]
+                region_geography["rules"].append(
+                    dict(id="region", parent_id=101, operation="assign_area",
+                         physical_class="mixed", unit="cell", unassigned_only=False,
+                         rationale="Assign the subcontinent to its region")
+                )
+                region_geography["rule_targets"].append(
+                    dict(id="region-target", rule_id="region", entity_id=102, label_point_id=None)
+                )
+                region_file = write_json(raw / "region.json", region_selection)
+                region_run = root / "regions"
+                Pipeline(cfg, region_run, work_dir=root, selection=region_file,
+                         reuse_from=finer_run).run()
+                region_parents = read_parent_receipts(region_run / "division")
+                for parent_id, earlier_run in (("0", root / "run"), ("81", finer_run)):
+                    earlier = read_parent_receipts(earlier_run / "division")[parent_id]
+                    self.assertTrue(region_parents[parent_id]["reused"])
+                    self.assertEqual(region_parents[parent_id]["directory"], earlier["directory"])
+                self.assertFalse(region_parents["101"]["reused"])
+                self.assertEqual(
+                    [row["id"] for row in read_json(region_run / "map-modes.json")[2]["legend"]],
+                    [102],
+                )
+
+                # Change a World rule without changing which cells First owns.
+                # Its own division can be reused, but its view must recolor.
+                first_rule = next(rule for rule in geography["rules"]
+                                  if rule["id"] == "__e2e_first")
+                first_rule["unassigned_only"] = True
+                changed_rule_selection = write_json(raw / "changed-rule.json", finer)
+                with patch.object(display_modes, "assign_land_colors",
+                                  wraps=display_modes.assign_land_colors) as color:
+                    changed_rule_run = root / "changed-rule"
+                    Pipeline(cfg, changed_rule_run, work_dir=root,
+                             selection=changed_rule_selection, reuse_from=finer_run).run()
+                changed_divisions = read_parent_receipts(changed_rule_run / "division")
+                self.assertFalse(changed_divisions["0"]["reused"])
+                self.assertTrue(changed_divisions["81"]["reused"])
+                explicit = changed_divisions["0"]["groups"]["explicit"]
+                self.assertFalse(explicit["reused"])
+                self.assertTrue(explicit["claims"]["__e2e_second"]["reused"])
+                self.assertEqual(color.call_count, 2)
+
+                moved = read_json(finer_selection)
+                for target in moved["geography"]["rule_targets"]:
+                    if target["rule_id"] in ("__e2e_first", "__e2e_second"):
+                        target["entity_id"] = {81: 42, 42: 81}[target["entity_id"]]
+                moved_selection = write_json(raw / "moved-ancestor.json", moved)
+                moved_run = root / "moved-ancestor"
+                Pipeline(cfg, moved_run, work_dir=root, selection=moved_selection,
+                         reuse_from=changed_rule_run).run()
+                moved_report = read_parent_receipts(moved_run / "division")
+                self.assertFalse(moved_report["81"]["reused"])
+
+                with (
+                    patch.object(display_modes, "COLORING_POLICY_VERSION",
+                                 display_modes.COLORING_POLICY_VERSION + 1),
+                    patch.object(display_modes, "scan_color_neighbors",
+                                 wraps=display_modes.scan_color_neighbors) as scan,
+                ):
+                    Pipeline(cfg, root / "new-coloring-policy", work_dir=root,
+                             selection=selected, reuse_from=root / "run").run()
+                scan.assert_called_once()
 
                 standalone = root / "standalone-physical"
                 standalone.mkdir()
@@ -393,18 +577,21 @@ class EndToEndTests(unittest.TestCase):
                     divide=[0],
                     reuse_from=root / "reused",
                 )
-                interrupted.close()
+                with open_prepared_pipeline(interrupted):
+                    pass
                 resumed = Pipeline(cfg, root / "continued", work_dir=root, resume=True)
+                resumed_report = resumed.run()
                 self.assertEqual(resumed.requested_parents, [0])
                 self.assertEqual(resumed.reuse_from, (root / "reused").resolve())
                 self.assertEqual(
                     resumed.physical_reuse["source_run"], str((root / "run").resolve())
                 )
                 self.assertEqual(
-                    resumed.run()["final"]["runs"]["sha256"],
+                    resumed_report["final"]["runs"]["sha256"],
                     report["final"]["runs"]["sha256"],
                 )
                 for flags in (
+                    {"selection": selected},
                     {"divide": [0]},
                     {"reuse_from": root / "reused"},
                     {"recompute_division": True},
@@ -417,7 +604,7 @@ class EndToEndTests(unittest.TestCase):
                     ):
                         Pipeline(
                             cfg, root / "continued", work_dir=root, resume=True, **flags
-                        )
+                        ).run()
 
                 reference = Path(report["final"]["rows"]["path"]).parent
                 release_folder = raw / "comparison-release"
@@ -455,18 +642,20 @@ class EndToEndTests(unittest.TestCase):
                     reuse_from=root / "reused",
                     recompute_division=True,
                 )
-                physical_only.close()
+                with open_prepared_pipeline(physical_only):
+                    pass
                 resumed = Pipeline(
                     cfg, root / "physical-only", work_dir=root, resume=True
                 )
-                self.assertTrue(resumed.recompute_division)
                 result = resumed.run()
+                self.assertTrue(resumed.recompute_division)
                 self.assertEqual(result["physical_outputs"], report["physical_outputs"])
-                division = json.loads(
-                    (root / "physical-only/division/report.json").read_text()
-                )
-                self.assertFalse(division["parents"]["0"]["reused"])
-                self.assertFalse(division["parents"]["0"]["land"]["reused"])
+                division = read_parent_receipts(root / "physical-only/division")
+                self.assertFalse(division["0"]["reused"])
+                self.assertTrue(division["0"]["groups"])
+                self.assertFalse(any(
+                    group["reused"] for group in division["0"]["groups"].values()
+                ))
                 run_path = root / "physical-only"
                 report_pin = pin_file(run_path / "report.json")
                 comparison_path = root / "comparison"
@@ -492,8 +681,14 @@ class EndToEndTests(unittest.TestCase):
                     reuse_from=root / "run",
                 )
                 original_config = cfg.read_bytes()
-                cfg.write_bytes(original_config + b"\n")
-                changed_report = changed.run()
+                build_changed_physical = changed.physical
+
+                def edit_original_config():
+                    cfg.write_bytes(original_config + b"\n")
+                    return build_changed_physical()
+
+                with patch.object(changed, "physical", side_effect=edit_original_config):
+                    changed_report = changed.run()
                 self.assertEqual(
                     changed_report["request"]["sha256"],
                     sha256_file(changed.out / "build-config.json"),
@@ -510,10 +705,18 @@ class EndToEndTests(unittest.TestCase):
                     selection=selected,
                     reuse_from=root / "run",
                 )
-                snapshot = changed_snapshot.out / "build-config.json"
-                snapshot.write_bytes(snapshot.read_bytes() + b"\n")
-                with self.assertRaisesRegex(
-                    ValueError, "saved build configuration changed during pipeline"
+                build_snapshot_physical = changed_snapshot.physical
+
+                def edit_snapshot():
+                    snapshot = changed_snapshot.out / "build-config.json"
+                    snapshot.write_bytes(snapshot.read_bytes() + b"\n")
+                    return build_snapshot_physical()
+
+                with (
+                    patch.object(changed_snapshot, "physical", side_effect=edit_snapshot),
+                    self.assertRaisesRegex(
+                        ValueError, "saved build configuration changed during pipeline"
+                    ),
                 ):
                     changed_snapshot.run()
                 self.assertFalse((changed_snapshot.out / "report.json").exists())
@@ -525,10 +728,18 @@ class EndToEndTests(unittest.TestCase):
                     selection=selected,
                     reuse_from=root / "run",
                 )
-                with unknown_stage.timing.measure("unexpected", "unfinished stage"):
-                    pass
-                with self.assertRaisesRegex(
-                    ValueError, "all stage outputs must be complete"
+                build_unknown_stage_physical = unknown_stage.physical
+
+                def record_unknown_stage():
+                    with unknown_stage.attempt.timing.measure("unexpected", "unfinished stage"):
+                        pass
+                    return build_unknown_stage_physical()
+
+                with (
+                    patch.object(unknown_stage, "physical", side_effect=record_unknown_stage),
+                    self.assertRaisesRegex(
+                        ValueError, "all stage outputs must be complete"
+                    ),
                 ):
                     unknown_stage.run()
                 self.assertFalse((unknown_stage.out / "report.json").exists())

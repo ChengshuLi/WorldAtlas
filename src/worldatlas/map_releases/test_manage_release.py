@@ -130,7 +130,7 @@ class BundleTests(unittest.TestCase):
         self.modes = self.run / "map-modes.json"
         self.modes.write_text(json.dumps([
             {"level_id": "continent", "label": "Continent",
-             "entity_ids_by_category": [42, 42],
+             "entity_ids_in_map_code_order": [42, 42],
              "legend": [{"id": 42, "name": "Africa", "color": [233, 180, 76], "count": 2}],
              "unbuilt_cells": 0},
         ]))
@@ -208,7 +208,7 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(
             config["modes"],
             [{"level_id": "continent", "label": "Continent",
-              "entity_ids_by_category": [42, 42],
+              "entity_ids_in_map_code_order": [42, 42],
               "legend": [{"id": 42, "name": "Africa", "color": [233, 180, 76], "count": 2}],
               "unbuilt_cells": 0}],
         )
@@ -1040,7 +1040,10 @@ class CommandTests(unittest.TestCase):
             snapshot = dict(
                 schema=SOURCE_SCHEMA,
                 files=dict.fromkeys(
-                    ("environment.yml", "pyproject.toml", "README.md", "src/worldatlas/__init__.py"),
+                    (
+                        "environment.yml", "pyproject.toml", "README.md",
+                        "src/worldatlas/__init__.py", "database/schema.sql",
+                    ),
                     "",
                 ),
             )

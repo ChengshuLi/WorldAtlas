@@ -5,13 +5,43 @@ import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import TypedDict
 
 import numpy as np
+from numba import njit
 
 from worldatlas.map_build.core.grid import Grid, column_windows
-from worldatlas.map_build.core.rle import complete_row, merge_adjacent_runs
+from worldatlas.map_build.core.rle import (
+    complete_row,
+    merge_adjacent_runs,
+    write_row_index,
+)
 from worldatlas.shared.files import write_json
+
+
+class LayerGridDimensions(TypedDict):
+    """Record the layer's width, height, and cell size in degrees."""
+
+    width: int
+    height: int
+    step: float
+
+
+class LayerReport(TypedDict):
+    """Locate a layer and describe the cells with nonzero codes.
+
+    ``assigned_bounds`` stores [first column, end column, first row, end row]
+    or None for an empty layer. Each entry in ``row_bounds_by_code`` stores
+    [first row, end row]. End positions are exclusive. Codes are string keys
+    in both ``counts`` and ``row_bounds_by_code``.
+    """
+
+    directory: str
+    assigned_bounds: list[int] | None
+    grid: LayerGridDimensions
+    counts: dict[str, int]
+    row_bounds_by_code: dict[str, list[int]]
+    run_count: int
 
 
 def merge_rows(
@@ -38,8 +68,8 @@ def write_layer(
     directory: Path | str,
     grid: Grid,
     rows: Iterable[tuple[int, list[tuple[int, int, int]]]],
-) -> dict[str, Any]:
-    """Write row-run files and a report to a new directory.
+) -> LayerReport:
+    """Write sparse row spans without storing the empty outer rows.
 
     Args:
         directory: Path for the layer files. The directory must not exist.
@@ -48,16 +78,17 @@ def write_layer(
             end_column, positive_code). Write zero where there is no span.
 
     Returns:
-        Report dictionary with the path, grid dimensions, run count, bounds of
-        assigned cells and counts keyed by code as a string.
+        Layer report with the directory, grid dimensions, run count, assigned
+        bounds, and cell counts and row ranges by code.
 
     Raises:
         ValueError: A row or span is invalid, or the run offsets exceed uint32.
     """
-    return write_run_rows(
+    return _write_merged_run_rows(
         directory,
         grid,
         ((y, *complete_row(grid.width, spans, minimum_code=1)) for y, spans in rows),
+        trim_empty_rows=True,
     )
 
 
@@ -65,22 +96,94 @@ def write_run_rows(
     directory: Path | str,
     grid: Grid,
     rows: Iterable[tuple[int, np.ndarray, np.ndarray]],
-) -> dict[str, Any]:
-    """Write complete rows directly from run arrays.
+    *,
+    trim_empty_rows: bool = False,
+) -> LayerReport:
+    """Merge neighboring runs of equal code and write full-width rows.
+
+    Both formats save (exclusive end column, code) pairs in ``runs.u32le``.
+    A full layer saves its offsets in ``rows.u32le``, starting at global row
+    zero. A compact layer uses ``row-window.u32le``. Its first value is the
+    first saved global row, followed by the offsets for the saved rows and
+    one ending offset. For example, if only rows 3 and 5 have assignments,
+    the compact index starts with 3 and the run file includes an empty row 4.
 
     Args:
         directory: New directory for the streams and layer report.
         grid: Dimensions of the complete output.
-        rows: Ordered (row, ends, codes) tuples. Ends are exclusive columns.
-            Both arrays are one-dimensional uint32 with equal length. Code
-            zero marks unassigned cells. Omitted rows are entirely unassigned.
+        rows: Ordered (row, ends, codes) tuples. Both arrays are one-dimensional
+            uint32 with equal length. Ends are exclusive columns in increasing
+            order, with the grid width last. Code zero marks unassigned cells.
+            An omitted row is entirely unassigned.
+        trim_empty_rows: Skip rows before the first supplied row and after the
+            last, using the compact index if any rows are skipped. By default,
+            store every row with the full index.
 
     Returns:
-        Layer report with counts by code, assigned bounds, and total runs.
+        Layer report with assigned bounds, total runs, and cell counts and
+        half-open row ranges by code. A range [3, 6] covers rows 3 through 5.
 
     Raises:
-        ValueError: Rows are unordered, runs are invalid, or the stream
-            exceeds the uint32 format.
+        ValueError: Row numbers are invalid or the run offsets exceed uint32.
+    """
+    return _write_merged_run_rows(
+        directory,
+        grid,
+        ((y, *merge_adjacent_runs(ends, codes)) for y, ends, codes in rows),
+        trim_empty_rows=trim_empty_rows,
+    )
+
+
+@njit(cache=True)
+def _row_assignment_stats(
+    ends: np.ndarray, codes: np.ndarray
+) -> tuple[int, int, list[tuple[int, int]]]:
+    """Measure nonzero coverage and count cells by code in a complete row.
+
+    Args:
+        ends: Exclusive end columns of the row's runs.
+        codes: Matching array of cell codes. Zero means unassigned.
+
+    Returns:
+        First assigned column, exclusive last assigned column, and (code,
+        cell count) pairs. An empty assignment has bounds (-1, 0).
+    """
+    cell_counts = {}
+    first_assigned, end_assigned = -1, 0
+    first_column = 0
+    for end, code in zip(ends, codes):
+        end_column = int(end)
+        if code:
+            if first_assigned == -1:
+                first_assigned = first_column
+            end_assigned = end_column
+            run_cell_count = end_column - first_column
+            if code in cell_counts:
+                cell_counts[code] += run_cell_count
+            else:
+                cell_counts[code] = run_cell_count
+        first_column = end_column
+    return first_assigned, end_assigned, list(cell_counts.items())
+
+
+def _write_merged_run_rows(
+    directory: Path | str,
+    grid: Grid,
+    rows: Iterable[tuple[int, np.ndarray, np.ndarray]],
+    *,
+    trim_empty_rows: bool,
+) -> LayerReport:
+    """Save row streams and count the nonzero codes as they are written.
+
+    Args:
+        directory: New directory for the streams and layer report.
+        grid: Dimensions of the complete layer.
+        rows: Ordered (row, ends, codes) tuples with equal neighboring codes
+            already merged. The uint32 arrays cover the full row.
+        trim_empty_rows: Omit rows outside the range of supplied rows.
+
+    Returns:
+        The saved layer's bounds, dimensions, run count, and counts by code.
     """
     directory = Path(directory)
     directory.mkdir()
@@ -88,7 +191,9 @@ def write_run_rows(
     current = next(iterator, None)
     offsets = [0]
     counts = Counter()
+    row_bounds_by_code: dict[str, list[int]] = {}
     assigned_bounds = None
+    first_row = 0
     with (directory / "runs.u32le").open("xb") as output:
         y = 0
         while y < grid.height:
@@ -98,6 +203,12 @@ def write_run_rows(
                 raise ValueError(
                     "layer rows must be ordered and unique, and inside the grid"
                 )
+            if trim_empty_rows:
+                if current is None:
+                    break
+                # Each written row adds an offset after the initial zero.
+                if len(offsets) == 1:
+                    first_row = y = current[0]
             if current is None or current[0] > y:
                 stop = grid.height if current is None else current[0]
                 length = stop - y
@@ -106,34 +217,22 @@ def write_run_rows(
                 y = stop
                 continue
             _, ends, codes = current
-            if (
-                ends.ndim != 1
-                or ends.shape != codes.shape
-                or ends.dtype != np.uint32
-                or codes.dtype != np.uint32
-                or not len(ends)
-                or ends[0] == 0
-                or ends[-1] != grid.width
-                or np.any(ends[1:] <= ends[:-1])
-            ):
-                raise ValueError("invalid complete output row")
-            ends, codes = merge_adjacent_runs(ends, codes)
             np.column_stack((ends, codes)).astype("<u4", copy=False).tofile(output)
-            assigned = np.flatnonzero(codes)
-            if assigned.size:
-                starts = np.r_[np.uint32(0), ends[:-1]]
-                left, right = int(starts[assigned[0]]), int(ends[assigned[-1]])
+            left, right, row_counts = _row_assignment_stats(ends, codes)
+            if row_counts:
                 if assigned_bounds is None:
                     assigned_bounds = [left, right, y, y + 1]
                 else:
                     assigned_bounds[0] = min(assigned_bounds[0], left)
                     assigned_bounds[1] = max(assigned_bounds[1], right)
                     assigned_bounds[3] = y + 1
-                ids, indices = np.unique(codes[assigned], return_inverse=True)
-                totals = np.zeros(len(ids), dtype=np.uint64)
-                np.add.at(totals, indices, ends[assigned] - starts[assigned])
-                for code, count in zip(ids, totals, strict=True):
-                    counts[str(int(code))] += int(count)
+                for code, count in row_counts:
+                    key = str(int(code))
+                    counts[key] += int(count)
+                    if key in row_bounds_by_code:
+                        row_bounds_by_code[key][1] = y + 1
+                    else:
+                        row_bounds_by_code[key] = [y, y + 1]
             offsets.append(offsets[-1] + len(ends))
             current = next(iterator, None)
             y += 1
@@ -143,16 +242,44 @@ def write_run_rows(
     # impractical in tests.
     if offsets[-1] >= 2**32:  # pragma: no cover
         raise ValueError("run offsets exceed the u32 representation")
-    np.asarray(offsets, dtype="<u4").tofile(directory / "rows.u32le")
-    report = {
+    write_row_index(directory, grid.height, first_row, offsets)
+    report: LayerReport = {
         "directory": str(directory.resolve()),
         "assigned_bounds": assigned_bounds,
         "grid": {"width": grid.width, "height": grid.height, "step": grid.step},
         "counts": dict(counts),
+        "row_bounds_by_code": row_bounds_by_code,
         "run_count": offsets[-1],
     }
     write_json(directory / "report.json", report)
     return report
+
+
+@njit(cache=True)
+def _nonzero_spans_in_window(
+    values: np.ndarray, first_column: int
+) -> list[tuple[int, int, int]]:
+    """Collect nonzero runs in a window whose columns are in map order.
+
+    Args:
+        values: One-dimensional array of integer codes or Boolean mask values.
+        first_column: Global column of the window's first cell.
+
+    Returns:
+        Sorted (first column, exclusive end, code) tuples.
+    """
+    spans = []
+    run_start, run_code = 0, 0
+    for column, value in enumerate(values):
+        if value != run_code:
+            if run_code:
+                spans.append(
+                    (first_column + run_start, first_column + column, run_code)
+                )
+            run_start, run_code = column, int(value)
+    if run_code:
+        spans.append((first_column + run_start, first_column + len(values), run_code))
+    return spans
 
 
 def column_spans(
@@ -172,14 +299,8 @@ def column_spans(
     spans = []
     offset = 0
     for left, right in column_windows(first, end, width):
-        if left == right:
-            continue
-        part = values[offset : offset + right - left]
-        stops = np.r_[0, np.flatnonzero(part[1:] != part[:-1]) + 1, len(part)]
         spans.extend(
-            (left + int(a), left + int(b), int(part[a]))
-            for a, b in zip(stops, stops[1:])
-            if part[a]
+            _nonzero_spans_in_window(values[offset : offset + right - left], left)
         )
         offset += right - left
     return sorted(spans)

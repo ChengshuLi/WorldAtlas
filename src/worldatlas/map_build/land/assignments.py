@@ -1,184 +1,100 @@
 """Assign non-mainland components by complete WGS84 minimum-distance search."""
 
-import time
-from collections.abc import Collection, Sequence
-from pathlib import Path
-from typing import Any
+from collections.abc import Set
 
 import numpy as np
 
-# SciPy publishes the compiled tree without type information.
-from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
-
-from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.tiles import tile_cell_bounds
 from worldatlas.map_build.land import search_engine as engine
-from worldatlas.map_build.land.certificates import CertificateIndex
-from worldatlas.map_build.land.components import ComponentGrid
-from worldatlas.map_build.land.exact_search import ExactIndex
-from worldatlas.map_build.land.hints import wgs84_nearest_categories
-from worldatlas.shared.files import read_json, sha256_file, write_json
+from worldatlas.map_build.land.certificates import ShoreTileBoundsIndex
+from worldatlas.map_build.land.exact_search import ExactShoreSearch
+from worldatlas.map_build.land.reference_index import (
+    ShoreReferenceIndex,
+    ShoreTileGeometry,
+)
 
 
 def assign_components(
     components: ComponentGrid,
-    index_directory: Path | str,
-    directory: Path | str,
+    shore_index: ShoreReferenceIndex,
     *,
-    roots: Collection[int],
-    priority_codes: Sequence[int] | None = None,
-    chunk_columns: int = 1024,
-) -> tuple[dict[str, Any], np.ndarray, np.ndarray]:
+    component_ids_to_assign: Set[int],
+) -> tuple[np.ndarray, np.ndarray]:
     """Assign each selected component to the owner of its nearest shore.
 
     Args:
         components: Physical component runs.
-        index_directory: Verified reference runs and sampled reference cells.
-        directory: New directory for assignments and search statistics.
-        roots: Component IDs to assign.
-        priority_codes: Optional order for exact distance ties.
-        chunk_columns: Group size when evaluating long query runs.
+        shore_index: Temporary shore tiles, metadata, and sampled cells for the
+            component grid.
+        component_ids_to_assign: Nonempty set of IDs from the component grid.
 
     Returns:
-        The report and two uint32 arrays of component IDs and matching owners.
+        Two uint32 arrays of sorted component IDs and their matching owner IDs.
     """
-    started = time.monotonic()
-    grid, index_directory, directory = (
-        components.grid,
-        Path(index_directory),
-        Path(directory),
-    )
-    metadata = read_json(index_directory / "report.json")
-    if metadata["grid"] != vars(grid):
-        raise ValueError("seed index grid differs")
-    representatives_path = index_directory / "representatives.u32le"
-    if sha256_file(representatives_path) != metadata["representatives_sha256"]:
-        raise ValueError("representative seed cells differ from their index")
-    representatives = np.fromfile(representatives_path, dtype="<u4").reshape(-1, 3)
-    tiles = metadata["tiles"]
-    exact = ExactIndex(
-        index_directory,
-        grid.width,
-        grid.height,
-        grid.step,
-        grid.north,
-        tiles,
-        tile_cells=metadata["tile_cells"],
-    )
-    fine = CertificateIndex(
-        grid.width,
-        grid.height,
-        grid.step,
-        grid.north,
-        exact.certificate_tiles,
-        representatives,
-        tile_cells=exact.leaf_cells,
-    )
-    certificate = CertificateIndex(
-        grid.width,
-        grid.height,
-        grid.step,
-        grid.north,
-        [(ty, tx, codes) for ty, tx, codes, count, sha in tiles],
-        representatives,
-        tile_cells=metadata["tile_cells"],
-        refinement=fine,
-    )
-    roots = np.asarray(sorted(roots), dtype=np.uint32)
-    if (
-        len(np.unique(roots)) != len(roots)
-        or set(map(int, roots)) - components.totals().keys()
-    ):
-        raise ValueError("query roots must identify existing parent components")
-    times = dict(index_seconds=time.monotonic() - started)
-    codes = np.empty(0, dtype=np.uint32)
-    ambiguous, exact_queries, certificate_queries = (
-        np.zeros(len(roots), dtype=bool),
-        0,
-        0,
-    )
-    if len(roots):
-        stamp = time.monotonic()
-        # Both the samples and the component coordinates are actual grid cells.
-        ys, xs = engine.first_points(
-            components.directory / "runs.u32le",
-            components.offsets,
-            roots,
-            grid.width,
-        )
-        latitude, longitude = (
-            grid.latitude(representatives[:, 0]),
-            grid.longitude(representatives[:, 1]),
-        )
-        tree = cKDTree(unit_sphere(latitude, longitude))
-        hints = np.empty(len(roots), dtype=np.uint32)
-        for first in range(0, len(roots), 8192):
-            last = min(len(roots), first + 8192)
-            hints[first:last] = wgs84_nearest_categories(
-                tree,
-                latitude,
-                longitude,
-                representatives[:, 2],
-                grid.latitude(ys[first:last]),
-                grid.longitude(xs[first:last]),
+    grid = components.grid
+
+    # Use the complete shore runs for exact distance measurements.
+    exact_shore_search = ExactShoreSearch(grid, shore_index)
+    large_tile_geometry = ShoreTileGeometry.from_cell_bounds(
+        grid,
+        (
+            (
+                tile_cell_bounds(
+                    grid, tile.tile_row, tile.tile_column, shore_index.tile_side_cells
+                ),
+                tile.owner_entity_ids,
             )
-        upper = engine.component_witnesses(
-            components.directory / "runs.u32le",
-            components.offsets,
-            roots,
-            grid.width,
-            certificate,
-            hints,
-        )
-        times["witness_seconds"] = time.monotonic() - stamp
-        stamp = time.monotonic()
-        ambiguous, certificate_queries = engine.certificate_pass(
-            components.directory / "runs.u32le",
-            components.offsets,
-            roots,
-            certificate,
-            upper,
-            hints,
-            ambiguous,
-            chunk=chunk_columns,
-        )
-        times["certificate_seconds"] = time.monotonic() - stamp
-        codes = hints
-        if ambiguous.any():
-            best = np.full((len(roots), len(exact.codes)), np.inf)
-            best[np.arange(len(roots)), np.searchsorted(exact.codes, hints)] = upper
-            stamp = time.monotonic()
-            best, exact_queries = engine.exact_pass(
-                components.directory / "runs.u32le",
-                components.offsets,
-                roots,
-                exact,
-                hints,
-                ambiguous,
-                best,
-                chunk=chunk_columns,
-            )
-            codes = engine.finalize(
-                hints, ambiguous, best, exact.codes, priority_codes=priority_codes
-            )
-            times["exact_seconds"] = time.monotonic() - stamp
-    directory.mkdir()
-    roots.astype("<u4").tofile(directory / "roots.u32le")
-    codes.astype("<i8").tofile(directory / "entities.i64le")
-    result = dict(
-        grid=vars(grid),
-        roots=str(directory / "roots.u32le"),
-        entities=str(directory / "entities.i64le"),
-        assigned_components=len(roots),
-        exact_components=int(ambiguous.sum()),
-        certificate_queries=certificate_queries,
-        exact_queries=exact_queries,
-        phase_seconds=times,
-        processing_seconds=time.monotonic() - started,
-        download_seconds=0.0,
-        output_sha256={
-            name: sha256_file(directory / name)
-            for name in ("roots.u32le", "entities.i64le")
-        },
+            for tile in shore_index.tile_metadata
+        ),
     )
-    write_json(directory / "report.json", result)
-    return result, roots, codes
+    # Check the original tiles first, then use the exact search's smaller tiles.
+    reference_tile_bounds_index = ShoreTileBoundsIndex(
+        grid,
+        shore_index.sampled_shore_cells,
+        (large_tile_geometry, exact_shore_search.small_tile_geometry),
+    )
+    # These sorted IDs define the order of every per-component result below.
+    component_ids = np.asarray(sorted(component_ids_to_assign), dtype=np.uint32)
+
+    # Find one starting cell per component. first_rows and first_columns
+    # are parallel arrays with one value per component.
+    first_rows, first_columns = engine.first_component_cells(components, component_ids)
+    # A nearby sample gives us a starting candidate. The WGS84 distance checks
+    # below decide which owner is closest to the whole component.
+    candidate_owner_entity_ids = reference_tile_bounds_index.nearest_sample_owner_ids(
+        first_rows, first_columns
+    )
+
+    # Keep the shortest measured pair for each component's candidate owner.
+    # These upper bounds are in metres, one per component. An unmeasured
+    # pair of cells could still be closer.
+    distance_upper_bounds = engine.component_shore_distance_upper_bounds(
+        components,
+        component_ids,
+        reference_tile_bounds_index,
+        candidate_owner_entity_ids,
+    )
+    # True marks a component for which a competing owner could still tie
+    # or win. The bounds check covers all the runs in each component.
+    needs_exact_search = engine.find_components_needing_exact_search(
+        components,
+        component_ids,
+        reference_tile_bounds_index,
+        distance_upper_bounds,
+        candidate_owner_entity_ids,
+    )
+    if not needs_exact_search.any():
+        return component_ids, candidate_owner_entity_ids
+
+    # The exact search starts with one measured distance and owner per component.
+    # It can replace them as it finds closer shores for unresolved components.
+    owner_entity_ids = engine.resolve_owners_by_exact_shore_distance(
+        components,
+        component_ids,
+        exact_shore_search,
+        candidate_owner_entity_ids,
+        needs_exact_search,
+        distance_upper_bounds,
+    )
+    return component_ids, owner_entity_ids

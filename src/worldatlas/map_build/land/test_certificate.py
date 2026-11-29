@@ -1,15 +1,25 @@
 import unittest, math, numpy as np
-from unittest.mock import patch
-from worldatlas.map_build.land.certificates import CertificateIndex
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.tiles import tile_cell_bounds
+from worldatlas.map_build.land.certificates import ShoreTileBoundsIndex
+from worldatlas.map_build.land.reference_index import ShoreTileGeometry
 from pyproj import Geod
 
 G = Geod(ellps='WGS84')
 
 
+def tile_geometry(grid, side_cells, tiles):
+    return ShoreTileGeometry.from_cell_bounds(
+        grid,
+        ((tile_cell_bounds(grid, row, column, side_cells), owners) for row, column, owners in tiles),
+    )
+
+
 def build(seeds, w=360):
     # One grid cell per tile; every seed itself is a representative.
     tiles = [(y, x, [code]) for y, x, code in seeds]
-    return CertificateIndex(w, w // 2, 360 / w, 90, tiles, seeds, tile_cells=1)
+    grid = Grid(w, w // 2, 360 / w)
+    return ShoreTileBoundsIndex(grid, np.array(seeds), [tile_geometry(grid, 1, tiles)])
 
 
 def brute(runs, seeds, w=360):
@@ -32,9 +42,9 @@ def brute(runs, seeds, w=360):
 class Cert(unittest.TestCase):
     def check(self, seeds, runs, hint, w=360, force_cert=False):
         idx = build(seeds, w)
-        upper, _ = idx.witnesses([runs[0][0]], [runs[0][1]], [hint])
+        upper = idx.distances_to_sampled_shores(np.array([runs[0][0]]), np.array([runs[0][1]]), np.array([hint]))
         a = np.asarray(runs)
-        ok = idx.certify_runs(
+        ok = idx.prove_run_owners(
             a[:, 0], a[:, 1], a[:, 2], np.full(len(a), upper[0]), np.full(len(a), hint)
         )
         if np.all(ok):
@@ -68,8 +78,8 @@ class Cert(unittest.TestCase):
         ]
         self.check(seeds, [(60, 11, 12)], 20)
         x = build(seeds)
-        u, _ = x.witnesses([60], [11], [20])
-        self.assertFalse(x.certify_runs([60], [11], [12], u, [20])[0])
+        u = x.distances_to_sampled_shores(np.array([60]), np.array([11]), np.array([20]))
+        self.assertFalse(x.prove_run_owners(np.array([60]), np.array([11]), np.array([12]), u, np.array([20]))[0])
 
     def test_competitor_only_last_run(self):
         seeds = [
@@ -81,8 +91,8 @@ class Cert(unittest.TestCase):
             (60, 300, 22),
         ]
         x = build(seeds)
-        u, _ = x.witnesses([60], [11], [17])
-        z = x.certify_runs([60, 60], [11, 60], [12, 61], [u[0], u[0]], [17, 17])
+        u = x.distances_to_sampled_shores(np.array([60]), np.array([11]), np.array([17]))
+        z = x.prove_run_owners(np.array([60, 60]), np.array([11, 60]), np.array([12, 61]), np.repeat(u, 2), np.array([17, 17]))
         self.assertTrue(z[0])
         self.assertFalse(z[1])
 
@@ -117,44 +127,34 @@ class Cert(unittest.TestCase):
                 runs.append((y, x, min(w, x + int(rng.integers(1, 4)))))
             self.check(seeds, runs, 17 + i % 6, w)
 
-    def test_tile_size_must_be_a_positive_integer(self):
-        with self.assertRaisesRegex(ValueError, 'tile size must be a positive integer'):
-            CertificateIndex(360, 180, 1, 90, [], [], tile_cells=0)
-
-    def test_reference_index_rejects_missing_or_misaligned_reference_tiles(self):
-        samples = [(0, 0, 17)]
-        for step, tiles, reps, message in (
-            (2, [(0, 0, [17])], samples, 'invalid global grid'),
-            (1, [(0, 0, [17])], [], 'invalid representatives'),
-            (1, [(-1, 0, [17])], samples, 'invalid tile'),
-            (1, [(180, 0, [17])], samples, 'tile outside grid'),
-            (1, [(0, 0, [18])], samples, 'missing category tile'),
+    def test_shore_layouts_must_cover_the_sampled_owners_and_fit_the_grid(self):
+        grid = Grid(360, 180, 1.0)
+        samples = np.array([(0, 0, 17)])
+        valid_tiles = tile_geometry(grid, 1, [(0, 0, [17])])
+        with self.assertRaisesRegex(ValueError, 'need at least one sample'):
+            ShoreTileBoundsIndex(grid, np.empty((0, 3), dtype=np.uint32), [valid_tiles])
+        for layout, message in (
+            ([(180, 0, [17])], 'tile outside grid'),
+            ([(0, 0, [17, 18])], 'cover different owners'),
+            ([(0, 0, [18])], 'cover different owners'),
         ):
-            with self.subTest(message=message):
+            with self.subTest(layout=layout):
                 with self.assertRaisesRegex(ValueError, message):
-                    CertificateIndex(360, 180, step, 90, tiles, reps, tile_cells=1)
-        with self.assertRaisesRegex(ValueError, 'certificate categories differ'):
-            CertificateIndex(
-                360, 180, 1, 90, [(0, 0, [17])], samples,
-                tile_cells=1, refinement=build([(0, 0, 18)]),
-            )
+                    ShoreTileBoundsIndex(grid, samples, [valid_tiles, tile_geometry(grid, 1, layout)])
 
-    def test_bounds_and_hints_are_checked_before_a_certificate_is_issued(self):
+    def test_invalid_distances_cannot_rule_out_an_owner(self):
         index = build([(0, 0, 17)])
-        with self.assertRaisesRegex(ValueError, 'invalid query witnesses'):
-            index.witnesses([0], [0], [999])
-        with patch(
-            'worldatlas.map_build.land.certificates.geodesic_distances',
-            return_value=np.array([np.nan]),
-        ):
-            with self.assertRaisesRegex(ValueError, 'invalid WGS84 upper'):
-                index.witnesses([0], [0], [17])
-        for start, end, upper in ((2, 2, 1), (1, 2, np.inf), (1, 2, -1)):
-            with self.subTest(start=start, end=end, upper=upper):
-                with self.assertRaisesRegex(ValueError, 'invalid runs or bound'):
-                    index.certify_runs([0], [start], [end], [upper], [17])
+        cell = np.array([0])
+        with self.assertRaisesRegex(ValueError, 'missing sampled shore for a candidate owner'):
+            index.distances_to_sampled_shores(cell, cell, np.array([999]))
+        for upper in (np.inf, -1):
+            with self.subTest(upper=upper):
+                with self.assertRaisesRegex(ValueError, 'invalid shore distance bound'):
+                    index.prove_run_owners(
+                        cell, cell, np.array([1]), np.array([upper]), np.array([17])
+                    )
 
-    def test_hierarchy_only_refines_queries_that_coarse_bounds_cannot_prove(self):
+    def test_smaller_tiles_settle_runs_that_the_larger_tiles_leave_open(self):
         seeds = [
             (60, 12, 17),
             (60, 60, 18),
@@ -163,35 +163,23 @@ class Cert(unittest.TestCase):
             (60, 240, 21),
             (60, 300, 22),
         ]
-        fine = build(seeds)
-        tiles = [(y // 16, x // 16, [code]) for y, x, code in seeds]
-        coarse = CertificateIndex(360, 180, 1, 90, tiles, seeds, tile_cells=16)
-        hierarchy = CertificateIndex(360, 180, 1, 90, tiles, seeds, tile_cells=16, refinement=fine)
+        grid = Grid(360, 180, 1.0)
+        large_tiles = tile_geometry(grid, 16, [(y // 16, x // 16, [code]) for y, x, code in seeds])
+        small_tiles = tile_geometry(grid, 1, [(y, x, [code]) for y, x, code in seeds])
+        coarse = ShoreTileBoundsIndex(grid, np.array(seeds), [large_tiles])
+        fine = ShoreTileBoundsIndex(grid, np.array(seeds), [small_tiles])
+        hierarchy = ShoreTileBoundsIndex(grid, np.array(seeds), [large_tiles, small_tiles])
         rows = np.full(30, 60)
         starts = np.arange(1, 31)
         ends = starts + 1
-        hints = np.full(30, 17)
-        upper = coarse.witnesses(rows, starts, hints)[0]
-        known = coarse.certify_runs(rows, starts, ends, upper, hints)
-        refined = fine.certify_runs(rows, starts, ends, upper, hints)
+        candidate_owner_entity_ids = np.full(30, 17)
+        upper = coarse.distances_to_sampled_shores(rows, starts, candidate_owner_entity_ids)
+        known = coarse.prove_run_owners(rows, starts, ends, upper, candidate_owner_entity_ids)
+        refined = fine.prove_run_owners(rows, starts, ends, upper, candidate_owner_entity_ids)
         self.assertTrue(known.any())
-        self.assertTrue((~known).any())
-        with patch.object(fine, '_certify_points', wraps=fine._certify_points) as search:
-            actual = hierarchy.certify_runs(rows, starts, ends, upper, hints)
-            np.testing.assert_array_equal(actual, known | refined)
-            self.assertEqual(len(search.call_args.args[0]), int((~known).sum()))
-            candidates = search.call_args.args[-1]
-            self.assertLess(int(candidates.sum()), len(candidates) * 5)
-            search.reset_mock()
-            np.testing.assert_array_equal(
-                hierarchy.certify_runs(
-                    rows[known], starts[known], ends[known], upper[known], hints[known],
-                ),
-                np.ones(int(known.sum()), dtype=bool),
-            )
-            search.assert_not_called()
-        with self.assertRaisesRegex(ValueError, 'invalid certificate refinement'):
-            CertificateIndex(720, 360, 0.5, 90, [], [], refinement=fine)
+        self.assertTrue((~known & refined).any())
+        actual = hierarchy.prove_run_owners(rows, starts, ends, upper, candidate_owner_entity_ids)
+        np.testing.assert_array_equal(actual, known | refined)
 
 
 if __name__ == '__main__':

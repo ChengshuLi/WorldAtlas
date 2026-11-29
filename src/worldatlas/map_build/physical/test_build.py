@@ -185,9 +185,31 @@ class PipelineTests(unittest.TestCase):
         with intercept_stages(stage):
             report = b.run(self.config, out, resume=True)
         self.assertTrue(report['timing_complete'])
-        self.assertGreater(report['processing_elapsed_seconds'], 0)
+        self.assertGreater(report['recorded_processing_elapsed_seconds'], 0)
         self.assertNotIn(LAND, seen)
         self.assertNotIn(WATER, seen)
+        journal = out / 'timing-events.jsonl'
+        events = [json.loads(line) for line in journal.read_text().splitlines()]
+        first_attempt, second_attempt = [
+            event['attempt'] for event in events if event['event'] == 'attempt'
+        ]
+        reused_shard, = [
+            event for event in events
+            if event['event'] == 'checkpoint-reused'
+            and event['id'] == 'physical/physical-shard-00000'
+        ]
+        rasterized_shard, = [
+            event for event in events
+            if event['event'] == 'complete'
+            and event['id'] == 'physical/rasterize-shard-00000'
+        ]
+        self.assertEqual(reused_shard['completed_in_attempt'], first_attempt)
+        self.assertEqual(reused_shard['attempt'], second_attempt)
+        self.assertEqual(rasterized_shard['attempt'], first_attempt)
+        self.assertGreater(
+            rasterized_shard['monotonic_seconds'], rasterized_shard['start_monotonic_seconds']
+        )
+        self.assertNotIn('monotonic_seconds', reused_shard)
         resumed = b.run(self.config, out, resume=True)
         self.assertEqual(resumed['directory'], str(out / 'physical'))
         self.assertEqual(resumed['physical_output_sha256'], report['physical_output_sha256'])
@@ -237,7 +259,6 @@ b.run(sys.argv[1], sys.argv[2])
             proc.wait(timeout=10)
         report = b.run(self.config, out, resume=True)
         self.assertFalse(report['timing_complete'])
-        self.assertIsNone(report['processing_elapsed_seconds'])
         self.assertGreater(report['recorded_processing_elapsed_seconds'], 0)
 
     def test_resume_rejects_tampered_checkpoint_and_input(self):
@@ -376,24 +397,27 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertEqual(report['status'], 'candidate-only')
         self.assertFalse(list((self.root / 'in-process').rglob('*.so')))
 
-    def test_resume_quarantines_incomplete_unit(self):
+    def test_resume_replaces_partial_shard_and_keeps_its_error_log(self):
         out = self.root / 'partial'
 
         def stage(name, *args, **kwargs):
             if name == WATER:
                 destination = Path(args[2])
                 destination.mkdir()
-                (destination / 'partial').write_text('preserve')
+                (destination / 'partial').write_text('unfinished')
                 raise ValueError('partial shard')
             return name(*args, **kwargs)
 
         with intercept_stages(stage):
             with self.assertRaisesRegex(ValueError, 'partial shard'):
                 b.run(self.config, out)
+        partial, = out.rglob('partial')
+        self.assertEqual(partial.read_text(), 'unfinished')
         b.run(self.config, out, resume=True)
-        self.assertEqual(
-            [p.read_text() for p in (out / 'preserved').glob('physical-shard-00000-*/0-00000/partial')], ['preserve']
-        )
+        self.assertFalse(partial.exists())
+        self.assertFalse((out / 'preserved').exists())
+        error_log, = (out / 'checkpoints/physical-shard-00000').glob('attempt-*/error.log')
+        self.assertIn('partial shard', error_log.read_text())
 
     def test_resume_reuses_union_after_composition_failure(self):
         out = self.root / 'union-resume'
@@ -503,7 +527,7 @@ b.run(sys.argv[1], sys.argv[2])
         client.close.assert_called_once()
         self.assertEqual(report['downloaded_shard_count'], 1)
         self.assertGreaterEqual(report['source_download_elapsed_seconds'], 0.05)
-        self.assertGreaterEqual(report['processing_elapsed_seconds'], 0)
+        self.assertGreaterEqual(report['recorded_processing_elapsed_seconds'], 0)
         self.assertFalse((out / 'source-staging' / shard.name).exists())
         self.assertFalse(shard.exists())
         self.assertEqual(
@@ -642,8 +666,13 @@ b.run(sys.argv[1], sys.argv[2])
             capture_output=True,
             text=True,
         )
-        lines = result.stdout.splitlines()
-        report = json.loads("\n".join(lines[lines.index("{") :]))
+        report = json.loads(result.stdout)
+        progress = result.stderr.splitlines()
+        self.assertEqual(
+            [line for line in progress if line.startswith(('Starting ', 'Finished '))],
+            ['Starting setup', 'Finished setup', 'Starting physical', 'Finished physical'],
+        )
+        self.assertIn('"rows":', result.stderr)
         self.assertEqual(report['status'], 'candidate-only')
         self.assertEqual(report['directory'], str(out / 'physical'))
         self.assertEqual(
@@ -651,7 +680,7 @@ b.run(sys.argv[1], sys.argv[2])
             report['directory'],
         )
         self.assertEqual(report['shard_count'], 1)
-        self.assertGreaterEqual(report['processing_elapsed_seconds'], 0)
+        self.assertGreaterEqual(report['recorded_processing_elapsed_seconds'], 0)
         self.assertEqual(
             report['physical_output_sha256']['rows.u32le'],
             sha256_file(out / 'physical/rows.u32le'),
@@ -688,7 +717,7 @@ b.run(sys.argv[1], sys.argv[2])
         self.config.write_text(json.dumps(self.cfg))
         with self.assertRaisesRegex(ValueError, 'max_parallel_shards'):
             b.run(self.config, self.root / 'bad-workers')
-        self.assertFalse((self.root / 'bad-workers').exists())
+        self.assertFalse((self.root / 'bad-workers/run-request.json').exists())
         self.cfg['max_parallel_shards'] = 1
         self.config.write_text(json.dumps(self.cfg))
         serial = self.root / 'serial'
@@ -789,7 +818,7 @@ b.run(sys.argv[1], sys.argv[2])
         seen = []
         first_batch = threading.Event()
 
-        with b.control.stage() as cancelled:
+        with b.control.cancellation_context() as cancelled:
             def hold_at_first_batch(message, **_):
                 seen.append(json.loads(message)['rows'])
                 first_batch.set()
@@ -853,29 +882,41 @@ b.run(sys.argv[1], sys.argv[2])
                 original = settings['files']
                 settings['files'] = [pin_file(cached_path)]
                 self.config.write_text(json.dumps(self.cfg))
-                out = self.root / 'direct-input'
+                out = self.root / f'direct-{section}'
                 with self.assertRaisesRegex(ValueError, f'{section}.files.0'):
                     b.run(self.config, out)
-                self.assertFalse(out.exists())
+                self.assertFalse((out / 'run-request.json').exists())
                 settings['files'] = original
 
     def test_physical_output_cannot_contain_its_configuration(self):
         out = self.root / 'overlap'
         out.mkdir()
-        config = write_json(out / 'config.json', self.cfg)
+        config = out / 'config.json'
+        config.write_text('{')
         with self.assertRaisesRegex(
             ValueError, 'physical output must not contain its configuration'
         ):
             b.run(config, out, resume=True)
-        self.assertFalse((out / 'land').exists())
+        self.assertEqual(list(out.iterdir()), [config])
 
     def test_requires_a_valid_output_location_and_current_land_input(self):
-        with self.assertRaisesRegex(ValueError, 'output must have an existing parent'):
+        with self.assertRaisesRegex(ValueError, 'output parent directory must exist'):
             b.run(self.config, self.root / 'missing' / 'output')
-        for output in (self.cache / 'output', self.root):
+        nested_cache = self.land_dir / 'inputs'
+        nested_cache.mkdir()
+        nested_cache_config = write_json(
+            self.config_dir / 'nested-cache.json',
+            dict(self.cfg, source_directory=str(nested_cache)),
+        )
+        for config, output, resume in (
+            (self.config, self.cache / 'output', False),
+            (nested_cache_config, self.land_dir, True),
+        ):
             with self.subTest(output=output):
                 with self.assertRaisesRegex(ValueError, 'input cache must use separate directories'):
-                    b.run(self.config, output)
+                    b.run(config, output, resume=resume)
+                self.assertFalse((output / 'run.lock').exists())
+        self.assertFalse((self.cache / 'output').exists())
         self.cached_coastline.write_text('{}')
         out = self.root / 'changed-input'
         with self.assertRaisesRegex(ValueError, 'source file size or hash mismatch'):
@@ -964,7 +1005,7 @@ b.run(sys.argv[1], sys.argv[2])
         self.config.write_text(json.dumps(self.cfg))
         with self.assertRaisesRegex(ValueError, 'physical_reference_mask'):
             b.run(self.config, out)
-        self.assertFalse(out.exists())
+        self.assertFalse((out / 'run-request.json').exists())
 
     def test_preflight_rejects_invalid_grid_sources_and_controls(self):
         valid_water = self.cfg['inland_water']

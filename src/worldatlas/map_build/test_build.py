@@ -21,15 +21,18 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from worldatlas.map_build import build as pipeline
+from worldatlas.map_build.core.component_builder import build_components
+from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
+from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.timing import Timing, elapsed_union
 from worldatlas.shared import r2
 from worldatlas.shared.r2 import R2Client
 from worldatlas.source_assets.cache import SourceCache
-from worldatlas.map_build.land.connected import build_components
 from worldatlas.map_build.physical import build as physical_build
-from worldatlas.map_build.test_support import cache_fixture_file, r2_file_pin, selection
+from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import (
     json_bytes,
     pin_file,
@@ -47,9 +50,7 @@ class TimingTests(unittest.TestCase):
         self.assertNotIn("/tmp/", path.read_text())
         self.assertEqual(len(cfg["sources"]["inland_water"]["files"]), 32)
         self.assertNotIn("decision_revisions", cfg)
-        self.assertEqual(
-            set(cfg["sources"]), {"land_config", "inland_water"}
-        )
+        self.assertEqual(set(cfg["sources"]), {"land_config", "inland_water"})
 
     def test_interval_union_excludes_idle_gaps_and_parallel_double_count(self):
         self.assertEqual(elapsed_union([(1, 5), (2, 4), (8, 9), (4, 7)]), 7)
@@ -75,19 +76,20 @@ class TimingTests(unittest.TestCase):
                 entered.wait()
                 for thread in threads:
                     thread.join()
-            timer.completed_groups.add("water")
+            timer.mark_complete("water")
             summary = timer.summary()["water"]
-            self.assertTrue(summary["complete"])
+            self.assertTrue(summary["outputs_complete"])
+            self.assertTrue(summary["timing_complete"])
             completed = [r for r in timer.records if r["event"] == "complete"]
             intervals = [
                 (r["start_monotonic_seconds"], r["monotonic_seconds"])
                 for r in completed
             ]
             self.assertEqual(
-                summary["processing_elapsed_seconds"], elapsed_union(intervals)
+                summary["recorded_processing_elapsed_seconds"], elapsed_union(intervals)
             )
             self.assertLess(
-                summary["processing_elapsed_seconds"],
+                summary["recorded_processing_elapsed_seconds"],
                 sum(end - start for start, end in intervals),
             )
 
@@ -109,13 +111,19 @@ class CommandTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as stop:
                     pipeline.main()
                 self.assertEqual(stop.exception.code, 2)
-                self.assertIn(f"the following arguments are required: {missing}", error.getvalue())
+                self.assertIn(
+                    f"the following arguments are required: {missing}", error.getvalue()
+                )
                 builder.assert_not_called()
 
     def test_recompute_requires_a_prior_run(self):
         args = [
-            "worldatlas-build", "config.json", "run",
-            "--work-dir", "workspace", "--recompute-division",
+            "worldatlas-build",
+            "config.json",
+            "run",
+            "--work-dir",
+            "workspace",
+            "--recompute-division",
         ]
         with patch("sys.argv", args), redirect_stderr(io.StringIO()) as error:
             with self.assertRaises(SystemExit) as stop:
@@ -136,7 +144,13 @@ class CommandTests(unittest.TestCase):
                 with (
                     patch(
                         "sys.argv",
-                        ["worldatlas-build", "config.json", "run", "--work-dir", "workspace"],
+                        [
+                            "worldatlas-build",
+                            "config.json",
+                            "run",
+                            "--work-dir",
+                            "workspace",
+                        ],
                     ),
                     patch.object(pipeline, "Pipeline", return_value=runner),
                     patch.object(signal, "signal", side_effect=handlers.__setitem__),
@@ -158,7 +172,9 @@ class CommandTests(unittest.TestCase):
                             check_cancelled()
 
                 with (
-                    patch.object(physical_build, "run", side_effect=interrupt_running_build),
+                    patch.object(
+                        physical_build, "run", side_effect=interrupt_running_build
+                    ),
                     patch.object(signal, "signal", side_effect=handlers.__setitem__),
                 ):
                     with self.assertRaisesRegex(KeyboardInterrupt, str(signum)):
@@ -195,7 +211,10 @@ class Fixture(unittest.TestCase):
         self.inputs.mkdir()
         self.cfg = {
             "schema": "worldatlas-end-to-end-pipeline-v4",
-            "display_colors": {"water_rgb": [60, 98, 120], "unbuilt_land_rgb": [227, 222, 210]},
+            "display_colors": {
+                "water_rgb": [60, 98, 120],
+                "unbuilt_land_rgb": [227, 222, 210],
+            },
             "selection_notes": "Synthetic processor integration fixture",
             "sources": {
                 "land_config": {"land": []},
@@ -207,16 +226,27 @@ class Fixture(unittest.TestCase):
             "grid": dict(width=36, height=18, step=10),
         }
 
-    def make(self):
+    def new_runner(self):
         config = write_json(self.inputs / "request.json", self.cfg)
-        runner = pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
-        self.addCleanup(runner.close)
+        return pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
+
+    def make(self):
+        runner = self.new_runner()
+        self.enterContext(open_prepared_pipeline(runner))
         return runner
 
     def make_cache(self, directory=None):
         cache = SourceCache(self.inputs if directory is None else directory)
         self.addCleanup(cache.close)
         return cache
+
+    def test_build_configuration_rejects_invalid_division_workers(self):
+        self.cfg["division_workers"] = 0
+        with self.assertRaisesRegex(ValueError, "division_workers"):
+            self.new_runner().run()
+        journal = self.root / "run" / "timing-events.jsonl"
+        failure = json.loads(journal.read_text().splitlines()[-1])
+        self.assertEqual((failure["event"], failure["id"]), ("failed", "setup/stage-total"))
 
     def test_build_configuration_rejects_direct_local_inputs(self):
         local_file = pin_file(write_json(self.inputs / "local.geojson", {}))
@@ -240,11 +270,12 @@ class Fixture(unittest.TestCase):
                 configuration = write_json(
                     self.inputs / f"{section}.json", {**self.cfg, "sources": sources}
                 )
+                output = self.root / f"invalid-{section}"
                 with self.assertRaisesRegex(ValueError, rf"sources\.{section}\."):
                     pipeline.Pipeline(
-                        configuration, self.root / "run", work_dir=self.root
-                    )
-                self.assertFalse((self.root / "run").exists())
+                        configuration, output, work_dir=self.root
+                    ).run()
+                self.assertFalse((output / "run-identity.json").exists())
 
     def test_physical_settings_require_inline_values(self):
         path = write_json(self.inputs / "settings.json", {})
@@ -256,9 +287,9 @@ class Fixture(unittest.TestCase):
                     dict(self.cfg, sources=sources),
                 )
                 with self.assertRaisesRegex(ValueError, rf"sources\.{name}\."):
-                    pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
+                    pipeline.Pipeline(config, self.root / f"invalid-{name}", work_dir=self.root).run()
 
-    def test_rejects_invalid_run_options_before_creating_output(self):
+    def test_rejects_invalid_run_options_before_build_tasks(self):
         config = self.inputs / "build.json"
         output = self.root / "run"
         existing = self.root / "existing"
@@ -268,9 +299,13 @@ class Fixture(unittest.TestCase):
             (dict(self.cfg, sources=[]), {}, "dict_type"),
             (dict(self.cfg, sources={}), {}, r"sources\.land_config"),
             (
-                dict(self.cfg, sources=dict(
-                    self.cfg["sources"], land_config={"land": [], "strip_rows": "512"}
-                )),
+                dict(
+                    self.cfg,
+                    sources=dict(
+                        self.cfg["sources"],
+                        land_config={"land": [], "strip_rows": "512"},
+                    ),
+                ),
                 {},
                 r"sources\.land_config\.strip_rows",
             ),
@@ -279,47 +314,102 @@ class Fixture(unittest.TestCase):
                 {},
                 r"sources\.inland_watre",
             ),
-            (self.cfg, {"output": self.root / "missing" / "run"}, "parent directory must exist"),
+            (
+                self.cfg,
+                {"output": self.root / "missing" / "run"},
+                "parent directory must exist",
+            ),
             (self.cfg, {"output": existing}, "fresh build requires a new output"),
-            (self.cfg, {"resume": True}, "resume requires an existing output directory"),
-            (self.cfg, {"output": self.root.parent / "elsewhere"}, "output must be inside --work-dir"),
-            (self.cfg, {"output": self.inputs / "run"}, "input cache must use separate directories"),
-            (self.cfg, {"output": self.root}, "input cache must use separate directories"),
+            (
+                self.cfg,
+                {"resume": True},
+                "resume requires an existing output directory",
+            ),
+            (
+                self.cfg,
+                {"output": self.root.parent / "elsewhere"},
+                "output must be inside --work-dir",
+            ),
+            (
+                self.cfg,
+                {"output": self.inputs / "run"},
+                "input cache must use separate directories",
+            ),
+            (
+                self.cfg,
+                {"output": self.root},
+                "input cache must use separate directories",
+            ),
             (self.cfg, {"recompute_division": True}, "requires --reuse-from"),
         ]
-        for definition, options, error in cases:
+        for index, (definition, options, error) in enumerate(cases):
             with self.subTest(error=error):
                 config.write_text(json.dumps(definition))
+                attempted_output = self.root / f"invalid-{index}"
                 with self.assertRaisesRegex(ValueError, error):
-                    pipeline.Pipeline(config, work_dir=self.root, **({"output": output} | options))
-                self.assertFalse(output.exists())
+                    pipeline.Pipeline(
+                        config, work_dir=self.root, **({"output": attempted_output} | options)
+                    ).run()
+                self.assertFalse((attempted_output / "run-identity.json").exists())
 
         config.write_text(json.dumps(self.cfg))
         output.mkdir()
+        Timing(output / "timing-events.jsonl").close()
         with self.assertRaisesRegex(ValueError, "no supported checkpoint identity"):
-            pipeline.Pipeline(config, output, work_dir=self.root, resume=True)
+            pipeline.Pipeline(config, output, work_dir=self.root, resume=True).run()
 
     def test_fresh_run_requires_a_working_database_or_selection(self):
         config = write_json(self.inputs / "build.json", self.cfg)
         with patch.dict(os.environ, {"NEON_DATABASE_URL": ""}):
             with self.assertRaisesRegex(ValueError, "supply --selection"):
-                pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
-        self.assertFalse((self.root / "run").exists())
+                pipeline.Pipeline(config, self.root / "run", work_dir=self.root).run()
+        self.assertFalse((self.root / "run" / "run-identity.json").exists())
+
+    def test_setup_timer_is_running_when_geography_is_fetched(self):
+        journal = self.root / "run" / "timing-events.jsonl"
+
+        def read_geography(*args, **kwargs):
+            events = [json.loads(line) for line in journal.read_text().splitlines()]
+            setup_events = [
+                event["event"] for event in events
+                if event.get("id") == "setup/stage-total" and event["event"] != "heartbeat"
+            ]
+            self.assertEqual(setup_events, ["start"])
+            return self.frozen
+
+        runner = self.new_runner()
+        self.assertFalse(runner.out.exists())
+        with (
+            patch.object(pipeline, "read_selection", side_effect=read_geography) as selection_reader,
+            patch.object(runner, "physical", side_effect=InterruptedError("stop after setup")) as physical,
+            self.assertRaisesRegex(InterruptedError, "stop after setup"),
+        ):
+            runner.run()
+        selection_reader.assert_called_once()
+        physical.assert_called_once()
+        setup = runner.attempt.timing.summary()["setup"]
+        self.assertTrue(setup["outputs_complete"])
+        self.assertTrue(setup["timing_complete"])
+        self.assertIsNone(runner.attempt.timing.thread)
 
     def test_build_config_rejects_comparison_stream_settings(self):
         for name in ("reference_rows", "reference_runs"):
             with self.subTest(name=name):
-                sources = dict(self.cfg["sources"], **{name: {"path": "reference.u32le"}})
-                config = write_json(self.inputs / f"{name}.json", dict(self.cfg, sources=sources))
+                sources = dict(
+                    self.cfg["sources"], **{name: {"path": "reference.u32le"}}
+                )
+                config = write_json(
+                    self.inputs / f"{name}.json", dict(self.cfg, sources=sources)
+                )
                 with self.assertRaisesRegex(ValueError, rf"sources\.{name}"):
-                    pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
+                    pipeline.Pipeline(config, self.root / f"invalid-{name}", work_dir=self.root).run()
 
     def test_source_pin_requires_a_file(self):
         with self.assertRaisesRegex(ValueError, "not a file"):
             pin_file(self.inputs)
 
     def test_invalid_catalog_selector_fails_before_file_acquisition(self):
-        for spec, message in (
+        for index, (spec, message) in enumerate((
             (dict(r2_source="absent"), "missing selected sources"),
             (dict(r2_source=" "), "r2_source"),
             (dict(r2_source={"source_id": "fixture"}), "r2_source"),
@@ -327,14 +417,14 @@ class Fixture(unittest.TestCase):
                 dict(r2_source="fixture", r2_bucket="test"),
                 "Extra inputs",
             ),
-        ):
+        )):
             with self.subTest(spec=spec):
                 self.select_coastline("fixture", [spec])
                 config = self.inputs / "catalog.json"
                 config.write_text(json.dumps(self.cfg))
                 with self.fake_r2({}, []) as download:
                     with self.assertRaisesRegex(ValueError, message):
-                        pipeline.Pipeline(config, self.root / "run", work_dir=self.root)
+                        pipeline.Pipeline(config, self.root / f"invalid-{index}", work_dir=self.root).run()
                 download.assert_not_called()
 
     def test_saved_complete_selection_is_used_for_initialization_and_resume(self):
@@ -352,25 +442,28 @@ class Fixture(unittest.TestCase):
                 work_dir=self.root,
                 selection=selection_path,
             )
-            original = runner.identity["input_selection_sha256"]
-            self.assertEqual(
-                read_json(runner.out / "input-selection.json"), selected
-            )
-            runner.close()
+            with open_prepared_pipeline(runner):
+                original = runner.identity["input_selection_sha256"]
+                self.assertEqual(read_json(runner.out / "input-selection.json"), selected)
             resumed = pipeline.Pipeline(
                 config,
                 runner.out,
                 work_dir=self.root,
                 resume=True,
             )
-            self.assertEqual(resumed.identity["input_selection_sha256"], original)
-            resumed.close()
+            with open_prepared_pipeline(resumed):
+                self.assertEqual(resumed.identity["input_selection_sha256"], original)
 
     def test_resume_uses_only_the_run_selection(self):
-        runner = self.make()
-        runner.close()
+        runner = self.new_runner()
+        with open_prepared_pipeline(runner):
+            pass
         saved = runner.out / "input-selection.json"
-        with patch.object(pipeline, "read_selection", side_effect=AssertionError("unexpected live read")):
+        with patch.object(
+            pipeline,
+            "read_selection",
+            side_effect=AssertionError("unexpected live read"),
+        ):
             with self.assertRaisesRegex(ValueError, "Omit --selection"):
                 pipeline.Pipeline(
                     Path(runner.config_pin["path"]),
@@ -378,7 +471,7 @@ class Fixture(unittest.TestCase):
                     work_dir=self.root,
                     resume=True,
                     selection=saved,
-                )
+                ).run()
             saved.unlink()
             with self.assertRaises(FileNotFoundError) as error:
                 pipeline.Pipeline(
@@ -386,7 +479,7 @@ class Fixture(unittest.TestCase):
                     runner.out,
                     work_dir=self.root,
                     resume=True,
-                )
+                ).run()
             self.assertEqual(Path(error.exception.filename), saved)
 
     def cloud(self, payload, key="sources/input.json"):
@@ -409,7 +502,9 @@ class Fixture(unittest.TestCase):
             data = payloads[Key]
             return {"Body": io.BytesIO(data), "ContentLength": len(data)}
 
-        with patch.object(self.r2_storage, "get_object", side_effect=retrieve) as get_object:
+        with patch.object(
+            self.r2_storage, "get_object", side_effect=retrieve
+        ) as get_object:
             yield get_object
 
     def test_catalog_resolves_source_ids_before_r2_acquisition(self):
@@ -465,7 +560,7 @@ class Fixture(unittest.TestCase):
             for name in ("computer-one", "computer-two"):
                 root = self.root / name
                 runner = pipeline.Pipeline(config, root / "run", work_dir=root)
-                try:
+                with open_prepared_pipeline(runner):
                     self.assertEqual(runner.out, root / "run")
                     source_cache = self.make_cache(root / "inputs")
                     planned, (pin,) = physical_build.plan_land_inputs(
@@ -477,8 +572,6 @@ class Fixture(unittest.TestCase):
                     self.assertEqual(source.read_bytes(), payload)
                     self.assertEqual(len(source_cache.downloads), 1)
                     results.append(sha256_file(source))
-                finally:
-                    runner.close()
         self.assertEqual(calls, ["sources/input.json", "sources/input.json"])
         self.assertEqual(results[0], results[1])
 
@@ -537,55 +630,63 @@ class Fixture(unittest.TestCase):
         self.assertEqual(runner.physical_config["inland_water"], raw)
 
     def test_resume_rejects_changed_build_configuration(self):
-        first = self.make()
-        config = read_json(Path(first.config_pin["path"]))
-        first.close()
+        first = self.new_runner()
+        with open_prepared_pipeline(first):
+            config = read_json(Path(first.config_pin["path"]))
         config["selection_notes"] = "changed after starting"
         Path(first.config_pin["path"]).write_text(json.dumps(config))
-        with self.assertRaisesRegex(ValueError, "resume request, input selection or output identity changed"):
+        with self.assertRaisesRegex(
+            ValueError, "resume request, input selection or output identity changed"
+        ):
             pipeline.Pipeline(
                 Path(first.config_pin["path"]),
                 first.out,
                 work_dir=self.root,
                 resume=True,
-            )
+            ).run()
 
     def test_relative_work_directory_is_relative_to_the_current_directory(self):
         config = write_json(self.inputs / "build.json", self.cfg)
         runner = pipeline.Pipeline(
             config, self.root / "run", work_dir=os.path.relpath(self.root)
         )
-        self.addCleanup(runner.close)
+        self.enterContext(open_prepared_pipeline(runner))
         self.assertEqual(runner.root, self.root)
 
     def test_failure_report_is_not_a_completed_stage(self):
-        runner = self.make()
+        runner = self.new_runner()
 
         def interrupted():
-            with runner.timing.measure("division", "prepare"):
+            with runner.attempt.timing.measure("division", "prepare"):
                 pass
             raise RuntimeError("fixture failure")
 
-        runner.selection = {"domains": {}}
         with patch.object(runner, "physical", side_effect=interrupted):
             with self.assertRaisesRegex(RuntimeError, "fixture failure"):
                 runner.run()
         self.assertFalse((runner.out / "report.json").exists())
-        failure = read_json(runner.attempt_dir / "failure.json")
-        self.assertFalse(failure["stages"]["division"]["complete"])
-        self.assertFalse(failure["stages"]["package"]["complete"])
+        failure = read_json(runner.attempt.directory / "failure.json")
+        self.assertFalse(failure["stages"]["division"]["outputs_complete"])
+        self.assertTrue(failure["stages"]["division"]["timing_complete"])
+        self.assertNotIn("package", failure["stages"])
 
     def test_corrupt_physical_report_cannot_hide_the_original_failure(self):
-        runner = self.make()
-        report = runner.out / "physical" / "report.json"
-        report.parent.mkdir()
-        report.write_text('{"malformed":')
-        with patch.object(runner, "physical", side_effect=RuntimeError("fixture stage failed")):
+        runner = self.new_runner()
+
+        def fail_physical():
+            report = runner.out / "physical" / "report.json"
+            report.parent.mkdir()
+            report.write_text('{"malformed":')
+            raise RuntimeError("fixture stage failed")
+
+        with patch.object(
+            runner, "physical", side_effect=fail_physical
+        ):
             with self.assertRaisesRegex(RuntimeError, "fixture stage failed"):
                 runner.run()
         self.assertFalse((runner.out / "report.json").exists())
         self.assertEqual(
-            read_json(runner.attempt_dir / "failure.json")["status"], "incomplete"
+            read_json(runner.attempt.directory / "failure.json")["status"], "incomplete"
         )
 
     def prepare_raw_sources(self):
@@ -706,7 +807,7 @@ class Fixture(unittest.TestCase):
             work_dir=self.root,
             reuse_from=runner.out,
         )
-        self.addCleanup(reused.close)
+        self.enterContext(open_prepared_pipeline(reused))
         producer_report = (physical / "report.json").read_bytes()
         with patch.object(
             pipeline,
@@ -751,17 +852,20 @@ class Fixture(unittest.TestCase):
         (physical / "physical-dry.tif").unlink()
         self.assertEqual(reused.physical(), physical)
         components = runner.out / "components"
-        result = build_components(Grid(**grid), physical, components)
-        self.assertEqual(result["selected_cells"], 5)
-        self.assertEqual(
-            result["output_sha256"]["runs.u32le"],
-            sha256_file(components / "runs.u32le"),
+        component_grid_dimensions = Grid(**grid)
+        build_components(
+            component_grid_dimensions,
+            physical,
+            components,
+            included_cell_code=LAND_CELL_CODE,
         )
+        with ComponentGrid(components, component_grid_dimensions) as component_grid:
+            self.assertEqual(sum(component_grid.cell_counts_by_component.values()), 5)
         np.testing.assert_array_equal(
             np.fromfile(physical / "rows.u32le", dtype="<u4"), [0, 3, 5, 6, 7]
         )
         self.assertEqual(
-            runner.timing.summary()["physical"]["source_download_elapsed_seconds"],
+            runner.attempt.timing.summary()["physical"]["source_download_elapsed_seconds"],
             0,
         )
         config_path.unlink()
@@ -778,7 +882,12 @@ class Fixture(unittest.TestCase):
         local = self.make()
         local_physical = local.physical()
         local_components = local.out / "components"
-        build_components(local.grid, local_physical, local_components)
+        build_components(
+            local.grid,
+            local_physical,
+            local_components,
+            included_cell_code=LAND_CELL_CODE,
+        )
         coastline = (self.inputs / "raw/land.geojson").read_bytes()
         zipped = io.BytesIO()
         with zipfile.ZipFile(zipped, "w") as archive:
@@ -823,7 +932,7 @@ class Fixture(unittest.TestCase):
         with self.fake_r2(payloads, calls):
             other = self.root / "another-computer"
             runner = pipeline.Pipeline(config, other / "run", work_dir=other)
-            self.addCleanup(runner.close)
+            self.enterContext(open_prepared_pipeline(runner))
             self.assertEqual(calls, [])
             self.assertFalse((other / "inputs").exists())
             physical = runner.physical()
@@ -831,7 +940,9 @@ class Fixture(unittest.TestCase):
         self.assertEqual(set(land_settings["land"][0]["files"][0]), {"path", "sha256"})
         report = read_json(runner.out / "physical/report.json")
         self.assertEqual(report["downloaded_shard_count"], 1)
-        self.assertGreater(runner.timing.summary()["physical"]["source_download_elapsed_seconds"], 0)
+        self.assertGreater(
+            runner.attempt.timing.summary()["physical"]["source_download_elapsed_seconds"], 0
+        )
         source_cache = self.make_cache(other / "inputs")
         source_cache.path(land_source).unlink()
         source_cache.path(land_source["archive"]).unlink()
@@ -843,16 +954,22 @@ class Fixture(unittest.TestCase):
             reused = pipeline.Pipeline(
                 config, other / "reused", work_dir=other, reuse_from=runner.out
             )
-            self.addCleanup(reused.close)
+            self.enterContext(open_prepared_pipeline(reused))
             self.assertEqual(reused.physical(), physical)
         components = runner.out / "components"
-        build_components(Grid(**cfg["grid"]), physical, components)
+        build_components(
+            Grid(**cfg["grid"]), physical, components, included_cell_code=LAND_CELL_CODE
+        )
         for local, cloud in [
             (local_physical, physical),
             (local_components, components),
         ]:
-            for name in ("rows.u32le", "runs.u32le"):
-                self.assertEqual(sha256_file(local / name), sha256_file(cloud / name))
+            self.assertEqual(
+                sha256_file(row_index_path(local)), sha256_file(row_index_path(cloud))
+            )
+            self.assertEqual(
+                sha256_file(local / "runs.u32le"), sha256_file(cloud / "runs.u32le")
+            )
         self.assertEqual(calls, ["sources/land.zip", "sources/water.parquet"])
 
 

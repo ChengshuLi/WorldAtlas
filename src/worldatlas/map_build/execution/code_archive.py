@@ -3,37 +3,75 @@
 import base64
 import gzip
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from importlib.metadata import distribution
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TypedDict
 
 from worldatlas.shared.files import json_bytes
 
 SCHEMA = "worldatlas-source-code-v1"
-SOURCE_SUFFIXES = {
-    ".py",
-    ".pyi",
-    ".c",
-    ".cpp",
-    ".h",
-    ".hpp",
-    ".rs",
-    ".sh",
-    ".sql",
-    ".json",
-    ".toml",
-    ".yml",
-    ".yaml",
-    ".md",
-    ".js",
-    ".css",
-    ".html",
+PROJECT_SETUP_FILES = (
+    "environment.yml",
+    "pyproject.toml",
+    "README.md",
+    "database/schema.sql",
+)
+DATABASE_SCHEMA_GLOB = "database/schema/*.sql"
+REQUIRED_SOURCE_FILES = {
+    *PROJECT_SETUP_FILES,
+    "src/worldatlas/__init__.py",
 }
-SETUP = ("environment.yml", "pyproject.toml", "README.md")
 
 
-def capture_source(package: Path | str) -> dict[str, Any]:
+class SourceArchive(TypedDict):
+    """Store captured files as Base64 strings keyed by their relative paths."""
+
+    schema: str
+    files: dict[str, str]
+
+
+def _require_source_files(names: Iterable[str]) -> None:
+    """Check that the archive has the files needed to install the project.
+
+    Args:
+        names: File paths relative to the archived project root.
+
+    Raises:
+        ValueError: One or more required files are missing.
+    """
+    missing = REQUIRED_SOURCE_FILES.difference(names)
+    if missing:
+        raise ValueError(
+            f"source archive is missing required files: {', '.join(sorted(missing))}"
+        )
+
+
+def _package_source_paths(package: Path) -> dict[str, Path]:
+    """List package files to capture, skipping bytecode and hidden files.
+
+    Args:
+        package: Resolved directory of the WorldAtlas package.
+
+    Returns:
+        Local paths keyed by their archive paths under ``src/worldatlas/``.
+    """
+    paths = {}
+    for directory, subdirectories, filenames in package.walk():
+        # Skip caches and hidden entries such as local .env and .DS_Store files.
+        subdirectories[:] = [
+            name
+            for name in subdirectories
+            if name != "__pycache__" and not name.startswith(".")
+        ]
+        for name in filenames:
+            path = directory / name
+            if not name.startswith(".") and path.suffix != ".pyc" and path.is_file():
+                paths[f"src/worldatlas/{path.relative_to(package).as_posix()}"] = path
+    return paths
+
+
+def capture_source(package: Path | str) -> SourceArchive:
     """Capture the Python package and setup files used for this run.
 
     Args:
@@ -44,14 +82,10 @@ def capture_source(package: Path | str) -> dict[str, Any]:
         paths such as "src/worldatlas/__init__.py" to Base64 strings.
 
     Raises:
-        ValueError: A required setup file is missing or an input is a symlink.
+        ValueError: A required file is missing or an input is a symlink.
     """
     package = Path(package).resolve()
-    paths = {
-        f"src/worldatlas/{p.relative_to(package).as_posix()}": p
-        for p in sorted(package.rglob("*"))
-        if p.is_file() and "__pycache__" not in p.parts and p.suffix in SOURCE_SUFFIXES
-    }
+    paths = _package_source_paths(package)
     project = next(
         (
             p
@@ -61,11 +95,17 @@ def capture_source(package: Path | str) -> dict[str, Any]:
         None,
     )
     if project is not None:
-        paths.update({name: project / name for name in SETUP})
+        paths.update(
+            {
+                name: project / name
+                for name in PROJECT_SETUP_FILES
+                if (project / name).is_file()
+            }
+        )
         paths.update(
             {
                 p.relative_to(project).as_posix(): p
-                for p in sorted((project / "database").rglob("*.sql"))
+                for p in project.glob(DATABASE_SCHEMA_GLOB)
             }
         )
     else:
@@ -74,14 +114,11 @@ def capture_source(package: Path | str) -> dict[str, Any]:
             marker = "share/worldatlas/"
             if marker in item.as_posix():
                 relative = item.as_posix().split(marker, 1)[1]
-                if relative in SETUP or (
-                    relative.startswith("database/") and relative.endswith(".sql")
-                ):
+                if relative in PROJECT_SETUP_FILES or PurePosixPath(
+                    relative
+                ).full_match(DATABASE_SCHEMA_GLOB):
                     paths[relative] = Path(str(installed.locate_file(item)))
-    if not set(SETUP) <= paths.keys():
-        raise ValueError("installed WorldAtlas is missing its build setup files")
-    if "database/schema.sql" not in paths:
-        raise ValueError("installed WorldAtlas is missing its database schema")
+    _require_source_files(paths)
     files = {}
     for name, path in sorted(paths.items()):
         if path.is_symlink():
@@ -90,7 +127,7 @@ def capture_source(package: Path | str) -> dict[str, Any]:
     return {"schema": SCHEMA, "files": files}
 
 
-def write_source(path: Path | str, content: dict[str, Any]) -> None:
+def write_source(path: Path | str, content: SourceArchive) -> None:
     """Write a new gzip-compressed JSON source archive.
 
     Args:
@@ -101,7 +138,7 @@ def write_source(path: Path | str, content: dict[str, Any]) -> None:
         output.write(gzip.compress(json_bytes(content), compresslevel=6, mtime=0))
 
 
-def read_source(path: Path | str) -> dict[str, Any]:
+def read_source(path: Path | str) -> SourceArchive:
     """Load and validate a gzip-compressed JSON source archive.
 
     Args:
@@ -115,7 +152,7 @@ def read_source(path: Path | str) -> dict[str, Any]:
     return content
 
 
-def source_files(content: dict[str, Any]) -> dict[str, bytes]:
+def source_files(content: SourceArchive) -> dict[str, bytes]:
     """Validate every archive path and decode the corresponding file.
 
     Args:
@@ -138,8 +175,7 @@ def source_files(content: dict[str, Any]) -> dict[str, bytes]:
     for name, encoded in content["files"].items():
         path = PurePosixPath(name)
         if (
-            not name
-            or not path.parts
+            not path.parts
             or path.is_absolute()
             or ".." in path.parts
             or "\\" in name
@@ -150,8 +186,7 @@ def source_files(content: dict[str, Any]) -> dict[str, bytes]:
             files[name] = base64.b64decode(encoded, validate=True)
         except (TypeError, ValueError) as error:
             raise ValueError("invalid source archive bytes: " + name) from error
-    if not {*SETUP, "src/worldatlas/__init__.py"} <= files.keys():
-        raise ValueError("source archive is missing package or setup files")
+    _require_source_files(files)
     if any(
         parent.as_posix() in files
         for name in files

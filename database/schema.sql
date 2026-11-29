@@ -8,6 +8,7 @@ CREATE EXTENSION pg_jsonschema WITH SCHEMA public;
 \ir schema/sources.sql
 \ir schema/geographic_entities.sql
 \ir schema/source_features.sql
+\ir schema/geographic_rule_contracts.sql
 \ir schema/geographic_rules.sql
 \ir schema/releases.sql
 

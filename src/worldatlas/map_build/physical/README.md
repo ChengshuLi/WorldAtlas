@@ -7,11 +7,11 @@ Rasterize the selected global coastline polygons and inland-water shards on the 
 The map builder passes its grid and resolved settings directly to the physical stages. It saves those settings in `RUN/physical-build-config.json` so you can run just the physical build. The standalone command reads that file and creates the grid once. Choose an output directory separate from the recorded source directory and supply R2 credentials for uncached remote inputs.
 
 ```bash
-python3 -m worldatlas.map_build.physical.build \
+worldatlas-build-physical \
   RUN/physical-build-config.json /absolute/path/to/new-physical-output
 ```
 
-Press Ctrl+C to stop the standalone build. Its workers check for cancellation at safe points, just as they do in a full build. Use `--resume` after interruption. Completed land, water shards, union and composition are checked against their actual inputs and output hashes. Partial calculation outputs go to `preserved/` for inspection. The cache discards incomplete downloads.
+Press Ctrl+C to stop the standalone build. Its workers check for cancellation at safe points, just as they do in a full build. Use `--resume` after interruption. The builder verifies completed land, water shard, union and composition checkpoints. Partial outputs stay in place for inspection until the task is retried. The cache discards incomplete downloads.
 
 The standalone command gets coastline and inland-water files through `SourceCache`. The saved configuration contains the R2 references and the cache location. A warm cache lets both builds reuse the files already on disk.
 

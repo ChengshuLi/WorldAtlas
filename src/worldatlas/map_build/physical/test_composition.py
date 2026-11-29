@@ -134,7 +134,7 @@ class ComposeTests(unittest.TestCase):
                 free=0 if Path(path) == low_disk.resolve() else 1024
             ),
         ):
-            with self.assertRaisesRegex(ValueError, 'partial output preserved'):
+            with self.assertRaisesRegex(ValueError, 'partial output left in place'):
                 self.build(low_disk)
         self.assertFalse((low_disk / 'report.json').exists())
 

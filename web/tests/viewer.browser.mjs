@@ -78,7 +78,7 @@ function bundle(prefix, version, east) {
   config.modes = [{
     level_id: "continent",
     label: "Continent",
-    entity_ids_by_category: config.categories.map(({ entity_id }) => entity_id),
+    entity_ids_in_map_code_order: config.categories.map(({ entity_id }) => entity_id),
     unbuilt_cells: 0,
     legend: [
       { id: 1, name: "Africa", color: [233, 180, 76],
@@ -165,7 +165,7 @@ before(async () => {
       entity_id: 1000 + i,
       physical_class: "land",
     });
-    mode.entity_ids_by_category.push(1000 + i);
+    mode.entity_ids_in_map_code_order.push(1000 + i);
     mode.legend.push({
       id: 1000 + i,
       name: `Synthetic area ${i}`,
@@ -181,23 +181,22 @@ before(async () => {
 
   bundle(multilevel, "v9.5", 18);
   const multiConfig = JSON.parse(objects.get(`${multilevel}/config.json`).body);
-  multiConfig.categories[4].entity_id = 80;
-  multiConfig.modes.push(
-    {
-      level_id: "subcontinent",
-      label: "Subcontinent",
-      entity_ids_by_category: [null, null, null, null, 80],
-      legend: [{ id: 80, name: "East Asia", color: [85, 153, 135], count: 25 * mapHeight }],
+  multiConfig.categories[4].entity_id = 120;
+  for (const [label, id, name, color] of [
+    ["Subcontinent", 80, "East Asia", [85, 153, 135]],
+    ["Region", 90, "Eastern Region", [185, 119, 146]],
+    ["Area", 100, "Eastern Area", [214, 163, 74]],
+    ["Province", 110, "Eastern Province", [135, 150, 85]],
+    ["Location", 120, "Eastern Location", [201, 111, 98]],
+  ]) {
+    multiConfig.modes.push({
+      level_id: label.toLowerCase(),
+      label,
+      entity_ids_in_map_code_order: [null, null, null, null, id],
+      legend: [{ id, name, color, count: 25 * mapHeight }],
       unbuilt_cells: 95 * mapHeight,
-    },
-    {
-      level_id: "region",
-      label: "Region",
-      entity_ids_by_category: [null, null, null, null, 90],
-      legend: [{ id: 90, name: "Eastern Region", color: [185, 119, 146], count: 25 * mapHeight }],
-      unbuilt_cells: 95 * mapHeight,
-    },
-  );
+    });
+  }
   store(`${multilevel}/config.json`, JSON.stringify(multiConfig), "application/json");
 
   server = createServer(async (request, reply) => {
@@ -1016,13 +1015,37 @@ for (const mobile of [false, true]) {
   });
 }
 
+test("map level buttons fit beside larger zoom controls", async () => {
+  const page = await browser.newPage({ viewport: { width: 807, height: 700 } });
+  try {
+    await loaded(page, `/${multilevel}/index.html`, "v9.5");
+    await page.addStyleTag({ content: "body { font-size: 22px; }" });
+    const zoomControls = await page.locator(".tools").boundingBox();
+    const levels = await page.getByRole("group", { name: "Map level" }).getByRole("button").all();
+    assert.equal(levels.length, 6);
+    for (const button of levels) {
+      const bounds = await button.boundingBox();
+      assert.ok(bounds.x + bounds.width <= zoomControls.x, await button.textContent());
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test("all levels can be selected with the network disconnected", async () => {
   const page = await browser.newPage();
   try {
     await loaded(page, `/${multilevel}/index.html`, "v9.5");
     await page.context().setOffline(true);
     const group = page.getByRole("group", { name: "Map level" });
-    for (const [label, name] of [["Region", "Eastern Region"], ["Subcontinent", "East Asia"], ["Continent", "Africa"]]) {
+    for (const [label, name] of [
+      ["Location", "Eastern Location"],
+      ["Province", "Eastern Province"],
+      ["Area", "Eastern Area"],
+      ["Region", "Eastern Region"],
+      ["Subcontinent", "East Asia"],
+      ["Continent", "Africa"],
+    ]) {
       const button = group.getByRole("button", { name: label, exact: true });
       await button.click();
       await page.getByRole("button", { name: new RegExp(name) }).waitFor();

@@ -68,7 +68,7 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
             length = geodesic_distances(
                 lon[:n, a], lat[:n, a], lon[dr : n + dr, b], lat[dr : n + dr, b]
             )
-            if not np.isfinite(length).all() or np.any(length <= 0):
+            if np.any(length <= 0):
                 raise ValueError('invalid neighboring-cell distance')
             distances[plane, first : first + n, a] = length
 
@@ -93,14 +93,17 @@ def _fill_depressions(
         closed: Boolean grid marking where water must stop.
 
     Returns:
-        Working heights in metres and a flat array of next-cell indices
-        that lead back to a starting cell. Starting cells use -1.
+        A float64 grid of filled heights in metres and a flat int64 array of
+        next-cell indices that lead to the edge or a stopping point. Those
+        starting cells have a next-cell index of -1.
     """
     height, width = elevation.shape
-    working = np.full(elevation.shape, np.inf)
-    parent = np.full(elevation.size, -2, dtype=np.int64)
-    heap = [(0.0, 0)]
-    heap.pop()
+    filled_heights = np.full(elevation.shape, np.inf)
+    # A cell starts at -2 until the search finds its lowest way out.
+    outlet_links = np.full(elevation.size, -2, dtype=np.int64)
+    # Give Numba the (height, cell index) tuple type for this empty heap.
+    lowest_cells = [(0.0, 0)]
+    lowest_cells.pop()
     # Start the search at the crop edges and places where the recipe says
     # water stops. Work inward, starting with the lowest available cell.
     for row in range(height):
@@ -112,81 +115,110 @@ def _fill_depressions(
                 or column == width - 1
                 or closed[row, column]
             ):
-                index = row * width + column
-                working[row, column] = elevation[row, column]
-                parent[index] = -1
-                heapq.heappush(heap, (float(working[row, column]), index))
-    while heap:
-        value, index = heapq.heappop(heap)
-        row, column = index // width, index % width
-        for dr in range(-1, 2):
-            for dc in range(-1, 2):
-                rr, cc = row + dr, column + dc
-                if (dr or dc) and 0 <= rr < height and 0 <= cc < width:
-                    other = rr * width + cc
-                    if parent[other] == -2:
-                        # If a pit is 3 m and its lowest way out is 5 m,
-                        # use 5 m here and remember the way out in parent.
-                        parent[other] = index
-                        working[rr, cc] = max(value, elevation[rr, cc])
-                        heapq.heappush(heap, (float(working[rr, cc]), other))
-    return working, parent
+                cell_index = row * width + column
+                filled_heights[row, column] = elevation[row, column]
+                outlet_links[cell_index] = -1
+                heapq.heappush(
+                    lowest_cells, (float(filled_heights[row, column]), cell_index)
+                )
+    while lowest_cells:
+        height_metres, cell_index = heapq.heappop(lowest_cells)
+        row, column = cell_index // width, cell_index % width
+        for row_offset in range(-1, 2):
+            for column_offset in range(-1, 2):
+                neighbor_row, neighbor_column = row + row_offset, column + column_offset
+                if (
+                    (row_offset or column_offset)
+                    and 0 <= neighbor_row < height
+                    and 0 <= neighbor_column < width
+                ):
+                    neighbor_index = neighbor_row * width + neighbor_column
+                    if outlet_links[neighbor_index] == -2:
+                        # This cell drains through the cell we just took from
+                        # the heap, so its filled height is at least that high.
+                        outlet_links[neighbor_index] = cell_index
+                        filled_heights[neighbor_row, neighbor_column] = max(
+                            height_metres, elevation[neighbor_row, neighbor_column]
+                        )
+                        heapq.heappush(
+                            lowest_cells,
+                            (
+                                float(filled_heights[neighbor_row, neighbor_column]),
+                                neighbor_index,
+                            ),
+                        )
+    return filled_heights, outlet_links
 
 
 @njit(cache=True)
 def _route_cell_flow(
-    working: np.ndarray,
+    filled_heights: np.ndarray,
     distances: np.ndarray,
     closed: np.ndarray,
-    routes_out: np.ndarray,
+    outlet_links: np.ndarray,
 ) -> np.ndarray:
     """Pick the steepest downhill neighbor, or follow the known way off a flat.
 
     Args:
-        working: Two-dimensional grid of heights after filling pits, in metres.
-        distances: Neighbor distances in metres, indexed by direction, row, column.
+        filled_heights: Two-dimensional grid of filled heights in metres.
+        distances: (4, height, width) distances in metres. The four planes
+            store east, south, southeast, and southwest in that order.
         closed: Boolean grid marking where water must stop.
-        routes_out: Flat next-cell indices from the pit-filling search,
-            updated in place wherever a neighbor has a steeper downhill route.
+        outlet_links: Flat next-cell indices from the pit-filling search.
+            Overwritten wherever a lower neighbor gives a downhill route.
 
     Returns:
-        A two-dimensional array of flat next-cell indices, with -1 at stops.
+        A view of outlet_links shaped like filled_heights, with -1 at stops.
     """
-    height, width = working.shape
-    flow = routes_out.reshape(working.shape)
-    # On flat ground, use the way out found above. If a neighbor is lower,
-    # choose the steepest drop per metre. Edge cells can drain back inward.
+    height, width = filled_heights.shape
+    flow = outlet_links.reshape(filled_heights.shape)
+    # Keep the path from pit filling when all neighboring heights are equal
+    # or higher. An edge cell can still drain inward to a lower neighbor.
     for row in range(height):
         for column in range(width):
             if closed[row, column]:
                 continue
-            best = 0.0
-            for dr in range(-1, 2):
-                for dc in range(-1, 2):
-                    rr, cc = row + dr, column + dc
-                    if (dr or dc) and 0 <= rr < height and 0 <= cc < width:
-                        if dr == 0:
+            steepest_drop = 0.0
+            for row_offset in range(-1, 2):
+                for column_offset in range(-1, 2):
+                    neighbor_row, neighbor_column = (
+                        row + row_offset,
+                        column + column_offset,
+                    )
+                    if (
+                        (row_offset or column_offset)
+                        and 0 <= neighbor_row < height
+                        and 0 <= neighbor_column < width
+                    ):
+                        # For a direction that is not stored, read the same edge
+                        # from its other end. The west edge is the neighbor's east.
+                        if row_offset == 0:
                             distance = distances[
-                                0, row, column if dc > 0 else column - 1
+                                0, row, column if column_offset > 0 else column - 1
                             ]
-                        elif dc == 0:
-                            distance = distances[1, row if dr > 0 else row - 1, column]
-                        elif dr == dc:
+                        elif column_offset == 0:
+                            distance = distances[
+                                1, row if row_offset > 0 else row - 1, column
+                            ]
+                        elif row_offset == column_offset:
                             distance = distances[
                                 2,
-                                row if dr > 0 else row - 1,
-                                column if dc > 0 else column - 1,
+                                row if row_offset > 0 else row - 1,
+                                column if column_offset > 0 else column - 1,
                             ]
                         else:
                             distance = distances[
                                 3,
-                                row if dr > 0 else row - 1,
-                                column if dr > 0 else column + 1,
+                                row if row_offset > 0 else row - 1,
+                                column if row_offset > 0 else column + 1,
                             ]
-                        slope = (working[row, column] - working[rr, cc]) / distance
-                        if slope > best:
-                            best = slope
-                            flow[row, column] = rr * width + cc
+                        drop_per_metre = (
+                            filled_heights[row, column]
+                            - filled_heights[neighbor_row, neighbor_column]
+                        ) / distance
+                        if drop_per_metre > steepest_drop:
+                            steepest_drop = drop_per_metre
+                            flow[row, column] = neighbor_row * width + neighbor_column
     return flow
 
 
@@ -261,29 +293,33 @@ def _follow_destinations(flow: np.ndarray, labels: np.ndarray) -> np.ndarray:
     Returns:
         A view of the completed labels with the same shape as flow.
     """
-    links = flow.ravel()
-    state = np.zeros(links.size, np.uint8)
-    path = np.empty(links.size, np.int64)
-    # State 0 means untouched, 1 means on the current walk, and 2 means
-    # the result is settled. Finding a 1 again means the flow made a loop.
-    for index in range(links.size):
-        if labels[index] >= 0 or links[index] == -1:
-            state[index] = 2
-    for start in range(links.size):
-        if state[start] == 2:
+    next_cell_indices = flow.ravel()
+    unvisited, on_current_path, resolved = 0, 1, 2
+    state = np.zeros(next_cell_indices.size, np.uint8)
+    path = np.empty(next_cell_indices.size, np.int64)
+    # A cell with a label or no downstream link already has its final answer.
+    for cell_index in range(next_cell_indices.size):
+        if labels[cell_index] >= 0 or next_cell_indices[cell_index] == -1:
+            state[cell_index] = resolved
+    for start_cell in range(next_cell_indices.size):
+        if state[start_cell] == resolved:
             continue
-        index, count = start, 0
-        while index >= 0 and state[index] == 0:
-            state[index] = 1
-            path[count] = index
-            count += 1
-            index = links[index]
+        cell_index, path_length = start_cell, 0
+        while cell_index >= 0 and state[cell_index] == unvisited:
+            state[cell_index] = on_current_path
+            path[path_length] = cell_index
+            path_length += 1
+            cell_index = next_cell_indices[cell_index]
         # If A → B → C reaches group 3 at C, give both A and B group 3.
-        # A later path can stop as soon as it reaches one of those cells.
-        destination = labels[index] if index >= 0 and state[index] == 2 else -1
-        for i in range(count):
-            labels[path[i]] = destination
-            state[path[i]] = 2
+        # Returning to a cell on the current path means a loop, which gives -1.
+        destination = (
+            labels[cell_index]
+            if cell_index >= 0 and state[cell_index] == resolved
+            else -1
+        )
+        for path_index in range(path_length):
+            labels[path[path_index]] = destination
+            state[path[path_index]] = resolved
     return labels.reshape(flow.shape)
 
 
@@ -428,19 +464,21 @@ def index_incoming_flow(flow: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         flow: Grid of next-cell indices, with -1 for terminal cells.
 
     Returns:
-        Two arrays, ``(heads, following)``. If cells 2 and 7 flow into
-        cell 4, then ``heads[4] == 7`` and ``following[7] == 2``.
-        The value -1 means the list of incoming cells is finished.
+        Two flat int64 arrays, (first_upstream_cell, next_upstream_cell), each
+        with one entry per cell. If only cells 2 and 7 flow into cell 4, then
+        first_upstream_cell[4] is 7 and next_upstream_cell[7] is 2. An entry of
+        -1 means there are no more cells that flow directly into cell 4.
     """
-    links = flow.ravel()
-    heads = np.full(links.size, -1, np.int64)
-    following = np.full(links.size, -1, np.int64)
-    for index in range(links.size):
-        target = links[index]
-        if target >= 0:
-            following[index] = heads[target]
-            heads[target] = index
-    return heads, following
+    downstream_cells = flow.ravel()
+    first_upstream_cell = np.full(downstream_cells.size, -1, np.int64)
+    next_upstream_cell = np.full(downstream_cells.size, -1, np.int64)
+    for cell_index in range(downstream_cells.size):
+        downstream_cell = downstream_cells[cell_index]
+        if downstream_cell >= 0:
+            # Put this cell before the previous first cell feeding the target.
+            next_upstream_cell[cell_index] = first_upstream_cell[downstream_cell]
+            first_upstream_cell[downstream_cell] = cell_index
+    return first_upstream_cell, next_upstream_cell
 
 
 @njit(cache=True)
@@ -449,25 +487,25 @@ def cells_draining_to(flow: np.ndarray, terminal: int) -> np.ndarray:
 
     Args:
         flow: Grid of next-cell indices, with -1 for terminal cells.
-        terminal: Row-order index of the cell to start from.
+        terminal: Flat index of the cell to start from, in row order.
 
     Returns:
-        Cell indices in visit order. For A → B → C, starting at C visits
-        C, then B, then A.
+        Flat int64 array of cell indices in visit order, including terminal.
+        For A → B → C, starting at C visits C, then B, then A.
     """
-    links = flow.ravel()
-    heads, following = index_incoming_flow(flow)
-    queue = np.empty(links.size, np.int64)
-    visited = np.zeros(links.size, np.bool_)
+    downstream_cells = flow.ravel()
+    first_upstream_cell, next_upstream_cell = index_incoming_flow(flow)
+    queue = np.empty(downstream_cells.size, np.int64)
+    visited = np.zeros(downstream_cells.size, np.bool_)
     queue[0], visited[terminal] = terminal, True
-    first, count = 0, 1
-    while first < count:
-        index = heads[queue[first]]
-        first += 1
-        while index >= 0:
-            if not visited[index]:
-                visited[index] = True
-                queue[count] = index
-                count += 1
-            index = following[index]
-    return queue[:count]
+    next_queue_index, queued_count = 0, 1
+    while next_queue_index < queued_count:
+        upstream_cell = first_upstream_cell[queue[next_queue_index]]
+        next_queue_index += 1
+        while upstream_cell >= 0:
+            if not visited[upstream_cell]:
+                visited[upstream_cell] = True
+                queue[queued_count] = upstream_cell
+                queued_count += 1
+            upstream_cell = next_upstream_cell[upstream_cell]
+    return queue[:queued_count]

@@ -1,18 +1,21 @@
 """Choose reproducible land colors that distinguish neighboring entities."""
 
 import heapq
-from collections.abc import Iterable
+from collections.abc import Iterable, MutableSequence
 from functools import cache
 
 import numpy as np
+from numba import njit
+from numba.typed.typedlist import List as NumbaList
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
 type RGB = tuple[int, int, int]
 
 _MIN_NEARBY_CONTRAST_FRACTION = 0.85
 
-# CSS Color 4 converts linear RGB to LMS, takes the cube root of each
-# channel, then converts those values to OKLab.
+# Ottosson's conversion uses these matrices to go from linear sRGB to LMS,
+# then from the cube roots of the LMS channels to OKLab.
+# https://bottosson.github.io/posts/oklab/#converting-from-linear-srgb-to-oklab
 _LINEAR_RGB_TO_LMS = np.array(
     [
         [0.4122214708, 0.5363325363, 0.0514459929],
@@ -39,6 +42,8 @@ def rgb_to_oklab(colors: Iterable[RGB]) -> np.ndarray:
         Float array of shape (number of colors, 3), in L, a, b order.
     """
     normalized_rgb = np.array(list(colors), dtype=np.float64) / 255
+    # Decode sRGB to values proportional to light before converting to OKLab.
+    # https://www.w3.org/TR/css-color-4/#color-conversion-code
     linear_rgb = np.where(
         normalized_rgb <= 0.04045,
         normalized_rgb / 12.92,
@@ -55,10 +60,12 @@ def sample_muted_land_colors() -> tuple[tuple[RGB, ...], np.ndarray]:
         A pair containing sorted, unique 8-bit sRGB triples and a float array
         with one (L, a, b) row per triple, in the same order.
     """
+    lightness_samples = np.linspace(0.56, 0.80, num=7)
+    chroma_samples = np.linspace(0.10, 0.14, num=5)
+    hue_step_degrees = 5
+    hue_samples_radians = np.deg2rad(np.arange(0, 360, hue_step_degrees))
     lightness, chroma, hue = np.meshgrid(
-        np.linspace(0.56, 0.80, 7),
-        np.linspace(0.10, 0.14, 5),
-        np.deg2rad(np.arange(0, 360, 5)),
+        lightness_samples, chroma_samples, hue_samples_radians
     )
     sampled_oklab = np.column_stack(
         (
@@ -71,6 +78,7 @@ def sample_muted_land_colors() -> tuple[tuple[RGB, ...], np.ndarray]:
     linear_rgb = cube_root_lms**3 @ np.linalg.inv(_LINEAR_RGB_TO_LMS).T
     # Drop samples that sRGB cannot display. Clipping a channel can shift the hue.
     linear_rgb = linear_rgb[np.all((0 <= linear_rgb) & (linear_rgb <= 1), axis=1)]
+    # Apply the inverse sRGB curve to get the RGB values the viewer displays.
     normalized_rgb = np.where(
         linear_rgb <= 0.0031308,
         12.92 * linear_rgb,
@@ -109,6 +117,38 @@ class LandColorPicker:
         )
         self._used_land_colors: set[RGB] = set()
         self._closest_view_distance = np.full(len(self._candidate_colors), np.inf)
+        self._distance_row_by_oklab: dict[tuple[float, float, float], int] = {}
+        # Store the arrays in a Numba list so the compiled loop can read them
+        # directly on each color choice.
+        self._candidate_distance_rows: MutableSequence[np.ndarray] = NumbaList()
+
+    def _nearby_color_distances(self, neighbor_colors: set[RGB]) -> np.ndarray:
+        """Measure each candidate's distance to its closest neighbor color.
+
+        Args:
+            neighbor_colors: A nonempty set of nearby sRGB triples.
+
+        Returns:
+            One float64 OKLab distance for each candidate, in palette order.
+        """
+        distance_row_indices = []
+        for lightness, axis_a, axis_b in rgb_to_oklab(sorted(neighbor_colors)).tolist():
+            # The RGB conversion can round the same color differently in
+            # different-sized batches. Cache the exact coordinates SciPy sees.
+            coordinate = (lightness, axis_a, axis_b)
+            row_index = self._distance_row_by_oklab.get(coordinate)
+            if row_index is None:
+                row_index = len(self._candidate_distance_rows)
+                distance_row, _ = cKDTree([coordinate]).query(
+                    self._candidate_oklab_coordinates
+                )
+                self._candidate_distance_rows.append(distance_row)
+                self._distance_row_by_oklab[coordinate] = row_index
+            distance_row_indices.append(row_index)
+        return _minimum_color_distances(
+            self._candidate_distance_rows,
+            np.asarray(distance_row_indices, dtype=np.intp),
+        )
 
     def choose_muted_land_color(self, neighbor_colors: set[RGB]) -> RGB:
         """Pick a land color and record it for future choices in this view.
@@ -134,9 +174,7 @@ class LandColorPicker:
             raise ValueError("ran out of distinct muted land colors")
 
         if neighbor_colors:
-            nearby_distances, _ = cKDTree(rgb_to_oklab(sorted(neighbor_colors))).query(
-                self._candidate_oklab_coordinates
-            )
+            nearby_distances = self._nearby_color_distances(neighbor_colors)
             best_nearby_distance = nearby_distances[eligible_candidates].max()
             eligible_candidates &= (
                 nearby_distances >= _MIN_NEARBY_CONTRAST_FRACTION * best_nearby_distance
@@ -169,6 +207,32 @@ class LandColorPicker:
                 out=self._closest_view_distance,
             )
         return chosen_color
+
+
+@njit(cache=True)
+def _minimum_color_distances(
+    distance_rows: MutableSequence[np.ndarray], neighbor_row_indices: np.ndarray
+) -> np.ndarray:
+    """Find each candidate's shortest cached distance to the supplied colors.
+
+    Args:
+        distance_rows: One float64 array per cached OKLab color. Each array
+            lists its distances to all the palette candidates in palette order.
+        neighbor_row_indices: Nonempty array of row indices for nearby colors.
+
+    Returns:
+        A float64 array with one distance per palette candidate. For rows
+        [0.2, 0.4] and [0.3, 0.1], return [0.2, 0.1].
+    """
+    # Copy the first row so updating the minimum leaves the cache intact.
+    closest = distance_rows[neighbor_row_indices[0]].copy()
+    for row_index in neighbor_row_indices[1:]:
+        distances = distance_rows[row_index]
+        for candidate_index in range(len(closest)):
+            closest[candidate_index] = min(
+                closest[candidate_index], distances[candidate_index]
+            )
+    return closest
 
 
 def assign_land_colors(

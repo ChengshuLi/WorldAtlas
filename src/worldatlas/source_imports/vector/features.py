@@ -11,6 +11,7 @@ from shapely import to_geojson, union_all
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.geojson import Polygon as GeoJSONPolygon
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
@@ -63,7 +64,7 @@ def polygon_containing(
     geometry: dict[str, Any],
     shape: BaseGeometry,
     coordinates: list[float] | tuple[float, float],
-) -> tuple[dict[str, Any], Polygon]:
+) -> tuple[GeoJSONPolygon[list[float]], Polygon]:
     """Select an original polygon part by an interior WGS84 point.
 
     Args:

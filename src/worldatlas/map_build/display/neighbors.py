@@ -12,7 +12,7 @@ from numba import njit
 
 from worldatlas.map_build.core.distances import wrapped_column_gap
 from worldatlas.map_build.core.grid import Grid, column_windows
-from worldatlas.map_build.core.rle import merge_adjacent_runs, open_grid, row
+from worldatlas.map_build.core.rle import RowRunGrid, merge_adjacent_runs, open_grid
 from worldatlas.map_build.core.tiles import split_runs_into_tile_columns
 from worldatlas.map_build.execution.control import check_cancelled
 
@@ -34,20 +34,19 @@ class LabelRuns:
 
 
 def display_row(
-    streams: tuple[np.ndarray, np.ndarray], grid: Grid, y: int, land: np.ndarray
+    streams: RowRunGrid, y: int, land: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Read a row, representing all water with code zero.
 
     Args:
         streams: Row offsets and run data for the final grid.
-        grid: Dimensions of the final grid.
         y: Row index from the north edge.
         land: Sorted uint32 array of land codes, with at least one entry.
 
     Returns:
         Matching uint32 arrays of exclusive run ends and display codes.
     """
-    ends, codes = row(streams, y, grid.width)
+    ends, codes = streams.row(y)
     matching = land.take(land.searchsorted(codes), mode="clip")
     display_codes = np.where(matching == codes, codes, np.uint32(0))
     return merge_adjacent_runs(ends, display_codes)
@@ -68,47 +67,55 @@ def row_boundary_runs(
 
     Returns:
         N-by-3 uint32 records of (start, exclusive end, display code).
+        If two edges mark the same cell, its records can overlap.
     """
-    ends, codes = current
+    current_ends, current_codes = current
     north_ends, north_codes = north
     south_ends, south_codes = south
     # Advancing to a run end in any row creates at most one interval.
     # Each current run can also contribute its first and last cells.
     records = np.empty(
-        (3 * len(ends) + len(north_ends) + len(south_ends), 3), dtype=np.uint32
+        (3 * len(current_ends) + len(north_ends) + len(south_ends), 3), dtype=np.uint32
     )
-    count = above = below = left = 0
-    for run, end_value in enumerate(ends):
-        start, end = left, int(end_value)
-        code = codes[run]
-        different_on_left = codes[run - 1] != code
-        different_on_right = codes[(run + 1) % len(codes)] != code
-        while left < end:
-            right = min(end, int(north_ends[above]), int(south_ends[below]))
-            if code != north_codes[above] or code != south_codes[below]:
-                records[count, 0] = left
-                records[count, 1] = right
-                records[count, 2] = code
-                count += 1
+    record_count = north_run = south_run = first_column = 0
+    for current_run, end_value in enumerate(current_ends):
+        run_start, run_end = first_column, int(end_value)
+        code = current_codes[current_run]
+        # The first and last runs are neighbors across the longitude seam.
+        different_on_left = current_codes[current_run - 1] != code
+        different_on_right = (
+            current_codes[(current_run + 1) % len(current_codes)] != code
+        )
+        while first_column < run_end:
+            end_column = min(
+                run_end, int(north_ends[north_run]), int(south_ends[south_run])
+            )
+            if code != north_codes[north_run] or code != south_codes[south_run]:
+                records[record_count, 0] = first_column
+                records[record_count, 1] = end_column
+                records[record_count, 2] = code
+                record_count += 1
             else:
-                if left == start and different_on_left:
-                    records[count, 0] = left
-                    records[count, 1] = left + 1
-                    records[count, 2] = code
-                    count += 1
-                if right == end and different_on_right:
-                    records[count, 0] = right - 1
-                    records[count, 1] = right
-                    records[count, 2] = code
-                    count += 1
-            above += int(right == north_ends[above])
-            below += int(right == south_ends[below])
-            left = right
-    return records[:count]
+                # With no change above or below, only the run's end cells
+                # can touch a different code within this row.
+                if first_column == run_start and different_on_left:
+                    records[record_count, 0] = first_column
+                    records[record_count, 1] = first_column + 1
+                    records[record_count, 2] = code
+                    record_count += 1
+                if end_column == run_end and different_on_right:
+                    records[record_count, 0] = end_column - 1
+                    records[record_count, 1] = end_column
+                    records[record_count, 2] = code
+                    record_count += 1
+            north_run += int(end_column == north_ends[north_run])
+            south_run += int(end_column == south_ends[south_run])
+            first_column = end_column
+    return records[:record_count]
 
 
 def boundary_rows(
-    streams: tuple[np.ndarray, np.ndarray], grid: Grid, land: np.ndarray
+    streams: RowRunGrid, grid: Grid, land: np.ndarray
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Read runs on both sides of every change from one display code to another.
 
@@ -125,11 +132,9 @@ def boundary_rows(
         (row index, N-by-3 uint32 array) for rows with boundary cells. Each
         record is (start column, exclusive end column, display code).
     """
-    north = current = display_row(streams, grid, 0, land)
+    north = current = display_row(streams, 0, land)
     for y in range(grid.height):
-        south = (
-            display_row(streams, grid, y + 1, land) if y + 1 < grid.height else current
-        )
+        south = display_row(streams, y + 1, land) if y + 1 < grid.height else current
         records = row_boundary_runs(current, north, south)
         if len(records):
             yield y, records
@@ -171,7 +176,7 @@ def group_tile_runs(
 
 
 def boundary_tile_rows(
-    streams: tuple[np.ndarray, np.ndarray], grid: Grid, land: np.ndarray, side: int
+    streams: RowRunGrid, grid: Grid, land: np.ndarray, side: int
 ) -> Iterator[tuple[int, dict[int, dict[int, LabelRuns]]]]:
     """Collect boundary runs in bands of one tile height.
 
@@ -195,31 +200,44 @@ def boundary_tile_rows(
 
 @njit(cache=True)
 def runs_within_distance(
-    first: np.ndarray, second: np.ndarray, width: int, radius: int, radius_squared: int
+    first_label_runs: np.ndarray,
+    second_label_runs: np.ndarray,
+    width: int,
+    radius: int,
+    radius_squared: int,
 ) -> bool:
     """Find whether any two runs contain cell centers within the cutoff.
 
     Args:
-        first: First N-by-3 array of (row, start, exclusive end), sorted by row.
-        second: Matching run format for the other label.
+        first_label_runs: N-by-3 array of (row, start, exclusive end), sorted by row.
+        second_label_runs: Same format for the other label, also sorted by row.
         width: Number of columns in one full turn.
         radius: Largest possible absolute row gap in cells.
         radius_squared: Squared cutoff in cell spacings, rounded down.
 
     Returns:
-        True if a pair qualifies. Only the candidate rows within radius are read.
+        True if a pair qualifies, including pairs across the longitude seam.
     """
-    start = 0
-    for y, left, right in first:
-        while start < len(second) and second[start, 0] < y - radius:
-            start += 1
-        for index in range(start, len(second)):
-            other_y, other_left, other_right = second[index]
-            dy = int(other_y) - int(y)
-            if dy > radius:
+    first_candidate_run = 0
+    for row, first_column, end_column in first_label_runs:
+        # Later runs in the first label have the same or higher row numbers,
+        # so a row skipped above the cutoff will never be needed again.
+        while (
+            first_candidate_run < len(second_label_runs)
+            and second_label_runs[first_candidate_run, 0] < row - radius
+        ):
+            first_candidate_run += 1
+        for candidate_run in range(first_candidate_run, len(second_label_runs)):
+            other_row, other_first_column, other_end_column = second_label_runs[
+                candidate_run
+            ]
+            row_gap = int(other_row) - int(row)
+            if row_gap > radius:
                 break
-            dx = wrapped_column_gap(left, right, other_left, other_right, width)
-            if dx * dx + dy * dy <= radius_squared:
+            column_gap = wrapped_column_gap(
+                first_column, end_column, other_first_column, other_end_column, width
+            )
+            if column_gap * column_gap + row_gap * row_gap <= radius_squared:
                 return True
     return False
 
@@ -265,7 +283,11 @@ def scan_color_neighbors(
     *,
     distance_degrees: int = NEIGHBOR_DISTANCE_DEGREES,
 ) -> tuple[set[tuple[int, int]], set[int]]:
-    """Find all labels with a pair of cell centers within the flat-map cutoff.
+    """Find nearby land map codes and land codes near water.
+
+    The scan reads numeric map codes from the grid. It uses one shared label
+    for all water codes. The caller uses the same result to look up entity
+    neighbors at each geographic level that needs colors.
 
     Args:
         directory: Finished grid directory containing the decoded row runs.
@@ -274,8 +296,8 @@ def scan_color_neighbors(
         distance_degrees: Nonnegative radius in degrees along the grid axes.
 
     Returns:
-        (Ascending land-code pairs, land codes near water). All water counts
-        as one label. A single qualifying cell is enough to confirm a pair.
+        Two sets: land-code pairs in ascending code order, and land codes
+        near water. One pair of cell centers within the cutoff is enough.
     """
     # Each squared distance is an integer in cell spacings. Convert the cutoff
     # exactly using width / 360, including pairs that fall right on the cutoff.
@@ -323,6 +345,11 @@ def scan_color_neighbors(
                             radius,
                             radius_squared,
                         )
+    # Water shares one color, so the scan uses 0 for all water. The finished
+    # map uses positive codes, which makes 0 available as a temporary label.
+    # Each pair contains two distinct labels, smaller first. For example,
+    # pairs = {(0, 3), (0, 5), (3, 5)} means land codes 3 and 5 are nearby
+    # and both are near water (code 0). Return ({(3, 5)}, {3, 5}).
     return (
         {(first, second) for first, second in pairs if first != 0},
         {second for first, second in pairs if first == 0},

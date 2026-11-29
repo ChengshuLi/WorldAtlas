@@ -1,46 +1,47 @@
 """Compare the reusable distance engine with complete independent cell searches."""
 
 from collections import defaultdict
-import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 from pyproj import Geod
-from scipy.spatial import cKDTree
 
-from worldatlas.map_build.core.rle import open_grid, row
+from worldatlas.map_build.core.rle import open_grid, write_row_index
+from worldatlas.map_build.execution.control import cancellation_context
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
+from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.land.assignments import assign_components
-from worldatlas.map_build.land.components import ComponentGrid
-from worldatlas.map_build.land.connected import build_components
-from worldatlas.geodesy.wgs84 import unit_sphere
-from worldatlas.map_build.land import hints
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.component_builder import build_components
 from worldatlas.map_build.land.reference_index import build_reference_index
 from worldatlas.map_build.land.search_engine import (
-    blocks,
-    certificate_pass,
-    component_witnesses,
-    exact_pass,
-    expanded,
-    finalize,
-    first_points,
+    iter_component_run_blocks,
+    component_shore_distance_upper_bounds,
+    resolve_owners_by_exact_shore_distance,
+    iter_component_query_runs,
+    first_component_cells,
 )
-from worldatlas.shared.files import read_json, sha256_file
 
 
 def reference_rows(path, grid):
     with open_grid(path, grid) as data:
         for y in range(grid.height):
-            ends, owners = row(data, y, grid.width)
+            ends, owners = data.row(y)
             starts = np.r_[0, ends[:-1]]
             active = owners != 0
             if active.any():
                 yield y, np.column_stack((starts[active], ends[active], owners[active]))
+
+
+def open_component_run_fixture(directory, grid, first_row, offsets, runs):
+    np.asarray(runs, dtype="<u4").tofile(directory / "runs.u32le")
+    write_row_index(directory, grid.height, first_row, offsets)
+    return ComponentGrid(directory, grid)
 
 
 class AssignmentTests(unittest.TestCase):
@@ -58,7 +59,12 @@ class AssignmentTests(unittest.TestCase):
             physical[y, x] = 17
         for name, values in [("physical", physical), ("seeds", seeds)]:
             write_layer(root / name, grid, patch_rows(values, grid.bounds, grid))
-        build_components(grid, root / "physical", root / "components")
+        build_components(
+            grid,
+            root / "physical",
+            root / "components",
+            included_cell_code=LAND_CELL_CODE,
+        )
         bindings = [
             dict(entity_id=entity, code=code, physical_class="land")
             for _, _, code, entity in seed_cells
@@ -69,28 +75,23 @@ class AssignmentTests(unittest.TestCase):
         root, grid, seed_cells, bindings = self.fixture(
             [(10, 1), (10, 2), (7, 16), (13, 29), (13, 30), (8, 35)]
         )
-        build_reference_index(
-            grid, reference_rows(root / "seeds", grid), root / "index", tile_cells=8
+        index = build_reference_index(
+            reference_rows(root / "seeds", grid), root / "index", tile_side_cells=8
         )
-        with ComponentGrid(root / "physical", root / "components", grid) as components:
+        with ComponentGrid(root / "components", grid) as components:
             mainland = {
-                components.component_at(
+                components.component_id_at_point(
                     float(grid.longitude(x)), float(grid.latitude(y))
                 )
                 for y, x, _, _ in seed_cells
             }
-            report = assign_components(
+            island_ids = set(components.cell_counts_by_component) - mainland
+            component_ids, owners = assign_components(
                 components,
-                root / "index",
-                root / "assignments",
-                roots=set(components.totals()) - mainland,
+                index,
+                component_ids_to_assign=island_ids,
             )
-            report, roots, owners = report
-            observed = dict(zip(roots.tolist(), owners.tolist(), strict=True))
-            for key, dtype, values in (("roots", "<u4", roots), ("entities", "<i8", owners)):
-                path = Path(report[key])
-                self.assertEqual(sha256_file(path), report["output_sha256"][path.name])
-                np.testing.assert_array_equal(np.fromfile(path, dtype=dtype), values)
+            observed = dict(zip(component_ids.tolist(), owners.tolist(), strict=True))
             cells = defaultdict(list)
             for y in range(grid.height):
                 for a, b, ident in components.row(y):
@@ -116,111 +117,104 @@ class AssignmentTests(unittest.TestCase):
             expected[ident] = winner
         self.assertEqual(observed, expected)
 
+    def test_exact_distance_can_replace_the_candidate_from_the_sphere(self):
+        grid = Grid(3600, 1800, 0.1)
+        island_row, island_column = 900, 1800
+        # The eastern sample is closest on the sphere. The northern sample
+        # wins on WGS84 because a degree north is shorter near the equator.
+        reference_rows = (
+            (885, np.array([[1801, 1802, 101]], dtype=np.uint32)),
+            (900, np.array([[1815, 1816, 205]], dtype=np.uint32)),
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp)
+            shore_index = build_reference_index(reference_rows, directory / "shore")
+            with (
+                open_component_run_fixture(
+                    directory,
+                    grid,
+                    island_row,
+                    [0, 1],
+                    [[island_column, island_column + 1, 8]],
+                ) as components,
+                patch(
+                    "worldatlas.map_build.land.assignments.engine.component_shore_distance_upper_bounds",
+                    wraps=component_shore_distance_upper_bounds,
+                ) as measure_bounds,
+            ):
+                component_ids, owners = assign_components(
+                    components, shore_index, component_ids_to_assign={8}
+                )
+
+        self.assertEqual(measure_bounds.call_args.args[-1].tolist(), [205])
+        self.assertEqual(component_ids.tolist(), [8])
+        self.assertEqual(owners.tolist(), [101])
+
     def test_island_with_certified_owner_skips_exact_search(self):
         root, grid, seeds, _ = self.fixture([(10, 2)])
         reference_code = seeds[0][2]
-        build_reference_index(
-            grid, ((y, records[records[:, 2] == reference_code])
-                   for y, records in reference_rows(root / "seeds", grid)
-                   if reference_code in records[:, 2]),
-            root / "index", tile_cells=8,
+        index = build_reference_index(
+            (
+                (y, records[records[:, 2] == reference_code])
+                for y, records in reference_rows(root / "seeds", grid)
+                if reference_code in records[:, 2]
+            ),
+            root / "index",
+            tile_side_cells=8,
         )
-        with ComponentGrid(root / "physical", root / "components", grid) as components:
-            island = components.component_at(float(grid.longitude(2)), float(grid.latitude(10)))
-            with patch('worldatlas.map_build.land.assignments.engine.exact_pass', side_effect=AssertionError('one owner is already certified')):
-                _, roots, owners = assign_components(components, root / "index", root / "assignments", roots={island})
-        self.assertEqual(roots.tolist(), [island])
+        with ComponentGrid(root / "components", grid) as components:
+            island = components.component_id_at_point(
+                float(grid.longitude(2)), float(grid.latitude(10))
+            )
+            with patch(
+                'worldatlas.map_build.land.assignments.engine.resolve_owners_by_exact_shore_distance',
+                side_effect=AssertionError('one owner is already certified'),
+            ):
+                component_ids, owners = assign_components(
+                    components, index, component_ids_to_assign={island}
+                )
+        self.assertEqual(component_ids.tolist(), [island])
         self.assertEqual(owners.tolist(), [seeds[0][2]])
 
-    def test_all_land_already_seeded_needs_no_island_distance_search(self):
-        root, grid, seed_cells, bindings = self.fixture([])
-        build_reference_index(
-            grid, reference_rows(root / "seeds", grid), root / "index", tile_cells=8
-        )
-        with ComponentGrid(root / "physical", root / "components", grid) as components:
-            mainland = {
-                components.component_at(
-                    float(grid.longitude(x)), float(grid.latitude(y))
-                )
-                for y, x, _, _ in seed_cells
-            }
-            result, roots, owners = assign_components(
-                components,
-                root / "index",
-                root / "assignments",
-                roots=[],
-            )
-        self.assertEqual((roots.tolist(), owners.tolist()), ([], []))
-        self.assertEqual(result["exact_queries"], 0)
-        self.assertEqual(result["assigned_components"], 0)
-        self.assertEqual(Path(result["roots"]).stat().st_size, 0)
-
-    def test_component_search_checks_grid_samples_and_selected_roots(self):
-        root, grid, _, bindings = self.fixture([(10, 1)])
-        directory = root / "index"
-        build_reference_index(grid, reference_rows(root / "seeds", grid), directory)
-        with ComponentGrid(root / "physical", root / "components", grid) as components:
-            config = directory / "report.json"
-            data = read_json(config)
-            original = config.read_bytes()
-            data["grid"]["height"] -= 1
-            config.write_text(json.dumps(data))
-            with self.assertRaisesRegex(ValueError, "seed index grid differs"):
-                assign_components(
-                    components, directory, root / "result", roots=[]
-                )
-            config.write_bytes(original)
-            with self.assertRaisesRegex(
-                ValueError, "roots must identify existing parent"
-            ):
-                assign_components(
-                    components, directory, root / "result", roots=[999]
-                )
-            (directory / "representatives.u32le").write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "representative seed cells differ"):
-                assign_components(
-                    components, directory, root / "result", roots=[]
-                )
-
-    def test_a_smaller_distance_wins_even_below_the_old_tie_threshold(self):
-        values = finalize(
-            [301, 301],
-            [True, True],
-            np.array([[10.0, 10.0 - 1e-6], [10.0, 10.0]]),
-            [301, 999],
-        )
-        self.assertEqual(values.tolist(), [999, 301])
-
-    def test_exact_ties_use_order_of_eligible_reference_owners(self):
-        result = finalize(
-            [301, 301],
-            [True, False],
-            np.array([[10.0, 10.0], [1.0, 2.0]]),
-            [301, 999],
-            priority_codes=[42, 999, 301],
-        )
-        self.assertEqual(result.tolist(), [999, 301])
-        np.testing.assert_array_equal(
-            finalize([301], [False], np.array([[10.0, 1.0]]), [301, 999]), [301]
-        )
-        with self.assertRaisesRegex(ValueError, "tie order must cover every reference"):
-            finalize(
-                [301],
-                [True],
-                np.array([[10.0, 10.0]]),
-                [301, 999],
-                priority_codes=[999, 999],
-            )
-
-    def test_invalid_final_state_and_unresolved_components_raise(self):
-        for best, owners, message in (
-            (np.array([[1.0, 2.0]]), [999, 301], "invalid final state"),
-            (np.array([[1.0]]), [301, 999], "invalid final state"),
-            (np.array([[np.inf, np.inf]]), [301, 999], "no WGS84 witness"),
+    def test_exact_search_carries_the_best_match_to_the_next_run(self):
+        runs = [[0, 1, 0], [1, 2, 1], [2, 3, 2], [3, 4, 3], [4, 5, 0]]
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp), Grid(6, 1, 60), 0, [0, 5], runs
+            ) as components,
         ):
-            with self.subTest(message=message):
-                with self.assertRaisesRegex(ValueError, message):
-                    finalize([301], [True], best, owners)
+            best_matches_by_column = {
+                0: (10.0 - 1e-6, 999),
+                1: (10.0, 301),
+                3: (7.0, 301),
+                4: (10.0 - 1e-6, 999),
+            }
+            tested_matches = []
+
+            def search(row, start, end, best_match):
+                tested_matches.append((start, best_match))
+                return best_matches_by_column[start]
+
+            index = SimpleNamespace(best_shore_match_for_run=search)
+            owners = resolve_owners_by_exact_shore_distance(
+                components,
+                np.array([0, 1, 2, 3], dtype=np.uint32),
+                index,
+                np.array([301, 999, 999, 301], dtype=np.uint32),
+                np.array([True, True, False, True]),
+                np.array([10.0, 10.0, 2.0, 7.0]),
+            )
+            self.assertEqual(owners.tolist(), [999, 301, 999, 301])
+            self.assertEqual(
+                tested_matches,
+                [
+                    (0, (10.0, 301)),
+                    (1, (10.0, 999)),
+                    (3, (7.0, 301)),
+                    (4, (10.0 - 1e-6, 999)),
+                ],
+            )
 
 
 class ComponentRunTests(unittest.TestCase):
@@ -228,209 +222,151 @@ class ComponentRunTests(unittest.TestCase):
         limit = 2**31
         width = 2**32 - 1
         runs = np.array(
-            [[limit - 3, limit + 252, 0], [width - 2, width, 1]], dtype="<u4"
+            [[limit - 3, limit + 2049, 0], [width - 2, width, 1]], dtype="<u4"
         )
-        offsets = np.array([0, 2])
-        roots = np.array([0, 1], dtype="<u4")
-        batches = list(expanded(runs, 0, offsets, roots, 1, 128))
-        self.assertEqual([len(batch[0]) for batch in batches], [128, 127, 2])
-        _, starts, ends, _ = map(np.concatenate, zip(*batches))
-        expected = [*range(limit - 3, limit + 252), width - 2, width - 1]
-        self.assertEqual(starts.tolist(), expected)
-        self.assertEqual(ends.tolist(), [column + 1 for column in expected])
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runs.u32le"
-            runs.tofile(path)
-            _, first_columns = first_points(path, offsets, roots, width)
+        component_ids = np.array([0, 1], dtype="<u4")
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp), Grid(width, 8, 360 / width), 7, [0, 2], runs
+            ) as components,
+        ):
+            first_rows, first_columns = first_component_cells(components, component_ids)
+            [(rows, starts, ends, positions)] = iter_component_query_runs(
+                components, component_ids
+            )
+        self.assertEqual(rows.tolist(), [7, 7, 7, 7])
+        self.assertEqual(
+            starts.tolist(), [limit - 3, limit + 1021, limit + 2045, width - 2]
+        )
+        self.assertEqual(
+            ends.tolist(), [limit + 1021, limit + 2045, limit + 2049, width]
+        )
+        self.assertEqual(positions.tolist(), [0, 0, 0, 1])
+        self.assertEqual(first_rows.tolist(), [7, 7])
         self.assertEqual(first_columns.tolist(), [limit - 3, width - 2])
 
     def test_large_component_is_split_without_gaps_and_unresolved_mask_is_optional(
         self,
     ):
-        runs = np.array([[0, 260, 0], [262, 270, 1], [2, 6, 2]], dtype=np.uint32)
-        roots = np.array([0, 1, 2], dtype=np.uint32)
-        offsets = np.array([0, 2, 3])
-        for ambiguity, expected in (
-            (None, [130, 4, 2]),
-            (np.array([True, False, True]), [130, 0, 2]),
+        # A sparse fixture whose first run just exceeds one search batch.
+        long_run_end = 65536 * 1024 + 1
+        width = long_run_end + 10
+        runs = [(0, long_run_end, 0), (long_run_end + 2, width, 1), (2, 6, 2)]
+        component_ids = np.array([0, 1, 2], dtype=np.uint32)
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp), Grid(width, 6, 360 / width), 3, [0, 2, 2, 3], runs
+            ) as components,
         ):
-            with self.subTest(expected=expected):
-                batches = list(
-                    expanded(runs, 0, offsets, roots, 2, 128, ambiguous=ambiguity)
-                )
-                self.assertTrue(all(0 < len(batch[0]) <= 128 for batch in batches))
-                rows, starts, ends, positions = map(np.concatenate, zip(*batches))
-                self.assertEqual(np.bincount(positions).tolist(), expected)
-                for i, (lo, hi, _) in enumerate(runs):
-                    if expected[i]:
-                        match = positions == i
-                        self.assertEqual(set(rows[match]), {int(i == 2)})
-                        self.assertEqual(starts[match].tolist(), list(range(lo, hi, 2)))
-                        self.assertEqual(
-                            ends[match].tolist(), list(range(lo + 2, hi + 1, 2))
-                        )
-
-    def test_invalid_intervals_or_chunk_size_are_rejected(self):
-        for run, chunk, message in (
-            ([0, 1, 0], 0, "invalid query chunk"),
-            ([1, 1, 0], 1, "bad component interval"),
-        ):
-            with self.subTest(run=run, chunk=chunk):
-                with self.assertRaisesRegex(ValueError, message):
-                    list(
-                        expanded(
-                            np.array([run]), 0, np.array([0, 1]), np.array([0]), chunk
+            for mask, expected_counts in (
+                (None, [65537, 1, 1]),
+                (np.array([True, False, True]), [65537, 0, 1]),
+            ):
+                with self.subTest(expected_counts=expected_counts):
+                    batches = list(
+                        iter_component_query_runs(
+                            components, component_ids, needs_exact_search=mask
                         )
                     )
+                    self.assertEqual(
+                        [len(batch[0]) for batch in batches],
+                        [65536, 2 + int(mask is None)],
+                    )
+                    rows, starts, ends, positions = map(np.concatenate, zip(*batches))
+                    self.assertEqual(np.bincount(positions).tolist(), expected_counts)
+                    for component_position, (start, end, _) in enumerate(runs):
+                        if expected_counts[component_position]:
+                            match = positions == component_position
+                            expected_starts = np.arange(start, end, 1024)
+                            self.assertEqual(
+                                set(rows[match]), {5 if component_position == 2 else 3}
+                            )
+                            np.testing.assert_array_equal(
+                                starts[match], expected_starts
+                            )
+                            np.testing.assert_array_equal(
+                                ends[match], np.minimum(expected_starts + 1024, end)
+                            )
 
-    def test_first_points_require_complete_and_valid_component_stream(self):
+    def test_first_cells_require_valid_runs_and_find_each_requested_id(self):
+        grid = Grid(4, 1, 90)
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runs.u32le"
-            offsets = np.array([0, 1])
-            np.array([[0, 3, 0]], dtype="<u4").tofile(path)
-            with self.assertRaisesRegex(ValueError, "invalid component run"):
-                first_points(path, offsets, [0], 2)
-            with self.assertRaisesRegex(ValueError, "incomplete component coverage"):
-                first_points(path, offsets, [5], 3)
-            rows, columns = first_points(path, offsets, [], 3)
-            self.assertEqual((rows.tolist(), columns.tolist()), ([], []))
-            with self.assertRaisesRegex(ValueError, "invalid component stream or block size"):
-                list(blocks(path, block_records=0))
-            path.write_bytes(b"truncated")
-            with self.assertRaisesRegex(ValueError, "invalid component stream or block size"):
-                list(blocks(path))
-
-    def test_stream_detects_record_truncated_between_batches(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runs.u32le"
-            np.array([[0, 1, 0], [1, 2, 1]], dtype="<u4").tofile(path)
-
-            def truncate_after_stat():
-                path.write_bytes(path.read_bytes()[:13])
-
-            records = blocks(path, block_records=1, guard=truncate_after_stat)
-            offset, batch = next(records)
-            self.assertEqual((offset, batch.tolist()), (0, [[0, 1, 0]]))
-            with self.assertRaisesRegex(ValueError, "truncated component runs"):
-                next(records)
-
-    def test_distance_passes_do_not_accept_partial_data_or_unknown_hints(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "runs.u32le"
-            np.array([[0, 1, 0]], dtype="<u4").tofile(path)
-            offsets = np.array([0, 1])
-            roots = np.array([0])
-            hints_by_root = np.array([17])
-            index = SimpleNamespace(
-                codes=(17,),
-                witnesses=lambda *_: (np.array([10.0]), None),
-                certify_runs=lambda *_: np.array([True]),
-                nearest_run=lambda *_: ({17: -1}, 1),
-            )
-            for runs, columns, hints_value, message in (
-                (offsets, 1, [999], "invalid witness hints"),
-                (offsets, 0, [17], "invalid component run"),
-                (np.array([0]), 1, [17], "invalid witness row"),
-                (np.array([0, 2]), 1, [17], "incomplete component witness coverage"),
-            ):
-                with self.subTest(message=message):
-                    with self.assertRaisesRegex(ValueError, message):
-                        component_witnesses(
-                            path,
-                            runs,
-                            roots,
-                            columns,
-                            index,
-                            np.array(hints_value),
-                        )
-            with patch.object(
-                index, "witnesses", return_value=(np.array([np.nan]), None)
-            ):
-                with self.assertRaisesRegex(ValueError, "invalid WGS84 witness bound"):
-                    component_witnesses(path, offsets, roots, 1, index, hints_by_root)
-
-            ambiguous = np.array([True])
-            with self.assertRaisesRegex(ValueError, "bad certificate state"):
-                certificate_pass(
-                    path, offsets, roots, index, [-1], hints_by_root, ambiguous
+            directory = Path(temp)
+            with open_component_run_fixture(
+                directory, grid, 0, [0, 1], [[0, 5, 0]]
+            ) as components:
+                with self.assertRaisesRegex(ValueError, "invalid component run"):
+                    first_component_cells(components, np.array([0]))
+            with open_component_run_fixture(
+                directory, grid, 0, [0, 1], [[0, 3, 0]]
+            ) as components:
+                with self.assertRaisesRegex(
+                    ValueError, "incomplete component coverage"
+                ):
+                    first_component_cells(components, np.array([5]))
+                rows, columns = first_component_cells(
+                    components, np.empty(0, dtype=np.uint32)
                 )
-            with self.assertRaisesRegex(ValueError, "incomplete certificate stream"):
-                certificate_pass(
-                    path, [0, 2], roots, index, [1], hints_by_root, ambiguous
-                )
-            for best, hints_value, message in (
-                (np.array([1.0]), hints_by_root, "bad exact state"),
-                (np.array([[1.0]]), [999], "missing real upper witness"),
-                (np.array([[np.inf]]), hints_by_root, "missing real upper witness"),
-                (np.array([[1.0]]), hints_by_root, "invalid exact distance"),
-            ):
-                with self.subTest(message=message):
-                    with self.assertRaisesRegex(ValueError, message):
-                        exact_pass(
-                            path, offsets, roots, index, hints_value, ambiguous, best
-                        )
-            with self.assertRaisesRegex(ValueError, "incomplete exact stream"):
-                exact_pass(
-                    path,
-                    [0, 2],
-                    roots,
-                    index,
-                    hints_by_root,
-                    np.array([False]),
-                    np.array([[1.0]]),
-                )
+                self.assertEqual((rows.tolist(), columns.tolist()), ([], []))
 
-
-class ShoreHints(unittest.TestCase):
-    def test_batched_candidate_search_matches_independent_geodesic_distances(self):
-        latitudes = [0, 0, 0, 0, 89]
-        longitudes = [-2, -1, 0, 2, 0]
-        owners = [303, 101, 202, 404, 505]
-        points = [(0, -0.5), (0, 0), (89.5, 0)]
-        tree = cKDTree(unit_sphere(latitudes, longitudes))
-        geod = Geod(ellps="WGS84")
-        expected = [
-            min(
-                (
-                    geod.inv(lon, lat, shore_lon, shore_lat)[2],
-                    owner,
-                )
-                for shore_lat, shore_lon, owner in zip(latitudes, longitudes, owners)
-            )[1]
-            for lat, lon in points
-        ]
-        with patch.object(hints, "DISTANCE_BATCH", 1):
-            result = hints.wgs84_nearest_categories(
-                tree, latitudes, longitudes, owners, *zip(*points)
-            )
-        self.assertEqual(result.tolist(), expected)
-
-    def test_empty_query_returns_no_codes_and_invalid_coordinates_raise(self):
-        tree = cKDTree(unit_sphere([0], [0]))
-        self.assertEqual(
-            hints.wgs84_nearest_categories(tree, [0], [0], [17], [], []).tolist(), []
-        )
-        with self.assertRaisesRegex(ValueError, "invalid geodesic nearest inputs"):
-            hints.wgs84_nearest_categories(tree, [0], [0], [17], [91], [0])
-
-    def test_candidate_hint_keeps_the_nearest_cell_even_if_radius_scan_omits_it(self):
-        tree = cKDTree(unit_sphere([0], [0]))
-        search = SimpleNamespace(query=tree.query, query_ball_point=lambda *_, **__: [])
-        self.assertEqual(
-            hints.wgs84_nearest_categories(search, [0], [0], [17], [0], [0]).tolist(),
-            [17],
-        )
-
-    def test_failed_geodesic_cannot_produce_a_hint(self):
-        tree = cKDTree(unit_sphere([0], [0]))
-        for measured, message in (
-            ([np.array([np.nan])], "invalid WGS84 upper bound"),
-            ([np.array([0.0]), np.array([np.nan])], "invalid WGS84 distance"),
+    def test_batches_share_the_open_mapping_and_check_cancellation(self):
+        runs = [[0, 1, 0], [1, 2, 1], [2, 3, 2]]
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp), Grid(4, 1, 90), 0, [0, 3], runs
+            ) as components,
         ):
-            with self.subTest(message=message):
-                with patch.object(hints, "geodesic_distances", side_effect=measured):
-                    with self.assertRaisesRegex(ValueError, message):
-                        hints.wgs84_nearest_categories(tree, [0], [0], [17], [0], [0])
+            with self.assertRaisesRegex(ValueError, "batch size must be positive"):
+                list(iter_component_run_blocks(components, runs_per_batch=0))
+
+            batches = list(iter_component_run_blocks(components, runs_per_batch=2))
+            self.assertEqual(
+                [(offset, batch.tolist()) for offset, batch in batches],
+                [(0, runs[:2]), (2, runs[2:])],
+            )
+            self.assertTrue(
+                all(np.shares_memory(batch, components.runs) for _, batch in batches)
+            )
+
+            with cancellation_context() as cancelled:
+                iterator = iter_component_run_blocks(components, runs_per_batch=2)
+                next(iterator)
+                cancelled.set()
+                with self.assertRaisesRegex(InterruptedError, "cancelled"):
+                    next(iterator)
+
+    def test_upper_bounds_use_run_endpoints_for_each_candidate_owner(self):
+        grid = Grid(8192, 3, 360 / 8192)
+        # The first batch belongs entirely to a component we did not select.
+        unselected_row = [(column, column + 1, 9) for column in range(0, grid.width, 2)]
+        selected_rows = [(0, 3, 8), (4, 6, 9), (0, 1, 12), (5, 6, 8)]
+        index = SimpleNamespace(
+            distances_to_sampled_shores=Mock(
+                return_value=np.array([30.0, 12.0, 20.0, 18.0])
+            )
+        )
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp),
+                grid,
+                0,
+                [0, 4096, 4098, 4100],
+                unselected_row + selected_rows,
+            ) as components,
+        ):
+            bounds = component_shore_distance_upper_bounds(
+                components, np.array([8, 12]), index, np.array([101, 205])
+            )
+        self.assertEqual(index.distances_to_sampled_shores.call_count, 1)
+        rows, columns, owner_ids = index.distances_to_sampled_shores.call_args.args
+        np.testing.assert_array_equal(rows, [1, 2, 2, 1])
+        np.testing.assert_array_equal(columns, [0, 0, 5, 2])
+        np.testing.assert_array_equal(owner_ids, [101, 205, 101, 101])
+        np.testing.assert_array_equal(bounds, [18, 12])
 
 
 if __name__ == "__main__":

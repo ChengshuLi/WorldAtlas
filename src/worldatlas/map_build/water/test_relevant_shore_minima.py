@@ -1,43 +1,29 @@
 """Exact fallback excludes a class only after a conservative distance proof."""
 
 from worldatlas.geodesy.wgs84 import unit_sphere
-from worldatlas.map_build.water.test_helpers import index_present
+from worldatlas.map_build.water.shore_distance import build_owner_shore_indexes
 import unittest
 from unittest.mock import patch
 import numpy as np
 from pyproj import Geod
-from worldatlas.map_build.water import shared_nearest as s
+from worldatlas.map_build.water import shore_distance as s
 
 REFERENCE_GEOD = Geod(ellps="WGS84")
 
 
 class RelevantMinimaTest(unittest.TestCase):
-    (width, height, step) = (131072, 65536, 360 / 131072)
     owners = [17, 18, 19]
 
     def indexes(self, lat, lon, categories):
         (lat, lon) = (np.asarray(lat), np.asarray(lon))
-        return index_present(
+        return build_owner_shore_indexes(
             {
-                "lat": lat,
-                "lon": lon,
-                "mids": unit_sphere(lat, lon),
-                "category": np.asarray(categories),
+                "latitudes": lat,
+                "longitudes": lon,
+                "unit_sphere_points": unit_sphere(lat, lon),
+                "owner_entity_ids": np.asarray(categories),
             },
             self.owners,
-        )
-
-    def classify(self, lat, lon, indexes, **kwargs):
-        return s.classify_wgs84(
-            lat,
-            lon,
-            (0, self.width, 0, self.height),
-            self.width,
-            self.height,
-            self.step,
-            self.owners,
-            indexes,
-            **kwargs,
         )
 
     def test_near_tie_excludes_distant_class_with_or_without_band(self):
@@ -49,12 +35,12 @@ class RelevantMinimaTest(unittest.TestCase):
         for kwargs in ({}, {"band": 22224.0}):
             with patch.object(
                 s,
-                "exact_minima_by_ordered_chord",
-                wraps=s.exact_minima_by_ordered_chord,
+                "measure_nearest_shore_distances",
+                wraps=s.measure_nearest_shore_distances,
             ) as exact:
-                (result, stats) = self.classify([0.0], [0.0], indexes, **kwargs)
+                query = np.array([0.0])
+                result = s.assign_points_to_nearest_shore(query, query, indexes, **kwargs)
             self.assertEqual(result.tolist(), [17])
-            self.assertEqual(stats["exact"], 1)
             self.assertEqual(len(exact.call_args_list), 2)
             self.assertTrue(
                 all(
@@ -73,10 +59,11 @@ class RelevantMinimaTest(unittest.TestCase):
             )
             with patch.object(
                 s,
-                "exact_minima_by_ordered_chord",
-                wraps=s.exact_minima_by_ordered_chord,
+                "measure_nearest_shore_distances",
+                wraps=s.measure_nearest_shore_distances,
             ) as exact:
-                result, stats = self.classify([0.0], [0.0], indexes, band=22224.0)
+                query = np.array([0.0])
+                result = s.assign_points_to_nearest_shore(query, query, indexes, band=22224.0)
                 computed = REFERENCE_GEOD.inv(0.0, 0.0, near[0], near[1])[2]
                 self.assertEqual(result.tolist(), [17 if computed <= 22224.0 else 0])
             self.assertEqual(len(exact.call_args_list), 1)
@@ -116,7 +103,7 @@ class RelevantMinimaTest(unittest.TestCase):
                 reference = expected.copy()
                 if band is not None:
                     reference[minimum > band] = 0
-                (result, _) = self.classify(query_lat, query_lon, indexes, band=band)
+                result = s.assign_points_to_nearest_shore(query_lat, query_lon, indexes, band=band)
                 np.testing.assert_array_equal(result, reference)
 
 

@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import fcntl
-import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import closing, contextmanager
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 from stat import S_ISREG
-from typing import Any, TypedDict, cast
+from typing import NamedTuple, TypedDict, cast
 
 import numpy
 import pyarrow
@@ -23,19 +23,16 @@ import scipy
 from osgeo import gdal
 from pyproj import datadir
 
+from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
-from worldatlas.map_build.execution.journal import verify_anchor
-from worldatlas.map_build.execution.timing import (
-    TIMING_LOG,
-    SetupStart,
-    Timing,
-    verify_setup_timing,
-)
+from worldatlas.map_build.execution.journal import JournalAnchor, verify_anchor
+from worldatlas.map_build.execution.timing import TIMING_LOG, Timing, TimingKind
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
     json_bytes,
     pin_file,
+    pin_file_bytes,
     read_json,
     sha256_file,
     sync_directory,
@@ -45,6 +42,27 @@ from worldatlas.shared.files import (
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 TASK_CHECKPOINT_SCHEMA = "worldatlas-task-checkpoint-v2"
+
+
+@contextmanager
+def task_scratch(output_directory: Path) -> Generator[Path]:
+    """Keep disposable files beside a task's completed output directory.
+
+    Args:
+        output_directory: Directory that the checkpoint will inventory.
+
+    Yields:
+        A clean scratch directory. Remove it on exit or before retrying an
+        interrupted task.
+    """
+    directory = output_directory.with_name(f".{output_directory.name}-work")
+    if directory.is_dir():
+        shutil.rmtree(directory)
+    directory.mkdir()
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory)
 
 
 def save_or_verify_settings(path: Path, settings: JSONValue) -> FilePin:
@@ -66,7 +84,7 @@ def save_or_verify_settings(path: Path, settings: JSONValue) -> FilePin:
             raise ValueError(f"saved build settings differ: {path}")
     else:
         write_bytes_atomic(path, data)
-    return FilePin(path=str(path), sha256=hashlib.sha256(data).hexdigest())
+    return pin_file_bytes(path, data)
 
 
 class RunFilePins:
@@ -74,10 +92,10 @@ class RunFilePins:
 
     def __init__(self) -> None:
         """Start an empty checksum cache for one build attempt."""
-        self.digests: dict[Path, tuple[os.stat_result, str]] = {}
+        self._checksums: dict[Path, tuple[tuple[int, int, int, int, int], str]] = {}
 
     @staticmethod
-    def stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
+    def _file_stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
         """Identify the file and the last changes to its bytes or metadata.
 
         Args:
@@ -111,13 +129,14 @@ class RunFilePins:
         before = path.stat()
         if not S_ISREG(before.st_mode):
             raise ValueError(f"not a file: {path}")
-        previous = self.digests.get(path)
-        if previous is not None and self.stamp(previous[0]) == self.stamp(before):
+        stamp = self._file_stamp(before)
+        previous = self._checksums.get(path)
+        if previous is not None and previous[0] == stamp:
             return {"path": str(path), "sha256": previous[1]}
         checksum = sha256_file(path)
-        if self.stamp(path.stat()) != self.stamp(before):
+        if self._file_stamp(path.stat()) != stamp:
             raise ValueError(f"file changed while hashing: {path}")
-        self.digests[path] = (before, checksum)
+        self._checksums[path] = (stamp, checksum)
         return {"path": str(path), "sha256": checksum}
 
     def verify(self, pins: Iterable[FilePin]) -> None:
@@ -140,10 +159,11 @@ class RunFilePins:
             directory: Physical, membership, or ownership layer directory.
 
         Returns:
-            Pins for rows.u32le followed by runs.u32le.
+            Pins for the row index followed by runs.u32le.
         """
         return [
-            self.pin(Path(directory) / name) for name in ("rows.u32le", "runs.u32le")
+            self.pin(row_index_path(directory)),
+            self.pin(Path(directory) / "runs.u32le"),
         ]
 
     def inventory(self, paths: Iterable[Path | str]) -> list[FilePin]:
@@ -183,7 +203,19 @@ class RunFilePins:
         return result
 
 
-type RuntimeIdentity = dict[str, str | FilePin]
+class RuntimeIdentity(TypedDict):
+    """Identify Python, its libraries, and the PROJ data used by the build."""
+
+    executable: str
+    version: str
+    binary_sha256: str
+    numpy: str
+    scipy: str
+    pyproj: str
+    proj: str
+    proj_database: FilePin
+    gdal: str
+    pyarrow: str
 
 
 def runtime_identity() -> RuntimeIdentity:
@@ -207,41 +239,22 @@ def runtime_identity() -> RuntimeIdentity:
     }
 
 
-def code_identity(scripts: Path | str) -> dict[str, str]:
-    """Hash Python and native source files under a package.
-
-    Args:
-        scripts: Directory holding source files.
-
-    Returns:
-        Relative path strings mapped to lowercase SHA-256 digests.
-    """
-    return {
-        str(path.relative_to(scripts)): sha256_file(path)
-        for path in sorted(Path(scripts).rglob("*"))
-        if path.is_file()
-        and "__pycache__" not in path.parts
-        and path.suffix in {".py", ".cpp", ".c", ".h", ".hpp", ".sh"}
-    }
-
-
 class RepositoryIdentity(TypedDict):
-    """Record the Git commit, local changes, and setup files for a build."""
+    """Record the Git commit and local changes for a build."""
 
     commit: str
     working_changes: str | None
-    setup: dict[str, str]
 
 
 def repository_identity(package: Path | str) -> RepositoryIdentity | None:
-    """Record the Git checkout and setup files used for this build.
+    """Record the Git checkout used for this build.
 
     Args:
         package: Package directory in a possible Git checkout.
 
     Returns:
-        Dictionary with commit, local diff, and setup file text, or None
-        when the package is outside a Git checkout.
+        Dictionary with the commit ID and local diff, or None when the
+        package is outside a Git checkout.
     """
     root = next(
         (p for p in Path(package).resolve().parents if (p / ".git").exists()), None
@@ -266,12 +279,48 @@ def repository_identity(package: Path | str) -> RepositoryIdentity | None:
     return {
         "commit": (git("rev-parse", "HEAD") or "").strip(),
         "working_changes": git("diff", "--binary", "HEAD"),
-        "setup": {
-            name: (root / name).read_text()
-            for name in ("environment.yml", "pyproject.toml")
-            if (root / name).is_file()
-        },
     }
+
+
+class BuildProducer(TypedDict):
+    """Identify the source code and runtime for one build attempt."""
+
+    repository: RepositoryIdentity | None
+    runtime: RuntimeIdentity
+    scripts_root: str
+    source_archive: FilePin
+
+
+class TaskCode(TypedDict):
+    """Name the module and function that executed a checkpointed task."""
+
+    module: str
+    function: str
+
+
+class TaskInvocation(TypedDict):
+    """Identify a task, its pinned inputs, and where it is expected to write."""
+
+    stage: str
+    inputs: list[FilePin]
+    outputs: list[str]
+    code: TaskCode
+
+
+class TaskAdmission(TypedDict):
+    """Record the inputs and timing prefix saved before a task starts."""
+
+    timing_anchor: JournalAnchor
+    invocation: TaskInvocation
+
+
+class TaskReceipt(TaskAdmission):
+    """Store verified task outputs, the returned value, and its timing anchor."""
+
+    schema: str
+    attempt: str
+    outputs: list[FilePin]
+    result: JSONValue
 
 
 class RunLock:
@@ -295,38 +344,42 @@ class RunLock:
 
     def close(self) -> None:
         """Close the lock file and release the lock."""
-        if not self.stream.closed:
-            self.stream.close()
-
-    def __del__(self) -> None:
-        """Release the lock when the runner is collected."""
-        self.close()
+        self.stream.close()
 
 
 class Checkpoints:
     """Save and verify a build stage's completed outputs."""
 
-    def __init__(self, root: Path | str, build_attempt_id: str) -> None:
+    def __init__(
+        self,
+        root: Path | str,
+        build_attempt_id: str,
+        *,
+        parent: Checkpoints | None = None,
+    ) -> None:
         """Prepare the run's checkpoint directory.
 
         Args:
             root: Directory for stage checkpoint files.
             build_attempt_id: Identifier for this invocation of the build.
+            parent: Run checkpoint store when creating a disposable work store.
         """
         self.root = Path(root).resolve()
         self.build_attempt_id = build_attempt_id
-        self.files = RunFilePins()
+        self.run_directory = (
+            self.root.parent if parent is None else parent.run_directory
+        )
+        self.files = RunFilePins() if parent is None else parent.files
         self.root.mkdir(exist_ok=True)
-        self.preserved = self.root.parent / "preserved"
 
-    def stage(self, name: str) -> Path:
-        """Create or open a named stage's checkpoint directory.
+    def _task_checkpoint_directory(self, name: str) -> Path:
+        """Create or open the checkpoint directory for one task.
 
         Args:
-            name: Stage ID using lowercase letters, digits, hyphens or underscores.
+            name: Task ID using lowercase letters, digits, hyphens or underscores.
 
         Returns:
-            Directory for the stage.
+            Path to the task's checkpoint directory.
 
         Raises:
             ValueError: The stage name is invalid.
@@ -339,9 +392,7 @@ class Checkpoints:
         path.mkdir(exist_ok=True)
         return path
 
-    def _verify_completion(
-        self, path: Path, invocation: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    def _verify_completion(self, path: Path, invocation: TaskInvocation) -> TaskReceipt:
         """Read a completion record and verify its files and timing log.
 
         Args:
@@ -349,102 +400,81 @@ class Checkpoints:
             invocation: Current task request to compare with the saved request.
 
         Returns:
-            The saved record, including the task's return value.
+            The verified checkpoint, including the producing attempt and task result.
 
         Raises:
             ValueError: The record uses an unsupported format or its data changed.
         """
-        receipt = read_json(path)
+        receipt = self._read_completed_checkpoint(path)
         name = path.parent.name
-        if receipt.get("schema") != TASK_CHECKPOINT_SCHEMA:
-            raise ValueError(
-                "resume this task with its original checkpoint format: " + name
-            )
         saved = receipt["invocation"]
         # The function name is provenance. Resume compares the task's data.
-        if invocation is not None and any(
-            saved[key] != invocation[key] for key in ("stage", "inputs", "outputs")
-        ):
+        if any(saved[key] != invocation[key] for key in ("stage", "inputs", "outputs")):
             raise ValueError("completed command identity changed: " + name)
-        verify_anchor(receipt["timing_anchor"], self.root.parent / TIMING_LOG)
-        self.files.verify(saved["inputs"])
-        if self.files.inventory(saved["outputs"]) != receipt["outputs"]:
-            raise ValueError("completed stage output changed: " + name)
+        verify_anchor(receipt["timing_anchor"], self.run_directory / TIMING_LOG)
+        self.verify_checkpoint_files(receipt)
         return receipt
 
-    def preserve(
-        self, name: str, paths: Iterable[Path | str]
-    ) -> list[tuple[Path, Path]]:
-        """Move incomplete outputs aside for debugging.
+    def _read_completed_checkpoint(self, path: Path) -> TaskReceipt:
+        """Read a completion record in the current checkpoint format.
 
         Args:
-            name: Stage ID used to name the preserved directory.
-            paths: Output paths to move if present.
+            path: Path to the task's complete.json file.
 
         Returns:
-            List of (original_path, preserved_path) pairs.
+            The saved checkpoint record.
 
         Raises:
-            ValueError: A path is outside the current run.
+            ValueError: The record uses an unsupported format.
         """
-        existing = list(
-            dict.fromkeys(
-                Path(path)
-                for path in paths
-                if Path(path).exists() or Path(path).is_symlink()
+        receipt: TaskReceipt = read_json(path)
+        if receipt.get("schema") != TASK_CHECKPOINT_SCHEMA:
+            raise ValueError(
+                "resume this task with its original checkpoint format: "
+                + path.parent.name
             )
-        )
-        if not existing:
-            return []
-        destination = self.preserved / (name + "-" + uuid.uuid4().hex)
-        destination.mkdir(parents=True)
-        moved = []
-        for index, path in enumerate(existing):
-            if (
-                not path.resolve().is_relative_to(self.root.parent)
-                or path.resolve() == self.root.parent
-            ):
-                raise ValueError("partial output outside run cannot be moved")
-            target = destination / f"{index}-{path.name}"
-            path.rename(target)
-            moved.append((path, target))
-            sync_directory(path.parent)
-        sync_directory(destination)
-        sync_directory(destination.parent)
-        return moved
+        return receipt
 
-    def verify_all(self) -> None:
-        """Verify the timing log and saved files for every completed stage.
-
-        Raises:
-            ValueError: A log prefix or file differs from its saved record.
-        """
-        for path in self.root.glob("*/attempt-*/admitted.json"):
-            admission = read_json(path)
-            verify_anchor(admission["timing_anchor"], self.root.parent / TIMING_LOG)
-        for path in self.root.glob("*/complete.json"):
-            self._verify_completion(path)
-
-    def begin(self, name: str) -> Path:
-        """Create a directory for one attempt to run a checkpointed task.
-
-        Args:
-            name: Task ID used for the checkpoint directory.
+    def verify_resume_journal(self) -> list[TaskReceipt]:
+        """Verify the saved portions of the timing log before opening it to append.
 
         Returns:
-            Path to the new task attempt directory under the task's checkpoint.
+            Completed checkpoints for verifying their files during setup.
+
+        Raises:
+            ValueError: A checkpoint format or log prefix fails verification.
         """
-        task_attempt_dir = self.stage(name) / ("attempt-" + uuid.uuid4().hex)
-        task_attempt_dir.mkdir()
-        sync_directory(task_attempt_dir.parent)
-        return task_attempt_dir
+        journal_path = self.run_directory / TIMING_LOG
+        for path in self.root.glob("*/attempt-*/admitted.json"):
+            admission: TaskAdmission = read_json(path)
+            verify_anchor(admission["timing_anchor"], journal_path)
+        completed = []
+        for path in self.root.glob("*/complete.json"):
+            receipt = self._read_completed_checkpoint(path)
+            verify_anchor(receipt["timing_anchor"], journal_path)
+            completed.append(receipt)
+        return completed
+
+    def verify_checkpoint_files(self, receipt: TaskReceipt) -> None:
+        """Verify the input checksums and exact output inventory of a checkpoint.
+
+        Args:
+            receipt: Completed task record with its saved file pins.
+
+        Raises:
+            ValueError: The saved inputs or outputs changed.
+        """
+        invocation = receipt["invocation"]
+        self.files.verify(invocation["inputs"])
+        if self.files.inventory(invocation["outputs"]) != receipt["outputs"]:
+            raise ValueError("completed stage output changed: " + invocation["stage"])
 
     def _write_completion(
         self,
         path: Path,
-        invocation: dict[str, Any],
+        invocation: TaskInvocation,
         result: JSONValue,
-        timing_anchor: dict[str, str | int],
+        timing_anchor: JournalAnchor,
     ) -> None:
         """Save the task's return value and verified files in one record.
 
@@ -452,20 +482,19 @@ class Checkpoints:
             path: Destination for the completion record.
             invocation: Task request with input pins and expected output paths.
             result: JSON-compatible value returned by the task.
-            timing_anchor: Timing log path, prefix length and digest.
+            timing_anchor: Timing log prefix length and digest.
+
         """
         self.files.verify(invocation["inputs"])
-        write_json(
-            path,
-            {
-                "schema": TASK_CHECKPOINT_SCHEMA,
-                "attempt": self.build_attempt_id,
-                "timing_anchor": timing_anchor,
-                "invocation": invocation,
-                "outputs": self.files.inventory(invocation["outputs"]),
-                "result": result,
-            },
-        )
+        receipt: TaskReceipt = {
+            "schema": TASK_CHECKPOINT_SCHEMA,
+            "attempt": self.build_attempt_id,
+            "timing_anchor": timing_anchor,
+            "invocation": invocation,
+            "outputs": self.files.inventory(invocation["outputs"]),
+            "result": result,
+        }
+        write_json(path, receipt)
 
     def run_function[Result: JSONValue](
         self,
@@ -476,12 +505,15 @@ class Checkpoints:
         timing: Timing,
         inputs: Iterable[FilePin],
         outputs: Iterable[Path | str],
-        timing_kind: str = "processing",
+        timing_kind: TimingKind = "processing",
     ) -> Result:
         """Run a task or load its verified result from an earlier task attempt.
 
-        Each new task attempt records its starting inputs in ``admitted.json``
-        and stores any traceback from the operation in ``error.log``.
+        Keep ``admitted.json`` until ``complete.json`` is safely written. The
+        completion record includes the same task request and verifies a later
+        point in the timing log. Failed attempts keep their admission record,
+        any traceback in ``error.log``, and partial outputs in place. A retry
+        clears the partial outputs after verifying its inputs.
 
         Args:
             name: Task ID for the checkpoint.
@@ -499,113 +531,140 @@ class Checkpoints:
             ValueError: An output path escapes the run or saved data no longer matches.
         """
         input_pins = [FilePin(path=pin["path"], sha256=pin["sha256"]) for pin in inputs]
-        outputs = [Path(path).absolute() for path in outputs]
-        run = self.root.parent
-        if any(
-            not path.resolve().is_relative_to(run.resolve())
-            or path.resolve() == run.resolve()
-            for path in outputs
-        ):
-            raise ValueError("stage output outside run or replaces run root")
-        completion_path = self.stage(name) / "complete.json"
+        output_paths = [Path(path).absolute() for path in outputs]
+        for path in output_paths:
+            resolved = path.resolve()
+            if resolved == self.run_directory or not resolved.is_relative_to(
+                self.run_directory
+            ):
+                raise ValueError("stage output outside run or replaces run root")
+        checkpoint_directory = self._task_checkpoint_directory(name)
+        completion_path = checkpoint_directory / "complete.json"
         function = operation.func if isinstance(operation, partial) else operation
-        invocation = {
+        invocation: TaskInvocation = {
             "stage": name,
             "inputs": input_pins,
-            "outputs": list(map(str, outputs)),
+            "outputs": list(map(str, output_paths)),
             "code": {"module": function.__module__, "function": function.__qualname__},
         }
         if completion_path.exists():
-            return cast(
-                Result, self._verify_completion(completion_path, invocation)["result"]
+            completion = self._verify_completion(completion_path, invocation)
+            timing.event(
+                {
+                    "event": "checkpoint-reused",
+                    "id": f"{group}/{name}",
+                    "group": group,
+                    "completed_in_attempt": completion["attempt"],
+                }
             )
-        self.preserve(name, outputs)
-        task_attempt_dir = self.begin(name)
+            return cast(Result, completion["result"])
+
         self.files.verify(input_pins)
-        write_json(
-            task_attempt_dir / "admitted.json",
-            {
-                "invocation": invocation,
-                "inputs": input_pins,
-                "timing_anchor": timing.anchor(),
-            },
-        )
+        # Leave partial outputs in place until a retry has verified its inputs.
+        for path in output_paths:
+            if not path.is_symlink() and path.is_dir():
+                shutil.rmtree(path)
+            else:
+                path.unlink(missing_ok=True)
+        task_attempt_directory = checkpoint_directory / ("attempt-" + uuid.uuid4().hex)
+        task_attempt_directory.mkdir()
+        sync_directory(checkpoint_directory)
+        admission_path = task_attempt_directory / "admitted.json"
+        admission: TaskAdmission = {
+            "invocation": invocation,
+            "timing_anchor": timing.anchor(),
+        }
+        write_json(admission_path, admission)
         try:
-            with timing.measure(group, name, kind=timing_kind):
+            with timing.measure(group, name, timing_kind=timing_kind):
                 result = operation()
             self._write_completion(completion_path, invocation, result, timing.anchor())
         except BaseException:
-            (task_attempt_dir / "error.log").write_text(
+            (task_attempt_directory / "error.log").write_text(
                 traceback.format_exc(), encoding="utf-8"
             )
             raise
+        admission_path.unlink()
+        task_attempt_directory.rmdir()
         return cast(Result, read_json(completion_path)["result"])
 
 
-def prepare_run_attempt(root: Path, *, resume: bool) -> tuple[Path, Checkpoints]:
-    """Verify prior work and save the code used by the new build attempt.
+def prepare_run_directory(output: Path, *, input_cache: Path, resume: bool) -> None:
+    """Check the output location, then create it or verify it for resume.
+
+    Args:
+        output: Resolved output directory for this run.
+        input_cache: Directory holding downloaded input files.
+        resume: Whether the output directory must already exist.
+
+    Raises:
+        ValueError: The directory is unsuitable for the requested mode.
+    """
+    cache = input_cache.resolve()
+    if output.is_relative_to(cache) or cache.is_relative_to(output):
+        raise ValueError("output and the input cache must use separate directories")
+    if not output.parent.is_dir():
+        raise ValueError("output parent directory must exist")
+    if resume:
+        if not output.is_dir():
+            raise ValueError("resume requires an existing output directory")
+    else:
+        try:
+            output.mkdir(mode=0o700)
+        except FileExistsError:
+            raise ValueError("a fresh build requires a new output directory") from None
+
+
+class RunAttempt(NamedTuple):
+    """Hold one attempt's directory and access to the shared run files.
+
+    Each attempt opens its own timer for the same timing log. On resume,
+    ``completed_checkpoints`` holds the earlier receipts read from the run's
+    checkpoint directory so setup can verify their files.
+    """
+
+    directory: Path
+    timing: Timing
+    checkpoints: Checkpoints
+    completed_checkpoints: list[TaskReceipt]
+
+
+def open_run_attempt(root: Path, *, resume: bool) -> RunAttempt:
+    """Verify the old journal and open it for a new attempt.
 
     Args:
         root: Run directory whose lock the caller holds.
-        resume: Whether to reuse the run's existing attempts directory.
+        resume: Whether to verify and continue the earlier run.
 
     Returns:
-        The new attempt directory and its checkpoint store.
+        The attempt directory, open timer, checkpoint store, and earlier
+        completion records. The caller closes the timer after use.
     """
     attempt_id = uuid.uuid4().hex
     checkpoints = Checkpoints(root / "checkpoints", attempt_id)
-    checkpoints.verify_all()
-    verify_setup_timing(root)
+    # Verify the old log before opening it for append. Check the files named
+    # in these records during the timed setup stage.
+    completed_checkpoints = checkpoints.verify_resume_journal() if resume else []
     attempts = root / "attempts"
     attempts.mkdir(mode=0o700, exist_ok=resume)
     attempt_directory = attempts / attempt_id
     attempt_directory.mkdir()
-    source_archive = attempt_directory / "source-code.json.gz"
-    write_source(source_archive, capture_source(PACKAGE_ROOT))
-    write_json(
-        attempt_directory / "producer.json",
-        {
-            "code": code_identity(PACKAGE_ROOT),
-            "repository": repository_identity(PACKAGE_ROOT),
-            "runtime": runtime_identity(),
-            "scripts_root": str(PACKAGE_ROOT),
-            "source_archive": pin_file(source_archive),
-        },
-    )
-    return attempt_directory, checkpoints
+    timing = Timing.open_run(attempt_directory, resume=resume)
+    return RunAttempt(attempt_directory, timing, checkpoints, completed_checkpoints)
 
 
-@contextmanager
-def open_stage_workspace(
-    root: Path, request: FilePin, *, resume: bool
-) -> Generator[tuple[Checkpoints, Timing]]:
-    """Open a workspace for a standalone stage with the ordinary run tools.
+def save_attempt_code_snapshot(attempt_directory: Path) -> None:
+    """Save the code snapshot and runtime information for one build attempt.
 
     Args:
-        root: Output directory for the standalone run.
-        request: Path and digest of its input configuration.
-        resume: Whether to continue the saved request.
-
-    Yields:
-        The checkpoint store and timer, with the workspace locked.
-
-    Raises:
-        ValueError: The workspace state or saved request differs.
+        attempt_directory: Directory for this attempt's code and producer record.
     """
-    setup_started = SetupStart.now()
-    if root.exists() != resume or not root.parent.is_dir():
-        raise ValueError("output must have an existing parent and exist only on resume")
-    if not resume:
-        root.mkdir()
-    with closing(RunLock(root / "run.lock")):
-        saved = root / "run-request.json"
-        if resume:
-            if not saved.is_file() or read_json(saved) != request:
-                raise ValueError("saved stage request changed or is missing")
-        else:
-            write_json(saved, request)
-        attempt_dir, checkpoints = prepare_run_attempt(root, resume=resume)
-        with closing(
-            Timing.open_run(attempt_dir, setup_started, resume=resume)
-        ) as timing:
-            yield checkpoints, timing
+    source_archive = attempt_directory / "source-code.json.gz"
+    write_source(source_archive, capture_source(PACKAGE_ROOT))
+    producer: BuildProducer = {
+        "repository": repository_identity(PACKAGE_ROOT),
+        "runtime": runtime_identity(),
+        "scripts_root": str(PACKAGE_ROOT),
+        "source_archive": pin_file(source_archive),
+    }
+    write_json(attempt_directory / "producer.json", producer)

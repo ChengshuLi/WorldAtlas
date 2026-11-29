@@ -19,7 +19,7 @@ import pyarrow.parquet as pq
 from osgeo import gdal, ogr
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.inputs.configuration import WaterSettings
 from worldatlas.map_build.physical.sources import ShardMask, create_mask
@@ -142,7 +142,7 @@ def run(
     settings: WaterSettings,
     minimum_free_bytes: int,
     files: RunFilePins,
-    emit: Callable[..., None] = print,
+    emit: Callable[[str], None] = emit_progress,
 ) -> tuple[ShardMask, tuple[str, ...]]:
     """Write one complete water mask and its report.
 
@@ -155,7 +155,7 @@ def run(
         settings: Validated inland-water rasterizer options.
         minimum_free_bytes: Shared physical build disk reserve in bytes.
         files: Attempt-local file checksum verifier.
-        emit: Progress callback.
+        emit: Function that receives each progress message.
 
     Returns:
         Mask and report file pins, followed by the rasterizer identity. The
@@ -208,7 +208,7 @@ def run(
         check_cancelled()
         if shutil.disk_usage(out).free < reserve:
             raise ValueError(
-                'free disk below configured reserve; partial output preserved'
+                'free disk below configured reserve; partial output left in place'
             )
         gdal_batch(kernel, raster, batch, counts, invalid_rows, grid, tile, source)
         # Release this batch before Arrow reads the next one.
@@ -221,8 +221,7 @@ def run(
                     'invalid_polygon': counts['invalid_polygon'],
                     'gdal_cache_used_bytes': gdal.GetCacheUsed(),
                 }
-            ),
-            flush=True,
+            )
         )
     check_cancelled()
     raster.FlushCache()

@@ -2,17 +2,17 @@
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any
 
 from shapely import line_merge
 from shapely.geometry import MultiLineString
 
+from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources
-from worldatlas.source_imports.shared.storage import save_features
+from worldatlas.source_imports.shared.storage import LineResult, save_features
 
 
 def _read_way_sources(
@@ -63,7 +63,7 @@ def _read_way_sources(
     return nodes, ways
 
 
-def assemble(paths: Iterable[Path]) -> dict[str, Any]:
+def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
     """Merge selected ways into one open boundary.
 
     Args:
@@ -113,7 +113,7 @@ def osm_way_chain(
     way_source_ids: list[SourceId],
     feature_id: NonEmptyText,
     evidence_source_ids: list[SourceId] | None = None,
-) -> dict[str, str | int]:
+) -> LineResult:
     """Join archived OSM ways into one boundary and save their coordinates.
 
     Args:
@@ -132,4 +132,4 @@ def osm_way_chain(
     paths = acquire_sources(runtime, way_source_ids)
     geometry = assemble(paths)
     save_features(runtime, [{"feature_id": feature_id, "geometry": geometry}])
-    return dict(feature_id=feature_id, vertices=len(geometry['coordinates']))
+    return {'feature_id': feature_id, 'vertices': len(geometry['coordinates'])}

@@ -7,7 +7,7 @@ pair of cells. Longitude wraps at the edges of the grid.
 import math
 
 import numpy as np
-from numba.extending import register_jitable
+from numba import njit
 from numpy.typing import ArrayLike
 
 from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances
@@ -18,13 +18,13 @@ from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances
 # spherical-bound calculations. This margin only widens the search.
 DISTANCE_BOUND_ROUNDING_METRES = 0.001
 
-# Near antipodal points, increasing an arc barely increases its chord.
-# Give the chord limit a few dozen rounding steps at its maximum length
-# of 2, covering the trigonometry, coordinate differences and norm.
+# Near opposite points, a longer arc barely increases the straight-line gap.
+# Use 32 floating-point steps at the maximum chord length of 2 as a rounding
+# margin. This only keeps extra candidates for the WGS84 distance check.
 CHORD_BOUND_ROUNDING = 32 * math.ulp(2.0)
 
 
-@register_jitable
+@njit(cache=True)
 def wrapped_column_gap(
     first_start: int | np.ndarray,
     first_end: int | np.ndarray,
@@ -54,86 +54,98 @@ def wrapped_column_gap(
     return np.minimum(direct, wrapped)
 
 
-def run_pairs_batch(
-    y: int,
-    a: int,
-    b: int,
-    records: ArrayLike,
-    width: int,
+def best_reference_run_match(
+    query_row: int,
+    first_column: int,
+    end_column: int,
+    reference_runs: ArrayLike,
+    grid_width: int,
     north: float = 90.0,
     *,
-    incumbent: float,
-) -> tuple[dict[int, float], int]:
-    """Compare one run of cells with many reference runs.
+    distance_upper_bound: float,
+) -> tuple[float, int] | None:
+    """Find the closest measured shore match for one query run.
 
     For fixed latitudes, reducing the wrapped longitude gap cannot lengthen
     the shortest path. Each reference run therefore needs only its smallest
     possible gap. A lower bound skips runs that cannot improve the result.
 
     Args:
-        y: Row of the query run.
-        a: First column of the query run.
-        b: Exclusive end column of the query run.
-        records: N-by-4 array of (row, first_column, end_column, code) values.
-        width: Number of columns in one full turn.
+        query_row: Map row of the query run.
+        first_column: Inclusive start column of the query run.
+        end_column: Exclusive end column of the query run.
+        reference_runs: N-by-4 array of (row, start column, exclusive end
+            column, owner entity ID).
+        grid_width: Number of columns in one full turn.
         north: Latitude of the grid's top edge in degrees.
-        incumbent: Finite distance bound in metres used for pruning.
+        distance_upper_bound: Finite distance bound in metres used for pruning.
 
     Returns:
-        (closest_by_code, count). The dictionary gives the minimum tested
-        distance in metres per reference code. Count is the number of records.
+        The closest measured (distance in metres, owner entity ID), or None
+        when no runs need measuring. The lower owner ID wins an exact tie.
 
     Raises:
-        ValueError: A run, record shape, latitude, or distance bound is invalid.
+        ValueError: A run, record shape, latitude, or distance is invalid.
     """
     if not (
-        type(width) is int
-        and width >= 2
-        and all(type(x) is int for x in (y, a, b))
-        and 0 <= a < b <= width
-        and y >= 0
-        and math.isfinite(incumbent)
-        and incumbent >= 0
+        type(grid_width) is int
+        and grid_width >= 2
+        and all(type(index) is int for index in (query_row, first_column, end_column))
+        and 0 <= first_column < end_column <= grid_width
+        and query_row >= 0
+        and math.isfinite(distance_upper_bound)
+        and distance_upper_bound >= 0
     ):
         raise ValueError("invalid runs")
-    r = np.asarray(records)
-    if not len(r):
-        return {}, 0
-    if r.ndim != 2 or r.shape[1] != 4:
+    runs = np.asarray(reference_runs)
+    if not len(runs):
+        return None
+    if runs.ndim != 2 or runs.shape[1] != 4:
         raise ValueError("invalid records")
-    yy = r[:, 0].astype(np.int64)
-    left = r[:, 1].astype(np.int64)
-    right = r[:, 2].astype(np.int64)
-    codes = r[:, 3].astype(np.int64)
+    reference_rows, reference_starts, reference_ends, owner_entity_ids = runs.astype(
+        np.int64
+    ).T
     if (
-        np.any(yy < 0)
-        or np.any(left < 0)
-        or np.any(left >= right)
-        or np.any(right > width)
-        or np.any((codes <= 0) | (codes >= 2**32))
+        np.any(reference_rows < 0)
+        or np.any(reference_starts < 0)
+        or np.any(reference_starts >= reference_ends)
+        or np.any(reference_ends > grid_width)
+        or np.any((owner_entity_ids <= 0) | (owner_entity_ids >= 2**32))
     ):
         raise ValueError("invalid runs")
-    step = 360 / width
-    lat1 = north - (y + 0.5) * step
-    lat2 = north - (yy.astype(float) + 0.5) * step
-    if abs(lat1) > 90 or np.any(np.abs(lat2) > 90):
+    step = 360 / grid_width
+    query_latitude = north - (query_row + 0.5) * step
+    reference_latitudes = north - (reference_rows + 0.5) * step
+    if abs(query_latitude) > 90 or np.any(np.abs(reference_latitudes) > 90):
         raise ValueError("invalid latitude")
-    gap = np.asarray(wrapped_column_gap(a, b, left, right, width))
-    dl = np.deg2rad(gap * step)
-    p1 = math.radians(lat1)
-    p2 = np.deg2rad(lat2)
-    x = np.cos(p2) * np.sin(dl)
-    z = math.cos(p1) * np.sin(p2) - math.sin(p1) * np.cos(p2) * np.cos(dl)
-    dot = math.sin(p1) * np.sin(p2) + math.cos(p1) * np.cos(p2) * np.cos(dl)
-    angles = np.arctan2(np.hypot(x, z), dot)
-    keep = np.flatnonzero(
-        angles * MIN_RADIUS <= incumbent + DISTANCE_BOUND_ROUNDING_METRES
+    column_gaps = np.asarray(
+        wrapped_column_gap(
+            first_column, end_column, reference_starts, reference_ends, grid_width
+        )
     )
-    if not len(keep):
-        return {}, len(r)
-    ds = geodesic_distances(0.0, lat1, gap[keep] * step, lat2[keep])
-    selected_codes = codes[keep]
-    result = {}
-    for code in np.unique(selected_codes):
-        result[int(code)] = float(np.min(ds[selected_codes == code]))
-    return result, len(r)
+    longitude_gaps = np.deg2rad(column_gaps * step)
+    query_latitude_radians = math.radians(query_latitude)
+    reference_latitudes_radians = np.deg2rad(reference_latitudes)
+    cos_query = math.cos(query_latitude_radians)
+    sin_query = math.sin(query_latitude_radians)
+    cos_reference = np.cos(reference_latitudes_radians)
+    sin_reference = np.sin(reference_latitudes_radians)
+    cos_gap = np.cos(longitude_gaps)
+    east = cos_reference * np.sin(longitude_gaps)
+    northward = cos_query * sin_reference - sin_query * cos_reference * cos_gap
+    dot_product = sin_query * sin_reference + cos_query * cos_reference * cos_gap
+    angles = np.arctan2(np.hypot(east, northward), dot_product)
+    runs_to_measure = np.flatnonzero(
+        angles * MIN_RADIUS <= distance_upper_bound + DISTANCE_BOUND_ROUNDING_METRES
+    )
+    if not len(runs_to_measure):
+        return None
+    distances = geodesic_distances(
+        0.0,
+        query_latitude,
+        column_gaps[runs_to_measure] * step,
+        reference_latitudes[runs_to_measure],
+    )
+    best_distance = float(distances.min())
+    tied_owners = owner_entity_ids[runs_to_measure[distances == best_distance]]
+    return best_distance, int(tied_owners.min())

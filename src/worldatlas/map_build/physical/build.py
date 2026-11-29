@@ -2,7 +2,6 @@
 """Wire pinned raw land and water sources into a candidate physical grid."""
 
 import argparse
-import hashlib
 import json
 import shutil
 from collections.abc import Callable, Sequence
@@ -11,23 +10,26 @@ from contextlib import closing
 from contextvars import copy_context
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, cast
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution import control
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
-    open_stage_workspace,
+    RunLock,
+    open_run_attempt,
+    prepare_run_directory,
+    save_attempt_code_snapshot,
     save_or_verify_settings,
 )
-from worldatlas.map_build.execution.timing import Timing
+from worldatlas.map_build.execution.timing import StageTiming, Timing
 from worldatlas.map_build.inputs.configuration import (
     PHYSICAL_CONFIGURATION,
+    GridSettings,
     LandLayer,
     LandSettings,
     PhysicalConfiguration,
     land_dataset_index,
-    require_separate_cache_and_output,
 )
 from worldatlas.map_build.physical import composition, land, water
 from worldatlas.map_build.physical import union as water_union
@@ -35,10 +37,35 @@ from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
+    pin_file_bytes,
+    read_json,
     write_json,
 )
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin, RemoteFile
+
+
+class PhysicalReport(TypedDict):
+    """Describe the inputs, substage reports, and finished physical grid files."""
+
+    status: str
+    directory: str
+    configuration: FilePin
+    grid: GridSettings
+    land_config: FilePin
+    inland_water: FilePin
+    water_batch_size: int
+    union_rows_per_block: int
+    physical_rows_per_block: int
+    shard_count: int
+    max_parallel_shards: int
+    stage_reports: dict[str, FilePin]
+    physical_output_sha256: dict[str, str]
+    downloaded_shard_count: int
+
+
+class TimedPhysicalReport(PhysicalReport, StageTiming):
+    """Include the physical stage's elapsed time in its standalone CLI result."""
 
 
 def plan_land_inputs(
@@ -70,7 +97,7 @@ def plan_land_inputs(
 
 def run(
     config_path: Path | str, output: Path | str, *, resume: bool = False
-) -> dict[str, Any]:
+) -> TimedPhysicalReport:
     """Read the standalone physical configuration and build its grid.
 
     Args:
@@ -81,28 +108,45 @@ def run(
     Returns:
         Physical build report with completed outputs and timings.
     """
-    path = Path(config_path).resolve()
-    data = path.read_bytes()
-    settings = PHYSICAL_CONFIGURATION.validate_json(data, strict=True)
-    request = FilePin(path=str(path), sha256=hashlib.sha256(data).hexdigest())
     output = Path(output).resolve()
-    require_separate_cache_and_output(
-        Path(settings['source_directory']).resolve(), output
-    )
+    path = Path(config_path).resolve()
     if path.is_relative_to(output):
         raise ValueError('physical output must not contain its configuration')
-    with open_stage_workspace(output, request, resume=resume) as (checkpoints, timing):
-        with control.stage(), timing.stage('physical'):
-            operation = PhysicalBuild(
-                settings,
-                Grid(**settings['grid']),
-                request,
-                output,
-                checkpoints=checkpoints,
-                timing=timing,
-            )
-            report = operation.run()
-        return {**report, **timing.summary()['physical']}
+    # The config supplies the cache location needed to check the output path.
+    data = path.read_bytes()
+    settings = PHYSICAL_CONFIGURATION.validate_json(data, strict=True)
+    prepare_run_directory(
+        output, input_cache=Path(settings['source_directory']), resume=resume
+    )
+    with closing(RunLock(output / 'run.lock')):
+        attempt = open_run_attempt(output, resume=resume)
+        timing = attempt.timing
+        with closing(timing):
+            with timing.stage('setup'):
+                grid = Grid(**settings['grid'])
+                request = pin_file_bytes(path, data)
+                saved_request = output / 'run-request.json'
+                if resume:
+                    if (
+                        not saved_request.is_file()
+                        or read_json(saved_request) != request
+                    ):
+                        raise ValueError('saved stage request changed or is missing')
+                else:
+                    write_json(saved_request, request)
+                save_attempt_code_snapshot(attempt.directory)
+                for receipt in attempt.completed_checkpoints:
+                    attempt.checkpoints.verify_checkpoint_files(receipt)
+            with control.cancellation_context(), timing.stage('physical'):
+                report = PhysicalBuild(
+                    settings,
+                    grid,
+                    request,
+                    output,
+                    checkpoints=attempt.checkpoints,
+                    timing=timing,
+                ).run()
+            return {**report, **timing.summary()['physical']}
 
 
 class PhysicalBuild:
@@ -142,7 +186,7 @@ class PhysicalBuild:
         self.union_rows_per_block = configuration.get('union_rows_per_block', 128)
         self.physical_rows_per_block = configuration.get('physical_rows_per_block', 128)
 
-    def run(self) -> dict[str, Any]:
+    def run(self) -> PhysicalReport:
         """Build land, draw and merge inland water, then save the physical grid.
 
         Returns:
@@ -159,7 +203,7 @@ class PhysicalBuild:
                 Path(self.configuration['source_directory']),
                 check_cancelled=control.check_cancelled,
                 measure_download=lambda key: self.timing.measure(
-                    'physical', f'download/{key}', kind='download'
+                    'physical', f'download/{key}', timing_kind='download'
                 ),
             )
         ) as cache:
@@ -262,7 +306,7 @@ class PhysicalBuild:
         """
         land_directory = self.output / 'land'
 
-        def rasterize_land() -> dict[str, Any]:
+        def rasterize_land() -> land.LandRasterReport:
             """Acquire the coastline files and rasterize them.
 
             Returns:
@@ -278,7 +322,6 @@ class PhysicalBuild:
                 settings=land_settings,
                 minimum_free_bytes=self.minimum_free_bytes,
                 files=self.files,
-                emit=control.emit,
             )
 
         report = self._run_task(
@@ -316,7 +359,7 @@ class PhysicalBuild:
         )
         completed_shards: dict[int, tuple[ShardMask, tuple[str, ...]]] = {}
         with (
-            control.stage() as cancelled,
+            control.cancellation_context() as cancelled,
             ThreadPoolExecutor(
                 max_workers=min(self.water_workers, len(water_sources))
             ) as pool,
@@ -378,7 +421,6 @@ class PhysicalBuild:
                     settings=self.configuration['inland_water'],
                     minimum_free_bytes=self.minimum_free_bytes,
                     files=self.files,
-                    emit=control.emit,
                 )
 
         receipt, rasterizer = self._run_task(
@@ -433,7 +475,6 @@ class PhysicalBuild:
                 minimum_free_bytes=self.minimum_free_bytes,
                 rows_per_block=self.union_rows_per_block,
                 files=self.files,
-                emit=control.emit,
             ),
             union_directory,
             inputs=[union_config, water_config, *shard_inputs],
@@ -480,7 +521,6 @@ class PhysicalBuild:
                 minimum_free_bytes=self.minimum_free_bytes,
                 rows_per_block=self.physical_rows_per_block,
                 files=self.files,
-                emit=control.emit,
             ),
             physical_directory,
             inputs=[compose_config, land_mask, water_mask],
@@ -494,7 +534,7 @@ class PhysicalBuild:
         output_checksums: dict[str, str],
         *,
         downloaded_shard_count: int,
-    ) -> dict[str, Any]:
+    ) -> PhysicalReport:
         """Write the physical stage report with the verified grid files.
 
         Args:
@@ -513,17 +553,17 @@ class PhysicalBuild:
         }
         report_path = self.output / 'report.json'
 
-        def save_report() -> dict[str, Any]:
+        def save_report() -> PhysicalReport:
             """Save the report after the checkpoint runner verifies its inputs.
 
             Returns:
                 The saved physical build report.
             """
-            report = {
+            report: PhysicalReport = {
                 'status': 'candidate-only',
                 'directory': str(physical_directory),
                 'configuration': self.request,
-                'grid': vars(self.grid),
+                'grid': cast(GridSettings, vars(self.grid)),
                 'land_config': land_config,
                 'inland_water': water_config,
                 'water_batch_size': self.water_batch_size,
@@ -565,7 +605,7 @@ def main(
     parser.add_argument('output')
     parser.add_argument('--resume', action='store_true')
     args = parser.parse_args(argv)
-    with control.stage() as cancelled:
+    with control.cancellation_context() as cancelled:
         control.install_build_stop_handlers(cancelled.set)
         report = run(args.physical_config, args.output, resume=args.resume)
     emit(json.dumps(report, indent=2), flush=True)

@@ -6,27 +6,37 @@ import json
 import mimetypes
 import re
 import shutil
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import LayerReport
 from worldatlas.map_build.display.modes import MapMode
-from worldatlas.map_build.execution.code_archive import read_source
+from worldatlas.map_build.execution.code_archive import SourceArchive, read_source
+from worldatlas.map_build.execution.runtime import BuildProducer
 from worldatlas.map_build.inputs.configuration import BuildConfiguration, DisplayColors
 from worldatlas.map_build.inputs.selection import validate_map_code_bindings
 from worldatlas.map_build.inputs.selection_types import (
     BuildSelection,
     GeographicSelection,
+    MapCodeBinding,
 )
-from worldatlas.map_releases.catalog import HOMEPAGE, release_prefix, version
+from worldatlas.map_build.reports import BuildReport, FinalMapPins, RunIdentity
+from worldatlas.map_releases.catalog import (
+    HOMEPAGE,
+    ReleaseAsset,
+    ReleaseManifest,
+    release_prefix,
+    version,
+)
 from worldatlas.map_releases.inputs import (
     FILENAME,
+    ArchivedAttempt,
+    ArchivedRun,
     validate_replay_sources,
     write_inputs,
 )
 from worldatlas.shared.files import (
-    FilePin,
     JSONValue,
     compact_json_bytes,
     json_bytes,
@@ -40,7 +50,7 @@ STREAM_FILES = {"rows": "rows.u32le", "runs": "runs.u32le"}
 MEDIA_TYPES = mimetypes.MimeTypes()
 
 
-def _read_pinned_json(path: Path, digest: str, error: str) -> dict[str, Any]:
+def _read_pinned_json(path: Path, digest: str, error: str) -> Any:
     """Check the exact JSON bytes that will be read.
 
     Args:
@@ -62,7 +72,7 @@ def _read_pinned_json(path: Path, digest: str, error: str) -> dict[str, Any]:
 
 def _read_build(
     run: Path,
-) -> tuple[dict[str, Any], dict[str, Any], BuildConfiguration, BuildSelection]:
+) -> tuple[BuildReport, RunIdentity, BuildConfiguration, BuildSelection]:
     """Read the completed build report and verify the saved inputs it names.
 
     Args:
@@ -74,7 +84,7 @@ def _read_build(
     Raises:
         ValueError: The build is incomplete or its inputs differ from the report.
     """
-    report = read_json(run / "report.json")
+    report: BuildReport = read_json(run / "report.json")
     if (
         report.get("schema") != "worldatlas-end-to-end-report-v3"
         or report.get("status") != "complete"
@@ -85,7 +95,7 @@ def _read_build(
     identity_pin = report["original_run_identity"]
     if identity_pin["path"] != str(identity_path.resolve()):
         raise ValueError("build identity does not match the report")
-    identity = _read_pinned_json(
+    identity: RunIdentity = _read_pinned_json(
         identity_path,
         identity_pin["sha256"],
         "build identity does not match the report",
@@ -114,8 +124,8 @@ def _read_build(
 
 
 def _read_final_grid(
-    final: Path, pins: Mapping[str, FilePin], geography: GeographicSelection
-) -> tuple[Grid, dict[str, Any]]:
+    final: Path, pins: FinalMapPins, geography: GeographicSelection
+) -> tuple[Grid, LayerReport]:
     """Check the final grid files and the counts that will go into the legend.
 
     Args:
@@ -134,7 +144,7 @@ def _read_final_grid(
             raise ValueError(
                 "expected final outputs together inside the build directory"
             )
-    summary = _read_pinned_json(
+    summary: LayerReport = _read_pinned_json(
         final / "report.json",
         pins["report"]["sha256"],
         "final map report checksum does not match the completed build",
@@ -152,7 +162,7 @@ def _read_final_grid(
 
 def _read_attempts(
     run: Path,
-) -> tuple[list[dict[str, JSONValue]], dict[str, dict[str, JSONValue]]]:
+) -> tuple[list[ArchivedAttempt], dict[str, SourceArchive]]:
     """Collect each attempt's record and store identical code snapshots once.
 
     Args:
@@ -164,11 +174,11 @@ def _read_attempts(
     Raises:
         ValueError: An attempt's saved code is missing or differs from its pin.
     """
-    attempts = []
+    attempts: list[ArchivedAttempt] = []
     snapshots = {}
     for producer in sorted((run / "attempts").glob("*/producer.json")):
         attempt_id = producer.parent.name
-        attempt = read_json(producer)
+        attempt: BuildProducer = read_json(producer)
         source = attempt.get("source_archive")
         if not source:
             raise ValueError(
@@ -180,7 +190,7 @@ def _read_attempts(
         ):
             raise ValueError("source archive must be inside its build attempt")
         verify_pins([source])
-        attempts.append(dict(attempt, attempt_id=attempt_id))
+        attempts.append({**attempt, "attempt_id": attempt_id})
         if source["sha256"] not in snapshots:
             snapshots[source["sha256"]] = read_source(Path(source["path"]))
     if not attempts:
@@ -224,7 +234,7 @@ def _copy_viewer(viewer: Path, bundle: Path, prefix: str) -> None:
 def _compress_grid(
     final: Path,
     bundle: Path,
-    pins: Mapping[str, FilePin],
+    pins: FinalMapPins,
     height: int,
     run_count: int,
 ) -> tuple[str, dict[str, str]]:
@@ -273,10 +283,10 @@ def _compress_grid(
 
 def _write_viewer_data(
     bundle: Path,
-    geography: GeographicSelection,
+    category_bindings: list[MapCodeBinding],
     modes: list[MapMode],
     display_colors: DisplayColors,
-    summary: dict[str, Any],
+    run_count: int,
     grid: Grid,
     *,
     map_version: str,
@@ -284,23 +294,21 @@ def _write_viewer_data(
     combined: str,
     decoded: dict[str, str],
 ) -> None:
-    """Write the canonical category lookup and per-level map display files.
+    """Write the map code lookup and all geographic views to config.json.
 
     Args:
         bundle: Local release folder for the generated viewer configuration.
-        geography: Saved entities and map-code bindings.
+        category_bindings: Map codes and the entity and physical class for each.
         modes: Legends and colors saved by the completed build.
         display_colors: Reserved RGB values for water and unbuilt land.
-        summary: Final grid report with counts by map code and the number of runs.
+        run_count: Number of row runs in the encoded map.
         grid: Final dimensions and cell size.
         map_version: Display version such as v8.4.
         water_edition: Source edition to display, when recorded.
         combined: SHA-256 over both uncompressed streams in rows-first order.
         decoded: SHA-256 for each uncompressed stream.
     """
-    bindings = sorted(
-        geography["category_bindings"], key=lambda binding: binding["code"]
-    )
+    bindings = sorted(category_bindings, key=lambda binding: binding["code"])
     categories = [
         {
             "id": binding["code"],
@@ -309,7 +317,7 @@ def _write_viewer_data(
         }
         for binding in bindings
     ]
-    streams: dict[str, JSONValue] = {"run_count": summary["run_count"]}
+    streams: dict[str, JSONValue] = {"run_count": run_count}
     for stream, filename in STREAM_FILES.items():
         streams[stream] = f"{filename}.gz"
         streams[f"{stream}_sha256"] = decoded[stream]
@@ -330,7 +338,7 @@ def _write_viewer_data(
     (bundle / "config.json").write_bytes(json_bytes(viewer))
 
 
-def _file_manifest(bundle: Path, prefix: str) -> dict[str, dict[str, JSONValue]]:
+def _file_manifest(bundle: Path, prefix: str) -> dict[str, ReleaseAsset]:
     """Pin the files ready to upload.
 
     Args:
@@ -340,7 +348,7 @@ def _file_manifest(bundle: Path, prefix: str) -> dict[str, dict[str, JSONValue]]
     Returns:
         Map from relative filenames to R2 keys, checksums, sizes and content types.
     """
-    objects = {}
+    objects: dict[str, ReleaseAsset] = {}
     for path in sorted(bundle.rglob("*")):
         if path.is_file():
             name = path.relative_to(bundle).as_posix()
@@ -360,7 +368,7 @@ def _file_manifest(bundle: Path, prefix: str) -> dict[str, dict[str, JSONValue]]
 
 def build_bundle(
     candidate: str, run: Path, viewer: Path, bundle: Path
-) -> dict[str, Any]:
+) -> ReleaseManifest:
     """Package a completed build and its captured inputs in a local directory.
 
     Args:
@@ -390,15 +398,16 @@ def build_bundle(
     attempts, code = _read_attempts(run)
 
     _copy_viewer(viewer, bundle, prefix)
+    run_count = summary["run_count"]
     combined, decoded = _compress_grid(
-        final, bundle, report["final"], grid.height, summary["run_count"]
+        final, bundle, report["final"], grid.height, run_count
     )
     _write_viewer_data(
         bundle,
-        selection["geography"],
+        selection["geography"]["category_bindings"],
         modes,
         configuration["display_colors"],
-        summary,
+        run_count,
         grid,
         map_version=map_version,
         water_edition=configuration["sources"]["inland_water"].get("release"),
@@ -410,7 +419,7 @@ def build_bundle(
         release_id=candidate,
         configuration=configuration,
         selection=selection,
-        run=dict(identity, attempts=attempts),
+        run=ArchivedRun(**identity, attempts=attempts),
         report=report,
         source_code=code,
     )

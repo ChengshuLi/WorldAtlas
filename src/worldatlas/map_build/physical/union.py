@@ -6,14 +6,15 @@ import os
 import shutil
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TypedDict, cast
 
 import numpy as np
 from osgeo import gdal
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
+from worldatlas.map_build.inputs.configuration import GridSettings
 from worldatlas.map_build.physical.sources import ShardMask, create_mask, open_mask
 from worldatlas.shared.files import FilePin, write_json
 
@@ -57,6 +58,20 @@ def union_mask(ds: gdal.Dataset, water: np.ndarray, y: int) -> None:
         np.bitwise_or(view, arr, out=view)
 
 
+class WaterUnionReport(TypedDict):
+    """Record inputs, counts, and checksums from the waterunion step."""
+
+    status: str
+    configuration_sha256: str
+    grid: GridSettings
+    source_manifest: FilePin
+    shard_count: int
+    rows_per_block: int
+    shards: Sequence[ShardMask]
+    candidate_water_cells: int
+    union_sha256: str
+
+
 def run(
     configuration_sha256: str,
     output: Path | str,
@@ -67,8 +82,8 @@ def run(
     minimum_free_bytes: int,
     rows_per_block: int,
     files: RunFilePins,
-    emit: Callable[..., None] = print,
-) -> dict[str, Any]:
+    emit: Callable[[str], None] = emit_progress,
+) -> WaterUnionReport:
     """Combine verified water shards into a single aligned raster.
 
     Args:
@@ -80,7 +95,7 @@ def run(
         minimum_free_bytes: Shared disk reserve in bytes.
         rows_per_block: Number of grid rows to union at a time.
         files: Attempt-local file checksum verifier.
-        emit: Progress callback.
+        emit: Function that receives each progress message.
 
     Returns:
         Report with the combined water count and raster checksum.
@@ -102,7 +117,7 @@ def run(
         check_cancelled()
         if shutil.disk_usage(output).free < minimum_free_bytes:
             raise ValueError(
-                'free disk below configured reserve; partial output preserved'
+                'free disk below configured reserve; partial output left in place'
             )
         n = min(rows_per_block, h - y)
         water = np.zeros((n, w), dtype=np.uint8)
@@ -110,20 +125,17 @@ def run(
             union_mask(ds, water, y)
         candidate += int(np.count_nonzero(water))
         tif.GetRasterBand(1).WriteArray(water, 0, y)
-        emit(
-            json.dumps({'rows_done': y + n, 'candidate_water_cells': candidate}),
-            flush=True,
-        )
+        emit(json.dumps({'rows_done': y + n, 'candidate_water_cells': candidate}))
     check_cancelled()
     tif.FlushCache()
     tif = None
     masks = []
     # Check that the mask and report bytes stayed fixed during the merge.
     files.verify([*shards, *(shard['report'] for shard in shards)])
-    report = {
+    report: WaterUnionReport = {
         'status': 'candidate-only',
         'configuration_sha256': configuration_sha256,
-        'grid': vars(grid),
+        'grid': cast(GridSettings, vars(grid)),
         'source_manifest': source_manifest,
         'shard_count': len(shards),
         'rows_per_block': rows_per_block,

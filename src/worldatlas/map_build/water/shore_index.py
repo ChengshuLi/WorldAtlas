@@ -1,191 +1,190 @@
-"""Find four-neighbor coastline runs from the physical grid alone."""
+"""Find the land cells that share an edge with physical water."""
 
 import numpy as np
+from numba import njit
+from numba.extending import register_jitable
+
+from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE, WATER_CELL_CODE
+from worldatlas.map_build.core.rle import (
+    RowRunGrid,
+    RowRunIndex,
+    concatenate_uint32_parts,
+)
 
 
-def flat_rows(
-    grid: tuple[np.ndarray, np.ndarray], first_row: int, end_row: int, width: int
-) -> tuple[np.ndarray, np.ndarray, int]:
-    """Read several rows as runs over one flat sequence of grid cells.
+@register_jitable
+def _append_shore_span(
+    spans: np.ndarray,
+    span_count: int,
+    first_span_of_row: int,
+    start_column: int,
+    end_column: int,
+) -> int:
+    """Add an interval in column order, merging it with the last if they meet.
 
     Args:
-        grid: Row offsets and flattened run data.
-        first_row: First row to include.
-        end_row: Exclusive end row.
-        width: Number of columns.
+        spans: Output array of (start column, exclusive end column) pairs.
+        span_count: Number of pairs already written.
+        first_span_of_row: Index of this row's first pair.
+        start_column: Inclusive start column to add.
+        end_column: Exclusive end column to add.
 
     Returns:
-        (end_cell_indices, codes, first_run_index). End indices include
-        the row's position in the full flattened grid.
+        Number of pairs written after adding the interval.
     """
-    offsets, runs = grid
-    first, last = int(offsets[first_row]), int(offsets[end_row])
-    values = runs[2 * first : 2 * last]
-    local_ends = values[0::2]
-    categories = values[1::2]
-    counts = np.diff(offsets[first_row : end_row + 1].astype(np.int64))
-    row = np.repeat(np.arange(first_row, end_row, dtype=np.uint64), counts)
-    ends = local_ends.astype(np.uint64) + row * width
-    terminals = offsets[first_row + 1 : end_row + 1].astype(np.int64) - first - 1
-    if (
-        not len(ends)
-        or np.any(local_ends[terminals] != width)
-        or int(ends[0]) <= first_row * width
-        or np.any(ends[1:] <= ends[:-1])
-    ):
-        raise ValueError("invalid RLE row")
-    return ends, categories, first
+    if span_count > first_span_of_row and start_column <= spans[span_count - 1, 1]:
+        spans[span_count - 1, 1] = max(end_column, spans[span_count - 1, 1])
+        return span_count
+    spans[span_count, 0] = start_column
+    spans[span_count, 1] = end_column
+    return span_count + 1
 
 
-class ShoreIndex:
-    """Find land cells that share an edge with physical water."""
+@njit(cache=True, boundscheck=True)
+def _scan_shore_rows(
+    physical_row_offsets: np.ndarray,
+    physical_runs: np.ndarray,
+    shore_row_offsets: np.ndarray,
+    first_row: int,
+    end_row: int,
+) -> np.ndarray:
+    """Walk three neighbouring rows together, one stretch of columns at a time.
 
-    def __init__(
-        self,
-        physical: tuple[np.ndarray, np.ndarray],
-        width: int,
-        height: int,
-        *,
-        rows_per_batch: int = 256,
-    ) -> None:
-        """Build shore runs in row batches.
+    Args:
+        physical_row_offsets: One run offset per map row plus the final offset.
+        physical_runs: An array of (exclusive end column, physical code) pairs.
+        shore_row_offsets: Whole-map output offsets, filled through first_row.
+        first_row: First map row to scan.
+        end_row: Exclusive end row.
+
+    Returns:
+        A uint32 array of shape (N, 2) with one (inclusive start, exclusive end)
+        pair per shore run. Updates shore_row_offsets through end_row.
+    """
+    height = len(physical_row_offsets) - 1
+    first_input_run = int(physical_row_offsets[max(0, first_row - 1)])
+    end_input_run = int(physical_row_offsets[min(height, end_row + 1)])
+    # A land run can add two end cells and one initial stretch. An input
+    # run boundary can also split a stretch when that row is checked from
+    # above and again from below. Five slots per input run cover both checks.
+    spans = np.empty((5 * (end_input_run - first_input_run), 2), dtype=np.uint32)
+    span_count = 0
+    for row in range(first_row, end_row):
+        first_run = int(physical_row_offsets[row])
+        end_run = int(physical_row_offsets[row + 1])
+        first_shore_span = span_count
+        # At the first or last map row, the missing neighbour adds no water.
+        north_run = int(physical_row_offsets[max(0, row - 1)])
+        south_run = int(physical_row_offsets[min(height - 1, row + 1)])
+        start_column = 0
+        for run in range(first_run, end_run):
+            end_column = int(physical_runs[run, 0])
+            if physical_runs[run, 1] == LAND_CELL_CODE:
+                # Water on the same row can make only the end cells shore.
+                # The first and last columns also touch across the longitude seam.
+                left_run = run - 1 if run > first_run else end_run - 1
+                right_run = run + 1 if run + 1 < end_run else first_run
+                if physical_runs[left_run, 1] == WATER_CELL_CODE:
+                    span_count = _append_shore_span(
+                        spans,
+                        span_count,
+                        first_shore_span,
+                        start_column,
+                        start_column + 1,
+                    )
+
+                # Water in a row above or below can make a whole stretch shore.
+                column = start_column
+                while column < end_column:
+                    # Advance past the runs that ended before this column.
+                    while physical_runs[north_run, 0] <= column:
+                        north_run += 1
+                    while physical_runs[south_run, 0] <= column:
+                        south_run += 1
+                    stretch_end = min(
+                        end_column,
+                        int(physical_runs[north_run, 0]),
+                        int(physical_runs[south_run, 0]),
+                    )
+                    if (
+                        physical_runs[north_run, 1] == WATER_CELL_CODE
+                        or physical_runs[south_run, 1] == WATER_CELL_CODE
+                    ):
+                        span_count = _append_shore_span(
+                            spans, span_count, first_shore_span, column, stretch_end
+                        )
+                    column = stretch_end
+
+                if physical_runs[right_run, 1] == WATER_CELL_CODE:
+                    span_count = _append_shore_span(
+                        spans, span_count, first_shore_span, end_column - 1, end_column
+                    )
+            start_column = end_column
+        shore_row_offsets[row + 1] = shore_row_offsets[first_row] + span_count
+    return spans[:span_count].copy()
+
+
+class PhysicalShoreRuns:
+    """Hold land runs that share a grid edge with physical water.
+
+    Store the spans in memory in row order. ``start_columns[i]`` and
+    ``end_columns[i]`` give the inclusive start and exclusive end of span
+    ``i``. Both column arrays are one-dimensional and use uint32.
+    ``row_index.offsets`` tells you where to look in the two column arrays.
+    Each offset is a position in those arrays. The actual map columns live
+    in ``start_columns`` and ``end_columns``. The offsets are stored as
+    uint64, with one starting position per map row and the total span count
+    at the end. For row ``r``, read ``[offsets[r]:offsets[r + 1]]`` from
+    both column arrays.
+
+    For example, a three-row map could have these arrays::
+
+        row_index.offsets = [0, 2, 2, 3]
+        start_columns     = [4, 12, 7]
+        end_columns       = [8, 14, 9]
+
+    Row 0 uses ``[0:2]`` in both arrays, giving columns 4 through 7 and 12
+    through 13. Row 1 uses ``[2:2]``, which is empty. Row 2 uses ``[2:3]``,
+    giving columns 7 and 8.
+    """
+
+    def __init__(self, physical: RowRunGrid, *, rows_per_batch: int = 256) -> None:
+        """Build runs for the physical shores in north-to-south order.
 
         Args:
-            physical: Row-run grid with land (17) and water (1).
-            width: Number of columns.
-            height: Number of rows.
-            rows_per_batch: Number of rows to process together.
+            physical: Full row-run grid with land (17) and water (1).
+            rows_per_batch: Number of map rows to process at once.
 
         Raises:
-            ValueError: A physical row or batch size is invalid.
+            ValueError: The grid is missing rows, a physical row is invalid,
+                or the batch size is nonpositive.
         """
-        if any(
-            type(value) is not int or value <= 0
-            for value in (width, height, rows_per_batch)
-        ):
-            raise ValueError("invalid grid or row batch")
-        offsets, runs = physical
-        if (
-            len(offsets) != height + 1
-            or len(runs) % 2
-            or int(offsets[0]) != 0
-            or int(offsets[-1]) != len(runs) // 2
-            or np.any(offsets[1:] <= offsets[:-1])
-        ):
-            raise ValueError("invalid RLE row")
-        self.width, self.height = width, height
-        all_starts = []
-        all_ends = []
-        offsets = [np.asarray([0], dtype=np.uint64)]
-        total = 0
-        prows, _ = physical
-        for y0 in range(0, height, rows_per_batch):
-            y1 = min(height, y0 + rows_per_batch)
-            begin, end = y0 * width, y1 * width
-            context_first = max(0, y0 - 1)
-            context_end = min(height, y1 + 1)
-            pe, pv, first = flat_rows(physical, context_first, context_end, width)
-            if np.any((pv != 1) & (pv != 17)):
+        height = physical.grid.height
+        if rows_per_batch <= 0:
+            raise ValueError("rows_per_batch must be positive")
+        if physical.stored_rows != range(height):
+            raise ValueError("physical shore search needs all map rows")
+        for row in range(height):
+            _, physical_codes = physical.row(row)
+            if np.any(
+                (physical_codes != WATER_CELL_CODE) & (physical_codes != LAND_CELL_CODE)
+            ):
                 raise ValueError("invalid physical row")
 
-            def portion(a: int, b: int) -> tuple[np.ndarray, np.ndarray]:
-                """Look up a subrange of the physical rows in the current batch.
-
-                Args:
-                    a: First row to include.
-                    b: Exclusive end row.
-
-                Returns:
-                    Flat end cell indices and physical codes.
-                """
-                a, b = int(prows[a]) - first, int(prows[b]) - first
-                return pe[a:b], pv[a:b]
-
-            # Select neighboring source rows before shifting, avoiding unsigned
-            # wrap at the poles even for the largest supported coordinates.
-            previous, prev_values = portion(max(0, y0 - 1), max(0, y1 - 1))
-            previous = previous + width
-            following, next_values = portion(min(height, y0 + 1), min(height, y1 + 1))
-            following = following - width
-            current, cv = portion(y0, y1)
-            # Missing polar neighbors contribute no water. Each of the three
-            # RLE streams then covers the entire current block.
-            if y0 == 0:
-                previous = np.r_[np.uint64(width), previous]
-                prev_values = np.r_[np.uint32(0), prev_values]
-            if y1 == height:
-                following = np.r_[following, np.uint64(end)]
-                next_values = np.r_[next_values, np.uint32(0)]
-            groups = (current, previous, following)
-            cuts, inverse = np.unique(
-                np.concatenate((np.asarray([begin], dtype=np.uint64), *groups)),
-                return_inverse=True,
+        physical_runs = physical.runs.reshape(-1, 2)
+        shore_row_offsets = np.zeros(height + 1, dtype=np.uint64)
+        start_column_parts = []
+        end_column_parts = []
+        for first_row in range(0, height, rows_per_batch):
+            spans = _scan_shore_rows(
+                physical.row_index.offsets,
+                physical_runs,
+                shore_row_offsets,
+                first_row,
+                min(height, first_row + rows_per_batch),
             )
-            ranks = []
-            offset = 1
-            for group in groups:
-                ranks.append(inverse[offset : offset + len(group)])
-                offset += len(group)
-
-            def expand(values: np.ndarray, end_ranks: np.ndarray) -> np.ndarray:
-                # Repeat over CUT intervals, never over individual grid cells.
-                """Repeat run values over the aligned intervals in the batch.
-
-                Args:
-                    values: Codes from one input stream.
-                    end_ranks: Positions of its run ends in the combined cuts.
-
-                Returns:
-                    Code array with one value per aligned interval.
-                """
-                return np.repeat(values, np.diff(np.r_[0, end_ranks]))
-
-            starts, stops = cuts[:-1], cuts[1:]
-            physical_values = expand(cv, ranks[0])
-            wet = expand(prev_values == 1, ranks[1]) | expand(
-                next_values == 1, ranks[2]
-            )
-            chosen = (physical_values == 17) & wet
-            aa, bb = starts[chosen], stops[chosen]
-            ce = current
-            changes = np.flatnonzero((cv[:-1] != cv[1:]) & (ce[:-1] % width != 0))
-            side = np.where(cv[changes] == 17, ce[changes] - 1, ce[changes])
-            current_first = int(prows[y0])
-            firsts = prows[y0:y1].astype(np.int64) - current_first
-            lasts = prows[y0 + 1 : y1 + 1].astype(np.int64) - current_first - 1
-            different = cv[firsts] != cv[lasts]
-            seam_rows = np.arange(y0, y1, dtype=np.uint64)[different]
-            first_land = cv[firsts[different]] == 17
-            seam = np.where(
-                first_land, seam_rows * width, seam_rows * width + width - 1
-            )
-            side = np.concatenate((side, seam))
-            if len(side):
-                aa = np.concatenate((aa, side))
-                bb = np.concatenate((bb, side + 1))
-            if len(aa):
-                order = np.argsort(aa, kind="stable")
-                aa, bb = aa[order], bb[order]
-                split = np.r_[
-                    True,
-                    (aa[1:] > np.maximum.accumulate(bb)[:-1])
-                    | (aa[1:] // width != aa[:-1] // width),
-                ]
-                indices = np.flatnonzero(split)
-                row = aa[indices] // width
-                counts = np.bincount((row - y0).astype(np.intp), minlength=y1 - y0)
-                all_starts.append((aa[indices] - row * width).astype(np.uint32))
-                all_ends.append(
-                    (np.maximum.reduceat(bb, indices) - row * width).astype(np.uint32)
-                )
-            else:
-                counts = np.zeros(y1 - y0, dtype=np.int64)
-            offsets.append(total + np.cumsum(counts, dtype=np.uint64))
-            total = int(offsets[-1][-1])
-        self.offsets = np.concatenate(offsets)
-        self.starts = (
-            np.concatenate(all_starts) if all_starts else np.empty(0, dtype=np.uint32)
-        )
-        self.ends = (
-            np.concatenate(all_ends) if all_ends else np.empty(0, dtype=np.uint32)
-        )
+            start_column_parts.append(spans[:, 0])
+            end_column_parts.append(spans[:, 1])
+        self.row_index = RowRunIndex(0, shore_row_offsets)
+        self.start_columns = concatenate_uint32_parts(start_column_parts)
+        self.end_columns = concatenate_uint32_parts(end_column_parts)

@@ -8,7 +8,7 @@ WorldAtlas builds and publishes versioned maps from raw source data and editable
 
 ### Pipeline code
 
-The root [`environment.yml`](environment.yml) defines the shared Python environment, including GDAL and PostgreSQL. Installing the package provides `worldatlas-import`, `worldatlas-build`, `worldatlas-compare` and `worldatlas-release`. Website dependencies are in [`package.json`](package.json).
+The root [`environment.yml`](environment.yml) defines the shared Python environment, including GDAL and PostgreSQL. Installing the package provides `worldatlas-import`, `worldatlas-build`, `worldatlas-build-physical`, `worldatlas-compare` and `worldatlas-release`. Website dependencies are in [`package.json`](package.json).
 
 Install [Micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html), then create the environment and enter a shell using it:
 
@@ -68,13 +68,13 @@ Review the preview at `/releases/v9.0-rc.1/index.html`, then publish the approve
 worldatlas-release publish v9.0-rc.1
 ```
 
-Publishing serves that bundle at the homepage and retires superseded candidates for the same version. The [release guide](src/worldatlas/map_releases/README.md) covers bundle contents and reproduction. Deploy changes to the Worker code or configuration with `npx wrangler deploy`.
+Publishing serves that bundle at the homepage and retires superseded candidates for the same version. The release guide covers bundle contents and reproduction. The website guide covers Worker deployment. [Release guide](src/worldatlas/map_releases/README.md) · [Website guide](web/README.md#use)
 
 ## How it works
 
 ### Map viewer
 
-The [map viewer](web/viewer/README.md) renders a published release from two checksum-verified row-run streams. The Cloudflare Worker serves the viewer and streams from the `worldatlas` R2 bucket.
+The viewer renders a published release from two checksum-verified row-run streams. The Cloudflare Worker serves the viewer and streams from the `worldatlas` R2 bucket. [Website guide](web/README.md) · [Map viewer](web/viewer/README.md)
 
 ### Entity registry
 
@@ -86,14 +86,7 @@ Apply the [initial schema](database/schema.sql) only to an empty PostgreSQL data
 
 ### Viewer tools and tests
 
-Use the Node version in [`.node-version`](.node-version), which CI also reads. From the repository root, install the locked dependencies and run the Node tests.
-
-```bash
-npm ci
-npm test
-```
-
-The [viewer guide](web/viewer/README.md) covers the browser tests and renderer.
+The website guide lists the Node and browser test commands. The viewer guide explains what the browser tests cover. [Website tests](web/README.md#code-and-tests) · [Viewer tests](web/viewer/README.md#code-and-tests)
 
 ### Python checks
 
