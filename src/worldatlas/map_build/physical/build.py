@@ -119,21 +119,20 @@ def run(
         output, input_cache=Path(settings['source_directory']), resume=resume
     )
     with closing(RunLock(output / 'run.lock')):
+        request = pin_file_bytes(path, data)
+        saved_request_path = output / 'run-request.json'
+        # A rejected request should leave the existing attempt history intact.
+        if resume and (
+            not saved_request_path.is_file() or read_json(saved_request_path) != request
+        ):
+            raise ValueError('saved stage request changed or is missing')
         attempt = open_run_attempt(output, resume=resume)
         timing = attempt.timing
         with closing(timing):
             with timing.stage('setup'):
                 grid = Grid(**settings['grid'])
-                request = pin_file_bytes(path, data)
-                saved_request = output / 'run-request.json'
-                if resume:
-                    if (
-                        not saved_request.is_file()
-                        or read_json(saved_request) != request
-                    ):
-                        raise ValueError('saved stage request changed or is missing')
-                else:
-                    write_json(saved_request, request)
+                if not resume:
+                    write_json(saved_request_path, request)
                 save_attempt_code_snapshot(attempt.directory)
                 for receipt in attempt.completed_checkpoints:
                     attempt.checkpoints.verify_checkpoint_files(receipt)

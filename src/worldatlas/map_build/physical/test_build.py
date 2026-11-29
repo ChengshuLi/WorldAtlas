@@ -261,16 +261,36 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertFalse(report['timing_complete'])
         self.assertGreater(report['recorded_processing_elapsed_seconds'], 0)
 
-    def test_resume_rejects_tampered_checkpoint_and_input(self):
+    def test_resume_rejects_tampered_checkpoint(self):
         out = self.root / 'tampered'
         self.interrupt_before_union(out)
         (out / 'shards/00000/water.tif').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'completed stage output changed: physical-shard-00000'):
             b.run(self.config, out, resume=True)
-        self.cfg['union_rows_per_block'] = 4
-        self.config.write_text(json.dumps(self.cfg))
+
+    def test_invalid_resume_requests_leave_attempt_history_intact(self):
+        out = self.root / 'invalid-resume'
+        self.interrupt_before_union(out)
+        attempts = set((out / 'attempts').iterdir())
+        journal = out / 'timing-events.jsonl'
+        journal_bytes = journal.read_bytes()
+        config_bytes = self.config.read_bytes()
+        saved_request = out / 'run-request.json'
+        request_bytes = saved_request.read_bytes()
+
+        self.config.write_bytes(config_bytes + b'\n')
         with self.assertRaisesRegex(ValueError, 'saved stage request changed'):
             b.run(self.config, out, resume=True)
+        self.config.write_bytes(config_bytes)
+
+        saved_request.unlink()
+        with self.assertRaisesRegex(ValueError, 'saved stage request changed or is missing'):
+            b.run(self.config, out, resume=True)
+        saved_request.write_bytes(request_bytes)
+
+        self.assertEqual(set((out / 'attempts').iterdir()), attempts)
+        self.assertEqual(journal.read_bytes(), journal_bytes)
+        self.assertEqual(b.run(self.config, out, resume=True)['status'], 'candidate-only')
 
     def test_resume_trusts_changed_code_and_retains_completed_data(self):
         out = self.root / 'changed-code'
