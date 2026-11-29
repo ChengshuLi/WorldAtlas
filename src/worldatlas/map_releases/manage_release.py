@@ -258,8 +258,23 @@ def stage(
         )
 
 
+def _map_version_numbers(map_version: str) -> tuple[int, int]:
+    """Read a catalog version as numbers so v10.0 sorts after v9.0.
+
+    Args:
+        map_version: Version from the catalog, such as v8.4.
+
+    Returns:
+        The major and minor version numbers in that order.
+    """
+    major, minor = map_version.removeprefix("v").split(".")
+    return int(major), int(minor)
+
+
 def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
     """Make the approved candidate the release served at the homepage.
+
+    A first-time publication must advance the current map version.
 
     Args:
         db: Connection holding the release write lock.
@@ -283,6 +298,16 @@ def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
     selected = official_candidate(db, map_version)
     if selected is not None and selected != candidate:
         raise ValueError("this version already has a different official candidate")
+    if not release["is_official"]:
+        current_version = db.execute(
+            "SELECT map_version FROM atlas.map_releases WHERE is_current"
+        ).fetchone()
+        if current_version is not None and _map_version_numbers(
+            map_version
+        ) <= _map_version_numbers(current_version[0]):
+            raise ValueError(
+                f"publication requires a version newer than {current_version[0]}"
+            )
     bucket = release["r2_bucket"]
     if bucket != RELEASE_BUCKET:
         raise ValueError(

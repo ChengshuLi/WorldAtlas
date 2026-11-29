@@ -728,7 +728,7 @@ class PublicationTests(unittest.TestCase):
 
         self.db.transaction.side_effect = catalog_transaction
         self.storage.put_object.side_effect = write_homepage
-        self.db.execute.return_value.fetchone.side_effect = [None, (self.candidate,)]
+        self.db.execute.return_value.fetchone.side_effect = [None, ("v8.12",)]
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.storage.put_object.assert_called_once_with(
             Bucket=RELEASE_BUCKET, Key="index.html", Body=self.files["index.html"],
@@ -781,6 +781,16 @@ class PublicationTests(unittest.TestCase):
         self.storage.get_object.assert_not_called()
         self.storage.put_object.assert_not_called()
 
+    def test_publish_rejects_an_older_preview_before_changing_the_homepage(self):
+        self.db.execute.return_value.fetchone.side_effect = [None, ("v10.0",)]
+        with self.assertRaisesRegex(ValueError, r"version newer than v10\.0"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.assertTrue(
+            all(call.args[0].startswith("SELECT") for call in self.db.execute.call_args_list)
+        )
+        self.db.transaction.assert_not_called()
+        self.assertEqual(self.storage.mock_calls, [])
+
     def test_publish_requires_the_website_bucket(self):
         self.set_release(bucket="other")
         with self.assertRaisesRegex(ValueError, "website serves releases"):
@@ -804,7 +814,6 @@ class PublicationTests(unittest.TestCase):
         self.storage.put_object.assert_not_called()
         self.storage.head_object.side_effect = ClientError({"ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
         self.set_release()
-        self.db.execute.return_value.fetchone.side_effect = [None, (self.candidate,)]
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
