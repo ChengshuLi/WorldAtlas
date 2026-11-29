@@ -10,13 +10,13 @@ The map builder writes `map-modes.json` after assembling and encoding the divisi
 
 ### One grid, several views
 
-Each map code identifies an entity and whether the cell is land or water. A cell owned by a location can show that location, its province, or any of its other ancestors in the corresponding view. The builder records which entity to display for each map code and counts the cells for each legend entry. Land still unbuilt at a level appears gray. Water uses the same blue in every view and keeps its owner for selection.
+Each map code identifies an entity and whether the cell is land or water. A cell owned by a location can show that location, its province, or any of its other ancestors in the corresponding view. The builder records which entity to display for each map code and counts the cells for each legend entry. Land still unbuilt at a level appears gray. Water stays blue in every view and can be selected by owner when it has an assignment at that level.
 
 ### Find neighbors and choose colors
 
 The builder looks for land labels and water within 2° on the flat map, measured between full-resolution cell centres. It compares nearby runs along coasts and inland borders, including across the longitude seam. One pair of cells within the cutoff is enough to make their map codes neighbors. The builder scans once and then maps those pairs to the entities in each view that needs new colors. Two subcontinents can be neighbors even when they have different parent continents.
 
-The picker generates muted land colors. It keeps candidates with at least 85% of the best contrast against nearby colors, then chooses the one most distinct from colors already used in the view. For land close to water, the picker includes the shared water blue in the comparison. Unbuilt land stays out of the color calculation. The build's `display_colors` settings supply the two reserved RGB values. [Color selection](colors.py)
+The picker generates muted land colors. It scores each candidate by its distance from the most similar nearby color. It keeps candidates that score at least 85% of the best local score. Among those, it picks the candidate whose closest already-used land color in the view is farthest away. For land close to water, the picker includes the shared water blue among the nearby colors. Unbuilt land stays out of the color calculation. The build's `display_colors` settings supply the two reserved RGB values. [Color selection](colors.py)
 
 ### Reuse colors from an earlier build
 

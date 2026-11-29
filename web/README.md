@@ -31,10 +31,10 @@ npm ci
 npm test
 ```
 
-To run the browser tests locally, install Chromium and run the browser suite.
+To run the browser tests locally, install headless Chromium and run the browser suite.
 
 ```bash
-PLAYWRIGHT_SKIP_BROWSER_GC=1 npx playwright install chromium --only-shell
+npx playwright install chromium --only-shell
 npm run test:browser
 ```
 

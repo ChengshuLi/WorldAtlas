@@ -14,7 +14,7 @@ A grid defines the map dimensions and the location of each cell centre. A layer 
 
 ### Connected components
 
-A component is a group of cells joined through shared edges. Cells on opposite sides of the map's east-west seam can share an edge. Cells that meet at a corner stay separate. The caller chooses which cells to group within the parent, such as land, water, or unassigned water. [Component builder](component_builder.py) · [Run joining](run_components.py)
+A component is a group of cells joined through shared edges, including across the longitude seam. Cells that touch only at a corner can still belong to the same component if a path of shared edges connects them. The caller chooses which cells to group within the parent, such as land, water, or unassigned water. [Component builder](component_builder.py) · [Run joining](run_components.py)
 
 The component grid keeps the rows from the first occupied row through the last. Rows keep their original map positions, even if the grid starts partway down the map. Each saved run contains a start column, an exclusive end column, and a component ID. For example, `(3, 6, 12)` means columns 3 through 5 belong to component 12. [Component grid reader](component_grid.py)
 

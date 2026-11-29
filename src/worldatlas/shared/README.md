@@ -8,18 +8,15 @@ Import the helper from its defining module. Use the project helpers for Neon and
 
 ## How it works
 
-- `database.py` opens Neon connections using `NEON_DATABASE_URL` or a URL supplied by the caller. Use `neon_connection_url(direct=True)` when an operation requires a direct connection, such as release publication with session-level locks.
-- `r2.py` creates the R2 client for the project's endpoint and wraps object operations. Use the shared `SourceCache` when you need a verified local copy of a raw input. It owns local file naming, checksum checks, and cache reuse. [Source cache](../source_assets/README.md)
-- `files.py` reads and writes JSON, publishes complete local files, and checks SHA-256 digests. A local `FilePin` records a path and expected SHA-256. Use it to check that a saved file still has the same contents.
-- `text.py` defines the shared nonblank rule. A value must include at least one character outside Unicode's whitespace set. Recipe and build settings use the same rule as the database checks. [Database schema guide](../../../database/README.md#schema)
+A map build can read geographic records from Neon and save them as JSON. For raw inputs like coastline files, it uses `SourceCache` to find or download verified local copies from R2. As build tasks finish, the builder records their output paths and checksums so it can verify those files before reusing them on resume. [Map build](../map_build/README.md) · [Source cache](../source_assets/README.md)
 
 ## Code and tests
 
 | File | Responsibility |
 | --- | --- |
-| [`database.py`](database.py) | Read the Neon URL and open a connection. |
-| [`r2.py`](r2.py) | Stream and manage objects in R2. |
-| [`files.py`](files.py) | Read, verify, and write local files. |
-| [`text.py`](text.py) | Define `NonEmptyText` and the Unicode nonblank check. |
+| [`database.py`](database.py) | Open a connection using `NEON_DATABASE_URL` or a supplied URL. Release publication requires a direct connection to hold a lock for the session. |
+| [`r2.py`](r2.py) | Create the client for the project's R2 endpoint and stream or manage objects. |
+| [`files.py`](files.py) | Read and write JSON, publish files once fully written, and verify local file pins. A `FilePin` records a path and its expected SHA-256. |
+| [`text.py`](text.py) | Define `NonEmptyText`, which requires at least one character outside Unicode's whitespace set. Python settings and database checks use the same rule. [Database schema](../../../database/README.md#schema) |
 
 Run `python .github/scripts/run_tests.py --suite shared` from the repository root. The source-assets and release suites also exercise the R2 and file helpers. [Project test setup](../../../README.md#python-checks)

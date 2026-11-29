@@ -14,13 +14,13 @@ Positions contain two numbers in degree units, in longitude then latitude order.
 
 ### Work with distances and paths
 
-The WGS84 distance functions return metres. `geodesic_distance()` measures between two points, and `geodesic_distances()` measures many pairs with NumPy broadcasting. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
+The WGS84 distance functions return metres. `geodesic_distance()` measures between two points. `geodesic_distances()` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
 `unit_sphere()` takes latitude then longitude arrays in degrees and returns one XYZ position per point. Spatial searches use these positions to find candidates. WGS84 surface distances determine the actual distance. [WGS84 helpers](wgs84.py)
 
 ### Pass shapes to GDAL
 
-`geometry_layer()` takes an Arrow array with one WKB-encoded shape per element. Each shape becomes a feature in a temporary in-memory layer. Keep the returned dataset alive while using its layer. Watershed imports use this for river lines, and physical map building uses it for water polygons. [GDAL layer helper](ogr.py)
+`geometry_layer()` takes an Arrow array with one shape per element. Each shape is stored as bytes in a standard format called Well-Known Binary (WKB). Each shape becomes a feature in a temporary in-memory layer. Keep the returned dataset alive while using its layer. Watershed imports use this for river lines, and physical map building uses it for water polygons. [GDAL layer helper](ogr.py)
 
 ## Code and tests
 
