@@ -1,0 +1,103 @@
+"""Locate map tiles and split horizontal cell runs at tile boundaries."""
+
+import math
+from typing import NamedTuple
+
+import numpy as np
+
+from worldatlas.map_build.core.grid import Grid
+
+
+def tile_cell_bounds(
+    grid: Grid, tile_row: int, tile_column: int, tile_side_cells: int
+) -> tuple[int, int, int, int]:
+    """Find a tile's cell bounds, clipping them at the map edges.
+
+    Args:
+        grid: Layout of the full map.
+        tile_row: Zero-based row on this tile grid.
+        tile_column: Zero-based column on this tile grid.
+        tile_side_cells: Side length of a full tile in cells.
+
+    Returns:
+        (first column, end column, first row, end row), with exclusive ends.
+
+    Raises:
+        ValueError: The tile starts outside the grid or covers no cells.
+    """
+    first_row = tile_row * tile_side_cells
+    first_column = tile_column * tile_side_cells
+    end_row = min(grid.height, first_row + tile_side_cells)
+    end_column = min(grid.width, first_column + tile_side_cells)
+    if not (0 <= first_row < end_row and 0 <= first_column < end_column):
+        raise ValueError("tile outside grid")
+    return first_column, end_column, first_row, end_row
+
+
+def tile_center_and_angular_radius(
+    grid: Grid, bounds: tuple[int, int, int, int]
+) -> tuple[float, float, float]:
+    """Find a tile's centre and a bound on its reach from that centre.
+
+    Args:
+        grid: Layout of the full map.
+        bounds: (first column, end column, first row, end row), with exclusive ends.
+
+    Returns:
+        (centre latitude in degrees, centre longitude in degrees, radius in radians).
+    """
+    first_column, end_column, first_row, end_row = bounds
+    # Tile dimensions count cells. The distance check compares angles in radians.
+    # Half the height plus half the width bounds the angle to every cell.
+    angular_radius = (
+        ((end_row - first_row) + (end_column - first_column))
+        * grid.step
+        * math.pi
+        / 360
+    )
+    return (
+        grid.north - (first_row + end_row) * grid.step / 2,
+        grid.west + (first_column + end_column) * grid.step / 2,
+        angular_radius,
+    )
+
+
+class TileRunPieces(NamedTuple):
+    """Give each clipped piece's source run, tile column, and column range."""
+
+    source_run_indices: np.ndarray
+    tile_columns: np.ndarray
+    starts: np.ndarray
+    ends: np.ndarray
+
+
+def split_runs_into_tile_columns(
+    left: np.ndarray, right: np.ndarray, tile_cells: int
+) -> TileRunPieces:
+    """Clip each run to every tile column it crosses.
+
+    Args:
+        left: One-dimensional array of inclusive start columns.
+        right: Matching array of exclusive end columns, with right > left.
+        tile_cells: Number of columns per tile.
+
+    Returns:
+        (source indices, tile columns, clipped starts, clipped ends). For a
+        tile width of 100, [95, 105) yields [95, 100) in tile column 0 and
+        [100, 105) in tile column 1. Both pieces have the same source index.
+    """
+    first_tiles, last_tiles = left // tile_cells, (right - 1) // tile_cells
+    pieces_per_run = (last_tiles - first_tiles + 1).astype(np.int64)
+    source_run_indices = np.repeat(np.arange(len(left)), pieces_per_run)
+    # If the two runs have [2, 1] pieces, their first pieces are at indices
+    # 0 and 2. Repeating those offsets gives [0, 0, 2]. Subtracting from
+    # [0, 1, 2] gives the piece numbers within each run, [0, 1, 0].
+    offsets = np.repeat(np.cumsum(pieces_per_run) - pieces_per_run, pieces_per_run)
+    tile_columns = (
+        np.repeat(first_tiles, pieces_per_run)
+        + np.arange(len(source_run_indices))
+        - offsets
+    )
+    starts = np.maximum(left[source_run_indices], tile_columns * tile_cells)
+    ends = np.minimum(right[source_run_indices], (tile_columns + 1) * tile_cells)
+    return TileRunPieces(source_run_indices, tile_columns, starts, ends)

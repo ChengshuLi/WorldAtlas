@@ -1,0 +1,181 @@
+"""Compare the common distance kernels with complete independent WGS84 searches."""
+
+import unittest
+import unittest.mock
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
+from pyproj import Geod
+
+from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import write_layer
+from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, open_grid
+from worldatlas.map_build.division.nearest_rules import nearest_land, nearest_water
+from worldatlas.map_build.division.nearest_shore_claims import write_nearest_water_cell_claims
+from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.division.shores import OwnedShoreRuns
+from worldatlas.map_build.water import shore_distance as nearest
+from worldatlas.map_build.water.nearest_shore_rectangles import assign_water_cells_to_nearest_shore
+
+
+class StrictNearest(unittest.TestCase):
+    def references(self, latitude, longitude, owners):
+        centers = dict(
+            latitudes=np.asarray(latitude, dtype=float),
+            longitudes=np.asarray(longitude, dtype=float),
+            owner_entity_ids=np.asarray(owners, dtype=np.uint32),
+        )
+        centers["unit_sphere_points"] = unit_sphere(centers["latitudes"], centers["longitudes"])
+        order = list(dict.fromkeys(owners))
+        return centers, order, nearest.build_owner_shore_indexes(centers, order)
+
+    def test_nearest_land_in_an_empty_parent_has_no_claims(self):
+        grid = Grid(8, 2, 45)
+        offsets = np.arange(3, dtype=np.uint32)
+        water = RowRunGrid(
+            grid, RowRunIndex(0, offsets), np.array([8, 1, 8, 1], dtype=np.uint32)
+        )
+        context = unittest.mock.Mock()
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            write_layer(root / "empty", grid, ())
+            with open_grid(root / "empty", grid) as empty:
+                scope = Scope(
+                    dict(
+                        physical_class="land",
+                        unit="component",
+                        unassigned_only=True,
+                        features={},
+                    ),
+                    grid,
+                    water,
+                    empty,
+                    empty,
+                    context.physical_component_grid,
+                )
+                result = nearest_land(context, scope, root / "claims")
+        self.assertEqual(result["counts"], {})
+        context.get_physical_shore_geometry.assert_not_called()
+
+    def test_water_rules_skip_shore_lookup_when_all_water_is_assigned(self):
+        grid = Grid(8, 2, 45)
+        index = RowRunIndex(0, np.arange(3, dtype=np.uint32))
+        water = RowRunGrid(grid, index, np.array([8, 1, 8, 1], dtype=np.uint32))
+        ownership = RowRunGrid(grid, index, np.array([8, 101, 8, 101], dtype=np.uint32))
+        context = unittest.mock.Mock()
+        with TemporaryDirectory() as temp:
+            for distance_limit in (None, 22_224):
+                with self.subTest(distance_limit=distance_limit):
+                    scope = Scope(
+                        dict(
+                            physical_class="water",
+                            unit="cell",
+                            unassigned_only=True,
+                            features={},
+                        ),
+                        grid,
+                        water,
+                        water,
+                        ownership,
+                        context.physical_component_grid,
+                    )
+                    result = nearest_water(
+                        context,
+                        scope,
+                        Path(temp) / str(distance_limit),
+                        distance_limit=distance_limit,
+                    )
+                    self.assertEqual(result["counts"], {})
+        context.shore_references_for_water.assert_not_called()
+
+    def test_random_queries_match_all_reference_distances(self):
+        rng = np.random.default_rng(1927)
+        centers, pairs, indexes = self.references(
+            rng.uniform(-70, 70, 72), rng.uniform(-180, 180, 72), [101, 807, 99] * 24
+        )
+        lat, lon = rng.uniform(-75, 75, 160), rng.uniform(-180, 180, 160)
+        actual = nearest.assign_points_to_nearest_shore(lat, lon, indexes)
+        expected = []
+        geod = Geod(ellps="WGS84")
+        for y, x in zip(lat, lon):
+            distance = np.asarray(
+                geod.inv(
+                    np.full(72, x), np.full(72, y), centers["longitudes"], centers["latitudes"]
+                )[2]
+            )
+            minima = [distance[centers["owner_entity_ids"] == owner].min() for owner in pairs]
+            expected.append(min(zip(minima, pairs, strict=True))[1])
+        self.assertEqual(actual.tolist(), expected)
+
+    def test_exact_equality_uses_lowest_entity_id(self):
+        _, _, indexes = self.references([0, 0], [-1, 1], [807, 101])
+        query = np.array([0.0])
+        self.assertEqual(nearest.assign_points_to_nearest_shore(query, query, indexes).tolist(), [101])
+
+    def test_a_smaller_distance_wins_even_when_difference_is_tiny(self):
+        _, _, indexes = self.references([0, 0], [-1, 1], [807, 101])
+        answer = nearest.assign_points_to_nearest_shore(np.array([0.0]), np.array([-1e-11]), indexes)
+        self.assertEqual(answer.tolist(), [807])
+
+    def test_coastal_limit_includes_exact_threshold(self):
+        _, _, indexes = self.references([0], [1], [101])
+        limit = Geod(ellps="WGS84").inv(0, 0, 1, 0)[2]
+        query = np.array([0.0])
+        self.assertEqual(
+            nearest.assign_points_to_nearest_shore(query, query, indexes, band=limit).tolist(), [101]
+        )
+        self.assertEqual(
+            nearest.assign_points_to_nearest_shore(query, query, indexes, band=limit - 1e-6).tolist(), [0]
+        )
+
+    def test_index_builder_requires_a_shore_for_each_requested_owner(self):
+        centers, _, _ = self.references([0], [0], [101])
+        with self.assertRaisesRegex(ValueError, "no shore"):
+            nearest.build_owner_shore_indexes(centers, [807])
+
+    def test_reference_index_rejects_missing_shores(self):
+        grid = Grid(8, 4, 45)
+        empty = np.empty(0, dtype=np.uint32)
+        offsets = RowRunIndex(0, np.array([0], dtype=np.uint32))
+        references = OwnedShoreRuns(grid, offsets, empty, empty, empty)
+        with self.assertRaisesRegex(ValueError, "no eligible physical shores"):
+            references.indexes
+
+    def test_water_claims_reject_owner_missing_from_complete_shores(self):
+        grid = Grid(8, 4, 45)
+        references = OwnedShoreRuns(
+            grid,
+            RowRunIndex(1, np.array([0, 1], dtype=np.uint32)),
+            np.array([1], dtype=np.uint32),
+            np.array([2], dtype=np.uint32),
+            np.array([17], dtype=np.uint32),
+        )
+        with TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "missing participant shore for entity 18"):
+                write_nearest_water_cell_claims(
+                    grid,
+                    iter([(1, [(3, 4, 1)])]),
+                    references,
+                    column_windows=((0, grid.width),),
+                    directory=Path(temp) / "claims",
+                    eligible_shore_owner_entity_ids=(17, 18),
+                )
+
+    def test_rectangle_acceleration_preserves_point_results(self):
+        _, _, indexes = self.references(
+            [12, -13, 20], [-30, 60, 170], [101, 807, 99]
+        )
+        mask = np.ones((10, 15), dtype=bool)
+        mask[::2, ::3] = False
+
+        actual = assign_water_cells_to_nearest_shore(
+            mask, 170, 80, Grid(360, 180, 1), indexes
+        )
+        y, x = np.nonzero(mask)
+        expected = nearest.assign_points_to_nearest_shore(
+            90 - (80 + y + 0.5), -180 + (170 + x + 0.5), indexes
+        )
+        self.assertEqual(actual[mask].tolist(), expected.tolist())
+        self.assertTrue(np.all(actual[~mask] == 0))

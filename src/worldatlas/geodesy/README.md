@@ -1,0 +1,33 @@
+# Geographic coordinates and geometry
+
+Source imports and map builds share these helpers for checking shapes, measuring distances, and passing geometry to GDAL.
+
+## Use
+
+Use `validate_geometry()` to read a WGS84 GeoJSON shape. Use the geodesic helpers to measure distances or sample a path on the Earth's surface. Use `geometry_layer()` when GDAL needs a batch of shapes as a layer. [Source imports](../source_imports/README.md) · [Map build](../map_build/README.md)
+
+## How it works
+
+### Validate GeoJSON
+
+Positions contain two numbers in degree units, in longitude then latitude order. For example, `[-122.4, 37.8]` is a point near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
+
+### Work with distances and paths
+
+The WGS84 distance functions return metres. `geodesic_distance()` measures between two points. `geodesic_distances()` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
+
+`unit_sphere()` takes latitude then longitude arrays in degrees and returns one XYZ position per point. Spatial searches use these positions to find candidates. WGS84 surface distances determine the actual distance. [WGS84 helpers](wgs84.py)
+
+### Pass shapes to GDAL
+
+`geometry_layer()` takes an Arrow array with one shape per element. Each shape is stored as bytes in a standard format called Well-Known Binary (WKB). Each shape becomes a feature in a temporary in-memory layer. Keep the returned dataset alive while using its layer. Watershed imports use this for river lines, and physical map building uses it for water polygons. [GDAL layer helper](ogr.py)
+
+## Code and tests
+
+| File | Responsibility |
+| --- | --- |
+| [`geojson.py`](geojson.py) | Check geographic coordinate arrays and return valid Shapely shapes. |
+| [`wgs84.py`](wgs84.py) | Measure distances, sample paths, and prepare coordinates for spatial searches. |
+| [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. |
+
+Run `python .github/scripts/run_tests.py --suite geodesy` from the repository root. The tests cover geometry validity, distances and coordinate array shapes. The map-building and source-import suites also exercise the GDAL layer helper. [Project test setup](../../../README.md#python-checks)
