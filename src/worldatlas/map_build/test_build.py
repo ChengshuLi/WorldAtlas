@@ -632,18 +632,21 @@ class Fixture(unittest.TestCase):
     def test_resume_rejects_changed_build_configuration(self):
         first = self.new_runner()
         with open_prepared_pipeline(first):
-            config = read_json(Path(first.config_pin["path"]))
-        config["selection_notes"] = "changed after starting"
-        Path(first.config_pin["path"]).write_text(json.dumps(config))
+            config_path = Path(first.config_pin["path"])
+        journal = first.out / "timing-events.jsonl"
+        original_journal = journal.read_bytes()
+        config_path.write_bytes(config_path.read_bytes() + b"\n")
         with self.assertRaisesRegex(
-            ValueError, "resume request, input selection or output identity changed"
+            ValueError, "resume requires the original build configuration"
         ):
             pipeline.Pipeline(
-                Path(first.config_pin["path"]),
+                config_path,
                 first.out,
                 work_dir=self.root,
                 resume=True,
             ).run()
+        self.assertEqual(list((first.out / "attempts").iterdir()), [first.attempt.directory])
+        self.assertEqual(journal.read_bytes(), original_journal)
 
     def test_relative_work_directory_is_relative_to_the_current_directory(self):
         config = write_json(self.inputs / "build.json", self.cfg)

@@ -44,7 +44,7 @@ The command looks up the release in Neon and reuses its files from the workspace
 
 #### Physical grid
 
-The build configuration sets the grid, physical inputs, coastal distance and processing options. The checked-in grid has 131,072 columns and 54,613 rows. The east and west edges meet at the antimeridian. [Build configuration](config.json)
+The build configuration sets the grid, physical inputs and processing options. The checked-in grid has 131,072 columns and 54,613 rows. The east and west edges meet at the antimeridian. [Build configuration](config.json)
 
 - Each layer in `sources.land_config.land` lists all required coastline files once in `files`. Set `dataset` to the ZIP member path, R2 key, or Neon source ID of the entry GDAL opens. For a Shapefile, select the `.shp` and include its companion files in the list. Set `where` to a filter expression on the layer’s fields, or use `"where": null` to select every polygon in the layer.
 - `sources.inland_water` holds the rasterizer settings and raw water file list.
@@ -59,7 +59,7 @@ Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-
 
 #### Geographic assignments
 
-Source imports save the coordinates of boundaries, areas and reference points in Neon. The builder reads the coordinates, rules, entity hierarchy, map codes and source records in one read-only transaction, so they all come from the same snapshot. It closes the transaction before downloading files or processing the grid and saves the selected records in `input-selection.json`. [Source imports](../source_imports/README.md) · [Input selection code](inputs/selection.py)
+Source imports save the coordinates of boundaries, areas and reference points in Neon. The builder reads the coordinates, rules, entity hierarchy, map codes and source records in one read-only transaction, so they all come from the same snapshot. It closes the transaction before downloading files or processing the grid and saves the selected records in `input-selection.json`. Each coastal-water rule stores its distance limit in `coastal_band_metres`. [Source imports](../source_imports/README.md) · [Input selection code](inputs/selection.py) · [Division rules](division/README.md)
 
 ### From source files to cells
 

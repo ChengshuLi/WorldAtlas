@@ -44,12 +44,13 @@ def open_prepared_pipeline(runner):
     """Let tests inspect prepared state or run one stage under the run lock."""
     runner._prepare_workspace()
     with closing(RunLock(runner.out / "run.lock")):
+        config_bytes, saved_identity = runner._read_build_request()
         attempt = open_run_attempt(runner.out, resume=runner.resume)
         runner.attempt = attempt
         with closing(attempt.timing):
             with attempt.timing.stage("setup"):
                 save_attempt_code_snapshot(attempt.directory)
-                runner._prepare_build_inputs()
+                runner._prepare_build_inputs(config_bytes, saved_identity)
                 for receipt in attempt.completed_checkpoints:
                     attempt.checkpoints.verify_checkpoint_files(receipt)
             yield

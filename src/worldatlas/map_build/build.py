@@ -188,19 +188,47 @@ class Pipeline:
         self.resume = resume
         self.cancelled = threading.Event()
 
-    def _prepare_build_inputs(self) -> None:
-        """Load the settings and geography and save or verify the run inputs."""
+    def _read_build_request(self) -> tuple[bytes, RunIdentity | None]:
+        """Read the config and check it against the run identity on resume.
+
+        Returns:
+            The original config bytes and the saved identity, if resuming.
+
+        Raises:
+            ValueError: The saved identity is missing or incompatible, or the
+                config path or bytes differ from the original request.
+        """
         config_path = self._config_path.resolve(strict=True)
         config_bytes = config_path.read_bytes()
         self.config_pin = pin_file_bytes(config_path, config_bytes)
+        if not self.resume:
+            return config_bytes, None
+
+        identity_path = self.out / "run-identity.json"
+        if not identity_path.is_file():
+            raise ValueError(
+                "run has no supported checkpoint identity; preserve it and start a fresh run"
+            )
+        saved_identity: RunIdentity = read_json(identity_path)
+        if saved_identity["schema"] != RUN_IDENTITY_SCHEMA:
+            raise ValueError("resume this run with its original checkpoint format")
+        if saved_identity["request"] != self.config_pin:
+            raise ValueError("resume requires the original build configuration")
+        return config_bytes, saved_identity
+
+    def _prepare_build_inputs(
+        self, config_bytes: bytes, saved_identity: RunIdentity | None
+    ) -> None:
+        """Load the settings and geography and save or verify the run inputs.
+
+        Args:
+            config_bytes: Config file bytes read under the run lock.
+            saved_identity: Verified request and options for a resumed build.
+        """
         self.cfg = BUILD_CONFIGURATION.validate_json(config_bytes, strict=True)
         self.grid = Grid(**self.cfg["grid"])
 
-        saved_identity = self._resolve_run_options(
-            self._requested_parent_ids,
-            self._requested_reuse_run,
-            self._requested_recompute_division,
-        )
+        self._resolve_run_options(saved_identity)
         self.save_colors_to_neon = (
             saved_identity["save_colors_to_neon"]
             if saved_identity is not None
@@ -241,39 +269,23 @@ class Pipeline:
             self.out, input_cache=self.root / "inputs", resume=self.resume
         )
 
-    def _resolve_run_options(
-        self,
-        divide: list[int] | None,
-        reuse_from: Path | str | None,
-        recompute_division: bool,
-    ) -> RunIdentity | None:
+    def _resolve_run_options(self, saved_identity: RunIdentity | None) -> None:
         """Apply the requested options or restore them from an interrupted run.
 
         Args:
-            divide: Parent entity IDs to divide, or None for the default.
-            reuse_from: Earlier run to reuse, if supplied.
-            recompute_division: Whether to reuse only the physical grid.
-
-        Returns:
-            The saved run identity on resume, or None for a fresh build.
+            saved_identity: Saved parent and reuse options, if resuming.
 
         Raises:
-            ValueError: The checkpoint is missing or the options are incompatible.
+            ValueError: Division recalculation requires an earlier run to reuse.
         """
-        saved_identity = None
-        if self.resume:
-            identity_path = self.out / "run-identity.json"
-            if not identity_path.is_file():
-                raise ValueError(
-                    "run has no supported checkpoint identity; preserve it and start a fresh run"
-                )
-            identity: RunIdentity = read_json(identity_path)
-            if identity["schema"] != RUN_IDENTITY_SCHEMA:
-                raise ValueError("resume this run with its original checkpoint format")
-            saved_identity = identity
-            divide = identity.get("divide")
-            reuse_from = identity["reuse_from"]
-            recompute_division = identity["recompute_division"]
+        if saved_identity is None:
+            divide = self._requested_parent_ids
+            reuse_from = self._requested_reuse_run
+            recompute_division = self._requested_recompute_division
+        else:
+            divide = saved_identity["divide"]
+            reuse_from = saved_identity["reuse_from"]
+            recompute_division = saved_identity["recompute_division"]
         reuse = Path(reuse_from) if reuse_from is not None else None
         if reuse is not None and not self.resume:
             reuse = reuse.resolve()
@@ -282,7 +294,6 @@ class Pipeline:
         self.reuse_from = reuse
         self.recompute_division = recompute_division
         self.requested_parents = divide
-        return saved_identity
 
     def _load_selection(
         self, source_ids: set[str], selection: Path | str | None
@@ -501,9 +512,10 @@ class Pipeline:
             if report_path.exists():
                 return self._read_verified_finished_report(report_path)
 
+            config_bytes, saved_identity = self._read_build_request()
             self.attempt = open_run_attempt(self.out, resume=self.resume)
             with closing(self.attempt.timing):
-                return self._run_build()
+                return self._run_build(config_bytes, saved_identity)
 
     def _read_verified_finished_report(self, report_path: Path) -> BuildReport:
         """Read a finished build's report and verify the files it describes.
@@ -529,10 +541,16 @@ class Pipeline:
         )
         return report
 
-    def _run_build(self) -> BuildReport:
+    def _run_build(
+        self, config_bytes: bytes, saved_identity: RunIdentity | None
+    ) -> BuildReport:
         """Prepare the inputs and build the physical grid, ownership, and final map.
 
         Write the finished run report or this attempt's failure report.
+
+        Args:
+            config_bytes: Config file bytes read under the run lock.
+            saved_identity: Verified request and options for a resumed build.
 
         Returns:
             Build report with pinned inputs and outputs and stage timings.
@@ -544,7 +562,7 @@ class Pipeline:
             with cancellation_context(self.cancelled):
                 with timing.stage("setup"):
                     save_attempt_code_snapshot(attempt.directory)
-                    self._prepare_build_inputs()
+                    self._prepare_build_inputs(config_bytes, saved_identity)
                     for receipt in attempt.completed_checkpoints:
                         attempt.checkpoints.verify_checkpoint_files(receipt)
                 with timing.stage("physical"):

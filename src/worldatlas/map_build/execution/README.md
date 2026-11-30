@@ -32,7 +32,7 @@ Both build commands write live progress to stderr. Each stage announces when it 
 
 Both commands check that the input cache and output directories are separate before preparing the output and taking its lock. The full build gets the cache path from `--work-dir`. The standalone physical command reads its local configuration first to find that path.
 
-Resume requires the original timing log. The builder checks the portions recorded by task checkpoints before appending to it. The standalone physical build also checks that its configuration matches the saved request before opening a new attempt. In the timed `setup` stage, both commands save a source snapshot and verify the files from completed checkpoints. The full build saves its snapshot before reading the geographic selection, which can require a Neon query.
+Before opening a resume attempt, both commands check that the configuration matches the original request and verify the portions of the timing log recorded by task checkpoints. In the timed `setup` stage, both commands save a source snapshot and verify the files from completed checkpoints. The full build saves its snapshot before reading the geographic selection, which can require a Neon query.
 
 Timing summaries list the stages recorded in the log. If a fresh full build fails during setup, its failure report lists `setup`. The `physical` stage appears once it starts.
 

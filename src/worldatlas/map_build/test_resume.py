@@ -129,14 +129,16 @@ class ExecutorResumeTests(unittest.TestCase):
             resumed_producer["source_archive"]["sha256"],
         )
 
-    def test_resume_rejects_an_earlier_checkpoint_layout_during_setup(self):
+    def test_resume_rejects_an_earlier_run_identity_before_opening_an_attempt(self):
         first = self.finish_setup()
         identity = self.out / "run-identity.json"
+        journal = self.out / "timing-events.jsonl"
+        original_journal = journal.read_bytes()
         identity.write_bytes(json_bytes(read_json(identity) | {"schema": "worldatlas-end-to-end-run-identity-v1"}))
         with self.assertRaisesRegex(ValueError, "original checkpoint format"):
             self.runner(resume=True).run()
-        failed_attempt, = set((self.out / "attempts").iterdir()) - {first.attempt.directory}
-        self.assert_setup_failed(failed_attempt)
+        self.assertEqual(list((self.out / "attempts").iterdir()), [first.attempt.directory])
+        self.assertEqual(journal.read_bytes(), original_journal)
 
     def test_two_live_runners_cannot_resume_same_run(self):
         with open_prepared_pipeline(self.runner()):
@@ -147,6 +149,18 @@ class ExecutorResumeTests(unittest.TestCase):
         first = self.finish_setup()
         (self.out / "build-config.json").write_bytes(b"{}")
         with self.assertRaisesRegex(ValueError, "saved build configuration changed"):
+            self.runner(resume=True).run()
+        failed_attempt, = set((self.out / "attempts").iterdir()) - {first.attempt.directory}
+        self.assert_setup_failed(failed_attempt)
+
+    def test_saved_geographic_selection_must_match_on_resume(self):
+        first = self.finish_setup()
+        selection_path = self.out / "input-selection.json"
+        saved_selection = read_json(selection_path)
+        saved_selection["geography"]["entities"][0]["name"] = "Renamed World"
+        selection_path.write_bytes(json_bytes(saved_selection))
+
+        with self.assertRaisesRegex(ValueError, "input selection or output identity changed"):
             self.runner(resume=True).run()
         failed_attempt, = set((self.out / "attempts").iterdir()) - {first.attempt.directory}
         self.assert_setup_failed(failed_attempt)
