@@ -1,5 +1,9 @@
 const WORLD_COLUMNS = 360;
 const WORLD_ROWS = 180;
+const OVERVIEW_URL = "/terrain/copernicus-glo90-v3/overview.webp";
+const GLO90_URL = "/terrain/copernicus-glo90-v2/";
+const GLO30_URL = "/terrain/copernicus-glo30-v1/";
+const REGIONAL_TILE_DEGREES = 4;
 // Use CSS pixels so the same map view requests the same tiles on any display.
 const REGIONAL_PIXELS_PER_DEGREE = 55;
 const DETAIL_PIXELS_PER_DEGREE = 175;
@@ -35,7 +39,8 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
   const context = canvas.getContext("2d");
   let view;
   let overview;
-  let manifest;
+  let nativeCoverage;
+  let regionalCoverage;
   let loading = false;
   let scheduled = false;
   const images = new Map();
@@ -107,30 +112,27 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
       }
     }
 
-    if (manifest.regional && pixelsPerDegree >= REGIONAL_PIXELS_PER_DEGREE) {
-      const { degrees, coverage } = manifest.regional;
-      for (const tile of visibleTerrainTiles(tileView, degrees)) {
-        if (!coverage.has(tile.key)) continue;
-        const url = `${manifest.url}region/${tile.row}/${tile.wrappedColumn}.webp`;
+    if (pixelsPerDegree >= REGIONAL_PIXELS_PER_DEGREE) {
+      for (const tile of visibleTerrainTiles(tileView, REGIONAL_TILE_DEGREES)) {
+        if (!regionalCoverage.has(tile.key)) continue;
+        const url = `${GLO90_URL}region/${tile.row}/${tile.wrappedColumn}.webp`;
         // Keep regional relief visible when zooming into the native tiles.
         if (pixelsPerDegree < DETAIL_PIXELS_PER_DEGREE || images.has(url)) {
-          drawTile(requestTile(url, visibleURLs), tile, pixelsPerDegree * degrees);
+          drawTile(requestTile(url, visibleURLs), tile, pixelsPerDegree * REGIONAL_TILE_DEGREES);
         }
       }
     }
 
     const visible = pixelsPerDegree >= DETAIL_PIXELS_PER_DEGREE
       ? visibleTerrainTiles(tileView)
-        .filter(({ key }) => manifest.coverage.has(key))
+        .filter(({ key }) => nativeCoverage.has(key))
       : [];
-    const closeDetailURL = pixelsPerDegree >= CLOSE_DETAIL_PIXELS_PER_DEGREE
-      ? manifest.closeDetailURL : undefined;
+    const showCloseDetail = pixelsPerDegree >= CLOSE_DETAIL_PIXELS_PER_DEGREE;
     for (const tile of visible) {
       // Keep the 90 m tile visible while the larger 30 m version loads.
       const path = `detail/${tile.row}/${tile.wrappedColumn}.webp`;
-      const detail = requestTile(manifest.url + path, visibleURLs);
-      const closeDetail = closeDetailURL
-        && requestTile(closeDetailURL + path, visibleURLs);
+      const detail = requestTile(GLO90_URL + path, visibleURLs);
+      const closeDetail = showCloseDetail && requestTile(GLO30_URL + path, visibleURLs);
       drawTile(closeDetail || detail, tile, pixelsPerDegree);
     }
     for (const [url, image] of images) {
@@ -159,32 +161,17 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
       try {
         const response = await fetch(manifestURL);
         if (!response.ok) throw new Error("Terrain metadata could not load");
-        const {
-          url, coverage, close_detail_url: closeDetailURL, regional_tile_degrees: regionalDegrees,
-          overview_url: overviewURL = `${url}overview.webp`,
-        } = await response.json();
-        if (!/^\/terrain\/copernicus-glo90-v[1-9][0-9]*\/$/.test(url) || !Array.isArray(coverage)
-            || !/^\/terrain\/copernicus-glo90-v[1-9][0-9]*\/overview\.webp$/.test(overviewURL)
-            || (closeDetailURL !== undefined
-              && !/^\/terrain\/copernicus-glo30-v[1-9][0-9]*\/$/.test(closeDetailURL))) {
-          throw new Error("Invalid preview terrain metadata");
-        }
-        manifest = { url, coverage: new Set(coverage), closeDetailURL };
-        if (regionalDegrees !== undefined) {
-          if (!Number.isInteger(regionalDegrees) || regionalDegrees < 1
-              || WORLD_ROWS % regionalDegrees !== 0) {
-            throw new Error("Invalid regional terrain tile size");
-          }
-          // A regional image exists for every group with at least one native tile.
-          const regionalColumns = WORLD_COLUMNS / regionalDegrees;
-          manifest.regional = {
-            degrees: regionalDegrees,
-            coverage: new Set(coverage.map(key =>
-              Math.floor(Math.floor(key / WORLD_COLUMNS) / regionalDegrees) * regionalColumns
-              + Math.floor((key % WORLD_COLUMNS) / regionalDegrees))),
-          };
-        }
-        overview = await loadImage(overviewURL);
+        const { coverage } = await response.json();
+        if (!Array.isArray(coverage)) throw new Error("Invalid preview terrain coverage");
+        nativeCoverage = new Set(coverage);
+        // Every group containing a native tile has a regional image.
+        const regionalColumns = WORLD_COLUMNS / REGIONAL_TILE_DEGREES;
+        regionalCoverage = new Set(coverage.map(key => {
+          const row = Math.floor(key / WORLD_COLUMNS / REGIONAL_TILE_DEGREES);
+          const column = Math.floor((key % WORLD_COLUMNS) / REGIONAL_TILE_DEGREES);
+          return row * regionalColumns + column;
+        }));
+        overview = await loadImage(OVERVIEW_URL);
         status.textContent = "";
         scheduleDraw();
       } catch {

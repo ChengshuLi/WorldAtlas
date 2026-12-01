@@ -224,7 +224,7 @@ class BundleTests(unittest.TestCase):
 
     def test_bundle_pins_the_optional_terrain_index(self):
         terrain = self.run / "terrain-index.json"
-        terrain.write_text('{"url":"/terrain/copernicus-glo90-v1/","coverage":[44]}')
+        terrain.write_text('{"coverage":[44]}')
         manifest = build_bundle(
             "v9.0-rc.1", self.run, self.viewer, self.output, terrain_manifest=terrain,
         )

@@ -129,18 +129,13 @@ before(async () => {
   const terrainConfig = JSON.parse(objects.get(`${terrainPreview}/config.json`).body);
   terrainConfig.terrain = "terrain.json";
   store(`${terrainPreview}/config.json`, JSON.stringify(terrainConfig), "application/json");
-  store(`${terrainPreview}/terrain.json`, JSON.stringify({
-    url: "/terrain/copernicus-glo90-v1/", coverage: [179],
-    close_detail_url: "/terrain/copernicus-glo30-v1/",
-    regional_tile_degrees: 4,
-    overview_url: "/terrain/copernicus-glo90-v2/overview.webp",
-  }), "application/json");
+  store(`${terrainPreview}/terrain.json`, JSON.stringify({ coverage: [179] }), "application/json");
   const sampleWebp = Buffer.from(
     "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoCAAEAAUAmJaQAA3AA/uuuAAA=", "base64",
   );
-  store("terrain/copernicus-glo90-v2/overview.webp", sampleWebp, "image/webp");
-  store("terrain/copernicus-glo90-v1/region/0/44.webp", sampleWebp, "image/webp");
-  store("terrain/copernicus-glo90-v1/detail/0/179.webp", sampleWebp, "image/webp");
+  store("terrain/copernicus-glo90-v3/overview.webp", sampleWebp, "image/webp");
+  store("terrain/copernicus-glo90-v2/region/0/44.webp", sampleWebp, "image/webp");
+  store("terrain/copernicus-glo90-v2/detail/0/179.webp", sampleWebp, "image/webp");
   store("terrain/copernicus-glo30-v1/detail/0/179.webp", sampleWebp, "image/webp");
   const corrupt = "releases/v9.1-rc.1";
   store(`${corrupt}/index.html`, bundle(corrupt, "v9.1", 18), "text/html");
@@ -1073,7 +1068,7 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       return overlay.getContext("2d").getImageData(overlay.width / 2, overlay.height / 2, 1, 1).data[3] > 0;
     });
     assert.equal(terrainRequests.length, 2);
-    assert.ok(terrainRequests[1].endsWith("/copernicus-glo90-v2/overview.webp"));
+    assert.ok(terrainRequests[1].endsWith("/copernicus-glo90-v3/overview.webp"));
     const map = page.locator("#canvas");
     const bounds = await map.boundingBox();
     const position = { x: bounds.width / 2, y: bounds.height / 2 };
@@ -1083,13 +1078,13 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       deltaY: -Math.log(after / before) / 0.002,
     });
     const region = page.waitForResponse((response) =>
-      response.url().endsWith("/copernicus-glo90-v1/region/0/44.webp"));
+      response.url().endsWith("/copernicus-glo90-v2/region/0/44.webp"));
     await zoom(bounds.width / 360, 60);
     assert.equal((await region).status(), 200);
     assert.equal(terrainRequests.length, 3);
     // The 90 m detail should load before a tile reaches 200 CSS pixels.
     const detail = page.waitForResponse((response) =>
-      response.url().endsWith("/copernicus-glo90-v1/detail/0/179.webp"));
+      response.url().endsWith("/copernicus-glo90-v2/detail/0/179.webp"));
     await zoom(60, 185);
     assert.equal((await detail).status(), 200);
     assert.equal(terrainRequests.length, 4);

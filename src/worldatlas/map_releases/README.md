@@ -13,10 +13,7 @@ worldatlas-release stage v9.0-rc.1 \
 
 The preview is at `/releases/v9.0-rc.1/index.html`. The homepage continues to show the published release. Changed contents require a new candidate number while a version is in review. Once a version is official, stage further changes under a new map version.
 
-Pass `--terrain-manifest /path/to/terrain.json` to attach a prepared Copernicus terrain index to the preview. The bundle pins the index. Its image URLs point to a versioned terrain directory shared by all previews that use the same relief.
-An index with `close_detail_url` also supplies 30 m tiles for the same coverage as the 90 m layer. The viewer keeps the 90 m image visible as each 30 m tile loads at close zoom.
-An index with `regional_tile_degrees` supplies smaller regional images derived from the 90 m tiles so the viewer can show relief at a wider zoom.
-Use `overview_url` when the world overview has its own versioned image URL.
+Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. The viewer uses that coverage with shared world overview, regional, 90 m, and 30 m images at fixed versioned paths.
 
 ### Publish and retire previews
 
