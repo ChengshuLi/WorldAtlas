@@ -46,6 +46,7 @@ from worldatlas.shared.files import (
 )
 
 STREAM_FILES = {"rows": "rows.u32le", "runs": "runs.u32le"}
+TERRAIN_MANIFEST = "terrain.json"
 # Use Python's built-in media types to keep manifests stable across machines.
 MEDIA_TYPES = mimetypes.MimeTypes()
 
@@ -291,6 +292,7 @@ def _write_viewer_data(
     *,
     map_version: str,
     water_edition: str | None,
+    terrain_enabled: bool,
     combined: str,
     decoded: dict[str, str],
 ) -> None:
@@ -305,6 +307,7 @@ def _write_viewer_data(
         grid: Final dimensions and cell size.
         map_version: Display version such as v8.4.
         water_edition: Source edition to display, when recorded.
+        terrain_enabled: Whether this preview includes the terrain manifest.
         combined: SHA-256 over both uncompressed streams in rows-first order.
         decoded: SHA-256 for each uncompressed stream.
     """
@@ -335,6 +338,8 @@ def _write_viewer_data(
     )
     if water_edition:
         viewer["inland_water_release"] = water_edition
+    if terrain_enabled:
+        viewer["terrain"] = TERRAIN_MANIFEST
     (bundle / "config.json").write_bytes(json_bytes(viewer))
 
 
@@ -367,7 +372,12 @@ def _file_manifest(bundle: Path, prefix: str) -> dict[str, ReleaseAsset]:
 
 
 def build_bundle(
-    candidate: str, run: Path, viewer: Path, bundle: Path
+    candidate: str,
+    run: Path,
+    viewer: Path,
+    bundle: Path,
+    *,
+    terrain_manifest: Path | None = None,
 ) -> ReleaseManifest:
     """Package a completed build and its captured inputs in a local directory.
 
@@ -376,6 +386,7 @@ def build_bundle(
         run: Directory containing the completed build and its frozen inputs.
         viewer: Directory containing the unbundled website files.
         bundle: Empty directory that will receive the release files.
+        terrain_manifest: Optional index of pre-rendered Copernicus terrain.
 
     Returns:
         The release manifest with file checksums and decoded grid checksums.
@@ -398,6 +409,8 @@ def build_bundle(
     attempts, code = _read_attempts(run)
 
     _copy_viewer(viewer, bundle, prefix)
+    if terrain_manifest is not None:
+        shutil.copyfile(terrain_manifest, bundle / TERRAIN_MANIFEST)
     run_count = summary["run_count"]
     combined, decoded = _compress_grid(
         final, bundle, report["final"], grid.height, run_count
@@ -411,6 +424,7 @@ def build_bundle(
         grid,
         map_version=map_version,
         water_edition=configuration["sources"]["inland_water"].get("release"),
+        terrain_enabled=terrain_manifest is not None,
         combined=combined,
         decoded=decoded,
     )

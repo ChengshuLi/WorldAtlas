@@ -56,7 +56,8 @@ export default {
       });
     }
     const key = url.pathname.slice(1);
-    if (!/^releases\/v[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?\/[A-Za-z0-9_.\/-]+$/.test(key)
+    const terrain = /^terrain\/copernicus-glo(?:30|90)-v[1-9][0-9]*\/(?:overview\.webp|(?:detail|region)\/[0-9]{1,3}\/[0-9]{1,3}\.webp)$/.test(key);
+    if (!(terrain || /^releases\/v[0-9]+\.[0-9]+(?:-rc\.[1-9][0-9]*)?\/[A-Za-z0-9_.\/-]+$/.test(key))
         || key.split("/").some(part => part === "." || part === "..")) {
       return new Response(head ? null : "Not found", { status: 404 });
     }
@@ -64,7 +65,7 @@ export default {
     const asset = await readAsset(env.ATLAS, key, { head, etag, includeMetadata: true });
     if (!asset) return new Response(head ? null : "Not found", { status: 404 });
     asset.headers.set("X-Content-Type-Options", "nosniff");
-    asset.headers.set("Cache-Control", "public, max-age=300");
+    asset.headers.set("Cache-Control", terrain ? "public, max-age=31536000, immutable" : "public, max-age=300");
     return new Response(asset.body, {
       status: asset.notModified ? 304 : 200,
       headers: asset.headers,

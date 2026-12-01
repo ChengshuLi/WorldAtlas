@@ -19,6 +19,7 @@
     </header>
     <main id="map">
       <canvas id="canvas" tabindex="0" aria-label="World assignment map. Click to select a cell."></canvas>
+      <canvas id="terrain-canvas" aria-hidden="true" hidden></canvas>
       <div class="map-controls">
         <div class="map-toolbar">
           <div class="tools">
@@ -27,6 +28,11 @@
             <button id="tool-world">World</button>
           </div>
           <div id="map-modes" class="map-modes" role="group" aria-label="Map level" hidden></div>
+          <div id="terrain-control" hidden>
+            <label for="terrain-opacity">Terrain</label>
+            <input id="terrain-opacity" type="range" min="0" max="70" value="0" aria-label="Terrain opacity">
+            <span id="terrain-status" role="status"></span>
+          </div>
         </div>
         <div class="map-footer">
           <div class="legend-dock">
@@ -63,6 +69,11 @@
       <ul>
         <li><a href="https://portal.iho.int/share/api/files/AAAAAAABHz8/S130Ed.1.0.0/S-130.zip">IHO S-130 Global Dataset, Edition 1.0.0</a> · International Hydrographic Organization (2026).</li>
       </ul>
+      <p id="terrain-source" hidden>
+        Hillshade produced using <a href="https://registry.opendata.aws/copernicus-dem/">Copernicus WorldDEM-90 and WorldDEM-30</a>,
+        © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved.
+        Additional GLO-30 tiles distributed by <a href="https://doi.org/10.5069/G9028PQB">OpenTopography</a>.
+      </p>
     </dialog>
     <script type="module" src="app.js"></script>
   </body>

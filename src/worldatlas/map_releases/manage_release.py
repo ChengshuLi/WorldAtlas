@@ -366,7 +366,13 @@ def _release_writer(url: str) -> Generator[tuple[psycopg.Connection, R2Client]]:
         yield db, storage
 
 
-def _stage_command(candidate: str, run: Path, viewer: Path, url: str) -> None:
+def _stage_command(
+    candidate: str,
+    run: Path,
+    viewer: Path,
+    url: str,
+    terrain_manifest: Path | None,
+) -> None:
     """Prepare a bundle locally, then upload and register it as a preview.
 
     Args:
@@ -374,10 +380,17 @@ def _stage_command(candidate: str, run: Path, viewer: Path, url: str) -> None:
         run: Completed map build directory.
         viewer: Directory containing the website source files.
         url: Direct Neon connection string.
+        terrain_manifest: Optional index of pre-rendered Copernicus terrain.
     """
     with tempfile.TemporaryDirectory() as temp:
         bundle = Path(temp)
-        manifest = build_bundle(candidate, run.resolve(), viewer.resolve(), bundle)
+        manifest = build_bundle(
+            candidate,
+            run.resolve(),
+            viewer.resolve(),
+            bundle,
+            terrain_manifest=terrain_manifest,
+        )
         with _release_writer(url) as (db, storage):
             stage(db, storage, candidate, bundle, manifest)
     print(f"Preview: /{release_prefix(candidate)}index.html")
@@ -430,6 +443,7 @@ def main() -> None:
     stage_args.add_argument("candidate")
     stage_args.add_argument("run", type=Path)
     stage_args.add_argument("--viewer", type=Path, required=True)
+    stage_args.add_argument("--terrain-manifest", type=Path)
     publish_args = actions.add_parser("publish")
     publish_args.add_argument("candidate")
     restore_args = actions.add_parser("restore-inputs")
@@ -445,6 +459,8 @@ def main() -> None:
     if args.action == "restore-inputs":
         _restore_command(args.candidate, args.output, url)
     elif args.action == "stage":
-        _stage_command(args.candidate, args.run, args.viewer, url)
+        _stage_command(
+            args.candidate, args.run, args.viewer, url, args.terrain_manifest
+        )
     else:
         _publish_command(args.candidate, url)

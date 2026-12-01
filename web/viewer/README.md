@@ -10,6 +10,8 @@ Selecting entries keeps their fills at full brightness and dims the other colors
 
 On a touchscreen, tap to inspect a cell, drag with one finger to pan, and pinch with two fingers to zoom around their midpoint.
 
+Some numbered previews offer a **Terrain** slider. It blends pre-rendered Copernicus land relief over the division colors. The viewer fetches the world overview when the slider is first raised. As you zoom, it can load regional images, native 90 m tiles, and native 30 m tiles for the visible area. The terrain follows the map's geographic coordinates, so cell selection and assignment counts use the same grid.
+
 ## How it works
 
 Release packaging generates one `config.json` with the map version, grid dimensions, file paths, checksums, category bindings, and all geographic modes. It gets the legend colors from the completed map build and the water and unbuilt land colors from that build's saved configuration.

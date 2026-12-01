@@ -213,6 +213,7 @@ class BundleTests(unittest.TestCase):
               "unbuilt_cells": 0}],
         )
         self.assertIn("config.json", manifest["objects"])
+        self.assertNotIn("terrain", config)
         self.assertFalse(any(name.startswith("modes/") for name in manifest["objects"]))
         self.assertEqual(
             config["combined_sha256"], hashlib.sha256(self.rows + self.runs).hexdigest()
@@ -220,6 +221,18 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(
             manifest["decoded_sha256"]["runs"], hashlib.sha256(self.runs).hexdigest()
         )
+
+    def test_bundle_pins_the_optional_terrain_index(self):
+        terrain = self.run / "terrain-index.json"
+        terrain.write_text('{"url":"/terrain/copernicus-glo90-v1/","coverage":[44]}')
+        manifest = build_bundle(
+            "v9.0-rc.1", self.run, self.viewer, self.output, terrain_manifest=terrain,
+        )
+        self.assertEqual(json.loads((self.output / "config.json").read_bytes())["terrain"],
+                         "terrain.json")
+        self.assertEqual((self.output / "terrain.json").read_bytes(), terrain.read_bytes())
+        self.assertEqual(manifest["objects"]["terrain.json"]["sha256"],
+                         hashlib.sha256(terrain.read_bytes()).hexdigest())
 
     def test_bundle_without_known_water_edition_omits_it(self):
         request = json.loads(self.saved_configuration.read_bytes())
@@ -980,7 +993,7 @@ class CommandTests(unittest.TestCase):
                 db.execute.assert_called_once_with(lock)
                 return published
 
-            def build_before_lock(*_):
+            def build_before_lock(*_, terrain_manifest):
                 db.execute.assert_not_called()
                 return {"inputs": {}}
 
