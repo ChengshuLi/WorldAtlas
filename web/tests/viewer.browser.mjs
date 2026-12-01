@@ -1065,11 +1065,11 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
     const overlay = page.locator("#terrain-canvas");
     assert.equal(await terrain.isChecked(), false);
     assert.equal(await overlay.isHidden(), true);
-    const points = await Promise.all([20, 70, 50, 90].map(x => pickPoint(page, x, 29.5)));
+    const points = await Promise.all([35, 70, 50, 90].map(x => pickPoint(page, x, 29.5)));
     const colors = () => Promise.all(points.map(point => visiblePixel(page, point)));
     const before = await colors();
     assert.deepEqual(before, [
-      [60, 98, 120, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
+      [233, 180, 76, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
     ]);
     await terrain.check();
     await page.waitForFunction(() => {
@@ -1077,7 +1077,11 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       return overlay.getContext("2d").getImageData(overlay.width / 2, overlay.height / 2, 1, 1).data[3] > 0;
     });
     const after = await colors();
-    assert.deepEqual(after.slice(0, 3), before.slice(0, 3));
+    for (const index of [1, 2]) {
+      // Browser compositing can round a neutral channel by one byte.
+      assert.ok(after[index].every((channel, rgb) => Math.abs(channel - before[index][rgb]) <= 1));
+    }
+    assert.ok(after[0].slice(0, 3).every((channel, index) => channel < before[0][index]));
     assert.ok(after[3].slice(0, 3).every((channel, index) => channel > before[3][index]));
     assert.equal(terrainRequests.length, 2);
     assert.ok(terrainRequests[1].endsWith("/copernicus-glo90-v4/overview.webp"));
