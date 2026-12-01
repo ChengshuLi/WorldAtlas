@@ -1104,6 +1104,49 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
   }
 });
 
+test("turning off preview terrain releases the overview, including an in-flight decode", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.addInitScript(() => {
+      const decode = window.createImageBitmap.bind(window);
+      window.overviewDecodes = [];
+      window.createImageBitmap = async (...args) => {
+        const bitmap = await decode(...args);
+        await new Promise((finishDecode) => window.overviewDecodes.push({ bitmap, finishDecode }));
+        return bitmap;
+      };
+    });
+    await page.goto(`${origin}/${terrainPreview}/index.html`);
+    await page.locator("#terrain-control").waitFor();
+    const slider = page.locator("#terrain-opacity");
+    const setOpacity = (opacity) => slider.evaluate((element, value) => {
+      element.value = value;
+      element.dispatchEvent(new Event("input", { bubbles: true }));
+    }, opacity);
+
+    await setOpacity("45");
+    await page.waitForFunction(() => window.overviewDecodes.length === 1);
+    await setOpacity("0");
+    await setOpacity("45");
+    await page.waitForFunction(() => window.overviewDecodes.length === 2);
+    await page.evaluate(() => {
+      window.overviewDecodes[1].finishDecode();
+      window.overviewDecodes[0].finishDecode();
+    });
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector("#terrain-canvas");
+      return window.overviewDecodes[0].bitmap.width === 0
+        && canvas.width > 0
+        && canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] > 0;
+    });
+    await setOpacity("0");
+    assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
+    assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);
+  } finally {
+    await page.close();
+  }
+});
+
 test("all levels can be selected with the network disconnected", async () => {
   const page = await browser.newPage();
   try {

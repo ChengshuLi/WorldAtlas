@@ -41,7 +41,7 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
   let overview;
   let nativeCoverage;
   let regionalCoverage;
-  let loading = false;
+  let overviewRequest;
   let scheduled = false;
   const images = new Map();
 
@@ -148,37 +148,48 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
     const opacity = Number(slider.value) / 100;
     canvas.style.opacity = String(opacity);
     if (!opacity) {
+      overviewRequest?.abort();
+      overviewRequest = undefined;
+      overview?.close();
+      overview = undefined;
       for (const image of images.values()) releaseImage(image);
       images.clear();
+      canvas.width = 0;
+      canvas.height = 0;
       status.textContent = "";
       return;
     }
-    if (overview) {
-      scheduleDraw();
-    } else if (!loading) {
-      loading = true;
-      status.textContent = "Loading terrain…";
-      try {
-        const response = await fetch(manifestURL);
-        if (!response.ok) throw new Error("Terrain metadata could not load");
-        const { coverage } = await response.json();
-        if (!Array.isArray(coverage)) throw new Error("Invalid preview terrain coverage");
-        nativeCoverage = new Set(coverage);
-        // Every group containing a native tile has a regional image.
-        const regionalColumns = WORLD_COLUMNS / REGIONAL_TILE_DEGREES;
-        regionalCoverage = new Set(coverage.map(key => {
-          const row = Math.floor(key / WORLD_COLUMNS / REGIONAL_TILE_DEGREES);
-          const column = Math.floor((key % WORLD_COLUMNS) / REGIONAL_TILE_DEGREES);
-          return row * regionalColumns + column;
-        }));
-        overview = await loadImage(OVERVIEW_URL);
-        status.textContent = "";
-        scheduleDraw();
-      } catch {
-        status.textContent = "Terrain is unavailable.";
-      } finally {
-        loading = false;
+    if (overview || overviewRequest) return;
+
+    overviewRequest = new AbortController();
+    const { signal } = overviewRequest;
+    status.textContent = "Loading terrain…";
+    try {
+      const response = await fetch(manifestURL, { signal });
+      if (!response.ok) throw new Error("Terrain metadata could not load");
+      const { coverage } = await response.json();
+      if (!Array.isArray(coverage)) throw new Error("Invalid preview terrain coverage");
+      const bitmap = await loadImage(OVERVIEW_URL, signal);
+      // The image decoder can finish after its fetch has been cancelled.
+      if (signal.aborted) {
+        bitmap.close();
+        return;
       }
+      overview = bitmap;
+      nativeCoverage = new Set(coverage);
+      // Every group containing a native tile has a regional image.
+      const regionalColumns = WORLD_COLUMNS / REGIONAL_TILE_DEGREES;
+      regionalCoverage = new Set(coverage.map(key => {
+        const row = Math.floor(key / WORLD_COLUMNS / REGIONAL_TILE_DEGREES);
+        const column = Math.floor((key % WORLD_COLUMNS) / REGIONAL_TILE_DEGREES);
+        return row * regionalColumns + column;
+      }));
+      status.textContent = "";
+      scheduleDraw();
+    } catch {
+      if (!signal.aborted) status.textContent = "Terrain is unavailable.";
+    } finally {
+      if (!signal.aborted) overviewRequest = undefined;
     }
   });
 

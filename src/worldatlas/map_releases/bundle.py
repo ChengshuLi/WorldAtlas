@@ -47,6 +47,8 @@ from worldatlas.shared.files import (
 
 STREAM_FILES = {"rows": "rows.u32le", "runs": "runs.u32le"}
 TERRAIN_MANIFEST = "terrain.json"
+# The terrain index numbers one-degree tiles in row-major order.
+TERRAIN_TILE_COUNT = 180 * 360
 # Use Python's built-in media types to keep manifests stable across machines.
 MEDIA_TYPES = mimetypes.MimeTypes()
 
@@ -371,6 +373,33 @@ def _file_manifest(bundle: Path, prefix: str) -> dict[str, ReleaseAsset]:
     return objects
 
 
+def _read_terrain_manifest(path: Path) -> bytes:
+    """Read and validate the terrain coverage before staging its exact bytes.
+
+    Args:
+        path: JSON terrain index supplied by the release builder.
+
+    Returns:
+        The original JSON bytes.
+
+    Raises:
+        ValueError: Coverage is missing, empty, or contains invalid tile IDs.
+    """
+    raw = path.read_bytes()
+    manifest = json.loads(raw.decode("utf-8"))
+    coverage = manifest.get("coverage") if isinstance(manifest, dict) else None
+    if (
+        not isinstance(coverage, list)
+        or not coverage
+        or any(
+            type(tile_id) is not int or not 0 <= tile_id < TERRAIN_TILE_COUNT
+            for tile_id in coverage
+        )
+    ):
+        raise ValueError("terrain coverage must list valid one-degree tile IDs")
+    return raw
+
+
 def build_bundle(
     candidate: str,
     run: Path,
@@ -392,10 +421,15 @@ def build_bundle(
         The release manifest with file checksums and decoded grid checksums.
 
     Raises:
-        ValueError: The build is incomplete or its saved files cannot be verified.
+        ValueError: The build or the supplied terrain index is invalid.
     """
     map_version = version(candidate)
     prefix = release_prefix(candidate)
+    terrain_bytes = (
+        _read_terrain_manifest(terrain_manifest)
+        if terrain_manifest is not None
+        else None
+    )
     run = run.resolve()
     report, identity, configuration, selection = _read_build(run)
     final = run / "final"
@@ -409,8 +443,8 @@ def build_bundle(
     attempts, code = _read_attempts(run)
 
     _copy_viewer(viewer, bundle, prefix)
-    if terrain_manifest is not None:
-        shutil.copyfile(terrain_manifest, bundle / TERRAIN_MANIFEST)
+    if terrain_bytes is not None:
+        (bundle / TERRAIN_MANIFEST).write_bytes(terrain_bytes)
     run_count = summary["run_count"]
     combined, decoded = _compress_grid(
         final, bundle, report["final"], grid.height, run_count
@@ -424,7 +458,7 @@ def build_bundle(
         grid,
         map_version=map_version,
         water_edition=configuration["sources"]["inland_water"].get("release"),
-        terrain_enabled=terrain_manifest is not None,
+        terrain_enabled=terrain_bytes is not None,
         combined=combined,
         decoded=decoded,
     )

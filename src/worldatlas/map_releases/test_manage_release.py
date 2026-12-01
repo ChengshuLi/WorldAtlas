@@ -224,15 +224,48 @@ class BundleTests(unittest.TestCase):
 
     def test_bundle_pins_the_optional_terrain_index(self):
         terrain = self.run / "terrain-index.json"
-        terrain.write_text('{"coverage":[44]}')
+        terrain.write_text('{"coverage":[0,44,64799]}')
         manifest = build_bundle(
-            "v9.0-rc.1", self.run, self.viewer, self.output, terrain_manifest=terrain,
+            "v9.0-rc.1",
+            self.run,
+            self.viewer,
+            self.output,
+            terrain_manifest=terrain,
         )
-        self.assertEqual(json.loads((self.output / "config.json").read_bytes())["terrain"],
-                         "terrain.json")
-        self.assertEqual((self.output / "terrain.json").read_bytes(), terrain.read_bytes())
-        self.assertEqual(manifest["objects"]["terrain.json"]["sha256"],
-                         hashlib.sha256(terrain.read_bytes()).hexdigest())
+        self.assertEqual(
+            json.loads((self.output / "config.json").read_bytes())["terrain"],
+            "terrain.json",
+        )
+        self.assertEqual(
+            (self.output / "terrain.json").read_bytes(), terrain.read_bytes()
+        )
+        self.assertEqual(
+            manifest["objects"]["terrain.json"]["sha256"],
+            hashlib.sha256(terrain.read_bytes()).hexdigest(),
+        )
+
+    def test_bundle_rejects_invalid_terrain_coverage(self):
+        terrain = self.run / "terrain-index.json"
+        for payload in (
+            [],
+            {},
+            {"coverage": 0},
+            {"coverage": []},
+            {"coverage": [True]},
+            {"coverage": [-1]},
+            {"coverage": [64800]},
+        ):
+            with self.subTest(payload=payload):
+                terrain.write_text(json.dumps(payload))
+                with self.assertRaisesRegex(ValueError, "terrain coverage"):
+                    build_bundle(
+                        "v9.0-rc.1",
+                        self.run,
+                        self.viewer,
+                        self.output,
+                        terrain_manifest=terrain,
+                    )
+                self.assertFalse((self.output / "terrain.json").exists())
 
     def test_bundle_without_known_water_edition_omits_it(self):
         request = json.loads(self.saved_configuration.read_bytes())
