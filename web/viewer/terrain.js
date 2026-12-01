@@ -34,7 +34,7 @@ async function loadImage(url, signal) {
   return createImageBitmap(await response.blob());
 }
 
-export function createTerrainOverlay(canvas, control, slider, status, manifestURL, grid) {
+export function createTerrainOverlay(canvas, control, toggle, status, manifestURL, grid) {
   const context = canvas.getContext("2d");
   let view;
   let overview;
@@ -80,7 +80,7 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
   }
 
   function draw() {
-    if (!view || !overview || Number(slider.value) === 0) return;
+    if (!view || !overview) return;
     const { width, height, dpr, ox, oy, scale } = view;
     const pixelsPerDegree = scale / grid.step;
     const worldWidth = WORLD_COLUMNS * pixelsPerDegree;
@@ -143,16 +143,15 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
     context.restore();
   }
 
-  slider.addEventListener("input", async () => {
-    const opacity = Number(slider.value) / 100;
-    canvas.style.opacity = String(opacity);
-    if (!opacity) {
+  toggle.addEventListener("change", async () => {
+    if (!toggle.checked) {
       overviewRequest?.abort();
       overviewRequest = undefined;
       overview?.close();
       overview = undefined;
       for (const image of images.values()) releaseImage(image);
       images.clear();
+      canvas.hidden = true;
       canvas.width = 0;
       canvas.height = 0;
       status.textContent = "";
@@ -184,6 +183,7 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
         return row * regionalColumns + column;
       }));
       status.textContent = "";
+      canvas.hidden = false;
       scheduleDraw();
     } catch {
       if (!signal.aborted) status.textContent = "Terrain is unavailable.";
@@ -193,7 +193,6 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
   });
 
   control.hidden = false;
-  canvas.hidden = false;
   return {
     update(nextView) {
       view = nextView;

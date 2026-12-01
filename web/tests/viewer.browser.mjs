@@ -133,7 +133,11 @@ before(async () => {
   const sampleWebp = Buffer.from(
     "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoCAAEAAUAmJaQAA3AA/uuuAAA=", "base64",
   );
-  store("terrain/copernicus-glo90-v4/overview.webp", sampleWebp, "image/webp");
+  // Three grayscale bands represent shadow, flat terrain, and a highlight.
+  const overviewWebp = Buffer.from(
+    "UklGRiYAAABXRUJQVlA4TBoAAAAvF8ABABdQoAIVaP4jEAgQJk1KVRDR/wCtEw==", "base64",
+  );
+  store("terrain/copernicus-glo90-v4/overview.webp", overviewWebp, "image/webp");
   store("terrain/copernicus-glo90-v4/region/0/44.webp", sampleWebp, "image/webp");
   store("terrain/copernicus-glo90-v4/detail/0/179.webp", sampleWebp, "image/webp");
   store("terrain/copernicus-glo30-v2/detail/0/179.webp", sampleWebp, "image/webp");
@@ -1053,20 +1057,28 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
   page.on("request", (request) => {
     if (/terrain\.json|copernicus-glo(?:30|90)/.test(request.url())) terrainRequests.push(request.url());
   });
-  await page.goto(`${origin}/${terrainPreview}/index.html`);
   try {
+    await loaded(page, `/${terrainPreview}/index.html`, "v9.6");
     await page.locator("#terrain-control").waitFor();
     assert.deepEqual(terrainRequests, []);
-    const slider = page.locator("#terrain-opacity");
-    const setting = async (value) => slider.evaluate((element, opacity) => {
-      element.value = opacity;
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-    }, value);
-    await setting("45");
+    const terrain = page.getByRole("checkbox", { name: "Terrain" });
+    const overlay = page.locator("#terrain-canvas");
+    assert.equal(await terrain.isChecked(), false);
+    assert.equal(await overlay.isHidden(), true);
+    const points = await Promise.all([20, 70, 50, 90].map(x => pickPoint(page, x, 29.5)));
+    const colors = () => Promise.all(points.map(point => visiblePixel(page, point)));
+    const before = await colors();
+    assert.deepEqual(before, [
+      [60, 98, 120, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
+    ]);
+    await terrain.check();
     await page.waitForFunction(() => {
       const overlay = document.querySelector("#terrain-canvas");
       return overlay.getContext("2d").getImageData(overlay.width / 2, overlay.height / 2, 1, 1).data[3] > 0;
     });
+    const after = await colors();
+    assert.deepEqual(after.slice(0, 3), before.slice(0, 3));
+    assert.ok(after[3].slice(0, 3).every((channel, index) => channel > before[3][index]));
     assert.equal(terrainRequests.length, 2);
     assert.ok(terrainRequests[1].endsWith("/copernicus-glo90-v4/overview.webp"));
     const map = page.locator("#canvas");
@@ -1095,8 +1107,8 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
     await map.click({ position });
     const selected = await page.locator("#selection").textContent();
     assert.match(selected, /Cell/);
-    await setting("0");
-    assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.style.opacity), "0");
+    await terrain.uncheck();
+    assert.equal(await overlay.isHidden(), true);
     assert.equal(await page.locator("#selection").textContent(), selected);
     assert.equal(terrainRequests.length, 5);
   } finally {
@@ -1118,16 +1130,12 @@ test("turning off preview terrain releases the overview, including an in-flight 
     });
     await page.goto(`${origin}/${terrainPreview}/index.html`);
     await page.locator("#terrain-control").waitFor();
-    const slider = page.locator("#terrain-opacity");
-    const setOpacity = (opacity) => slider.evaluate((element, value) => {
-      element.value = value;
-      element.dispatchEvent(new Event("input", { bubbles: true }));
-    }, opacity);
+    const terrain = page.getByRole("checkbox", { name: "Terrain" });
 
-    await setOpacity("45");
+    await terrain.check();
     await page.waitForFunction(() => window.overviewDecodes.length === 1);
-    await setOpacity("0");
-    await setOpacity("45");
+    await terrain.uncheck();
+    await terrain.check();
     await page.waitForFunction(() => window.overviewDecodes.length === 2);
     await page.evaluate(() => {
       window.overviewDecodes[1].finishDecode();
@@ -1139,7 +1147,7 @@ test("turning off preview terrain releases the overview, including an in-flight 
         && canvas.width > 0
         && canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] > 0;
     });
-    await setOpacity("0");
+    await terrain.uncheck();
     assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
     assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);
   } finally {
