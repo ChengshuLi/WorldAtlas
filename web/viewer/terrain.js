@@ -1,8 +1,7 @@
 const WORLD_COLUMNS = 360;
 const WORLD_ROWS = 180;
-const OVERVIEW_URL = "/terrain/copernicus-glo90-v3/overview.webp";
-const GLO90_URL = "/terrain/copernicus-glo90-v2/";
-const GLO30_URL = "/terrain/copernicus-glo30-v1/";
+const GLO90_URL = "/terrain/copernicus-glo90-v4/";
+const GLO30_URL = "/terrain/copernicus-glo30-v2/";
 const REGIONAL_TILE_DEGREES = 4;
 // Use CSS pixels so the same map view requests the same tiles on any display.
 const REGIONAL_PIXELS_PER_DEGREE = 55;
@@ -169,7 +168,7 @@ export function createTerrainOverlay(canvas, control, slider, status, manifestUR
       if (!response.ok) throw new Error("Terrain metadata could not load");
       const { coverage } = await response.json();
       if (!Array.isArray(coverage)) throw new Error("Invalid preview terrain coverage");
-      const bitmap = await loadImage(OVERVIEW_URL, signal);
+      const bitmap = await loadImage(GLO90_URL + "overview.webp", signal);
       // The image decoder can finish after its fetch has been cancelled.
       if (signal.aborted) {
         bitmap.close();
