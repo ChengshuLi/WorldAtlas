@@ -19,6 +19,7 @@
     </header>
     <main id="map">
       <canvas id="canvas" tabindex="0" aria-label="World assignment map. Click to select a cell."></canvas>
+      <canvas id="terrain-canvas" aria-hidden="true" hidden></canvas>
       <div class="map-controls">
         <div class="map-toolbar">
           <div class="tools">
@@ -27,6 +28,10 @@
             <button id="tool-world">World</button>
           </div>
           <div id="map-modes" class="map-modes" role="group" aria-label="Map level" hidden></div>
+          <div id="terrain-control" hidden>
+            <label><input id="terrain-toggle" type="checkbox"> Terrain</label>
+            <span id="terrain-status" role="status"></span>
+          </div>
         </div>
         <div class="map-footer">
           <div class="legend-dock">
@@ -56,13 +61,20 @@
       </div>
       <h3>Land and inland water</h3>
       <ul>
-        <li><a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · land and water data, available under the Open Database License.</li>
-        <li><a href="https://docs.overturemaps.org/attribution/">Overture Maps Foundation</a> · Base water data<span id="inland-water-release"></span>.</li>
+        <li><a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a> · land polygons under the Open Database License, snapshot 2026-11-03.</li>
+        <li><a href="https://docs.overturemaps.org/attribution/">Overture Maps Foundation</a> · inland water data<span id="inland-water-release"></span>.</li>
       </ul>
       <h3>Seas and oceans</h3>
       <ul>
-        <li><a href="https://portal.iho.int/share/api/files/AAAAAAABHz8/S130Ed.1.0.0/S-130.zip">IHO S-130 Global Dataset, Edition 1.0.0</a> · International Hydrographic Organization (2026).</li>
+        <li><a href="https://portal.iho.int/share/api/files/AAAAAAABHz8/S130Ed.1.0.0/S-130.zip">IHO S-130 Global Dataset</a> · sea and ocean boundaries, edition 1.0.0 (July 2026).</li>
+        <li><a href="https://registry.opendata.aws/copernicus-dem/">Copernicus DEM</a> · water masks, release 2021_1.</li>
       </ul>
+      <section id="terrain-source" hidden>
+        <h3>Elevation</h3>
+        <ul>
+          <li><a href="https://doi.org/10.5270/ESA-c5d3d65">Copernicus DEM</a> · 30 m and 90 m elevation data, release 2023_1.</li>
+        </ul>
+      </section>
     </dialog>
     <script type="module" src="app.js"></script>
   </body>

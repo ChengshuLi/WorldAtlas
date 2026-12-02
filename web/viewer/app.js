@@ -1,5 +1,6 @@
 import { loadLocalGrid, cellValue, wrapColumn } from "./grid-data.js";
 import { createRenderer, replaceWithCanvas } from "./grid-renderer.js";
+import { createTerrainOverlay } from "./terrain.js";
 import {
   makeModeDisplay,
   matchingLegendItems,
@@ -13,6 +14,7 @@ let canvas = $("#canvas");
 const status = $("#status");
 
 let meta, data, renderer;
+let terrain;
 let items = [];
 let categoriesByCode;
 let activeModeId;
@@ -90,6 +92,7 @@ function requestDraw() {
       activeCodes: activeCategoryCodes(items, selectedGroups, hoveredGroup),
       outlineCodes: activeCategoryCodes(items, selectedGroups),
     });
+    terrain?.update({ scale, ox, oy, dpr, width: viewportWidth, height: viewportHeight });
   });
 }
 
@@ -432,6 +435,13 @@ async function startViewer() {
     }
     setRenderer(createRenderer(canvas, meta, grid));
     bindModeControls();
+    if (meta.terrain && location.pathname.startsWith("/releases/")) {
+      terrain = createTerrainOverlay(
+        $("#terrain-canvas"), $("#terrain-control"), $("#terrain-toggle"),
+        $("#terrain-status"), new URL(meta.terrain, configURL), meta,
+      );
+      $("#terrain-source").hidden = false;
+    }
     resize();
     fitWorld();
     status.textContent = "";

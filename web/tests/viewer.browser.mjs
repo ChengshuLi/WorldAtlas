@@ -16,6 +16,7 @@ const published = "releases/v8.0-rc.1";
 const candidate = "releases/v9.0-rc.1";
 const objects = new Map();
 const multilevel = "releases/v9.5-rc.1";
+const terrainPreview = "releases/v9.6-rc.1";
 
 function store(key, bytes, type) {
   const body = Buffer.from(bytes);
@@ -34,26 +35,27 @@ function words(values) {
   return bytes;
 }
 
-function bundle(prefix, version, east) {
+function bundle(prefix, version, east, width = mapWidth) {
   const rows = words(Array.from({ length: mapHeight + 1 }, (_, y) => y * 5));
+  const stretch = width / mapWidth;
   const runs = words(
     Array.from({ length: mapHeight }, () => [
-      30,
+      30 * stretch,
       1,
-      60,
+      60 * stretch,
       17,
-      80,
+      80 * stretch,
       2,
-      105,
+      105 * stretch,
       east,
-      120,
+      width,
       7,
     ]).flat(),
   );
   const config = {
-    width: mapWidth,
+    width,
     height: mapHeight,
-    step: 360 / mapWidth,
+    step: 360 / width,
     map_version: version,
     inland_water_release: version === "v8.0" ? "2026-08-19.0" : "2026-10-21.0",
     default_mode: "continent",
@@ -82,10 +84,10 @@ function bundle(prefix, version, east) {
     unbuilt_cells: 0,
     legend: [
       { id: 1, name: "Africa", color: [233, 180, 76],
-        count: (60 + (east === 17 ? 25 : 0)) * mapHeight },
+        count: (60 + (east === 17 ? 25 : 0)) * mapHeight * stretch },
       { id: 2, name: "Asia", color: [222, 118, 110],
-        count: (20 + (east === 18 ? 25 : 0)) * mapHeight },
-      { id: 7, name: "Atlantic Ocean", color: null, count: 15 * mapHeight },
+        count: (20 + (east === 18 ? 25 : 0)) * mapHeight * stretch },
+      { id: 7, name: "Atlantic Ocean", color: null, count: 15 * mapHeight * stretch },
     ],
   }];
   store(`${prefix}/config.json`, JSON.stringify(config), "application/json");
@@ -96,6 +98,7 @@ function bundle(prefix, version, east) {
     "grid-data.js",
     "grid-renderer.js",
     "legend-model.js",
+    "terrain.js",
   ]) {
     store(
       `${prefix}/${name}`,
@@ -122,6 +125,22 @@ let origin;
 before(async () => {
   store("index.html", bundle(published, "v8.0", 17), "text/html");
   store(`${candidate}/index.html`, bundle(candidate, "v9.0", 18), "text/html");
+  bundle(terrainPreview, "v9.6", 18, 18000);
+  const terrainConfig = JSON.parse(objects.get(`${terrainPreview}/config.json`).body);
+  terrainConfig.terrain = "terrain.json";
+  store(`${terrainPreview}/config.json`, JSON.stringify(terrainConfig), "application/json");
+  store(`${terrainPreview}/terrain.json`, JSON.stringify({ coverage: [179] }), "application/json");
+  const sampleWebp = Buffer.from(
+    "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoCAAEAAUAmJaQAA3AA/uuuAAA=", "base64",
+  );
+  // Three grayscale bands represent shadow, flat terrain, and a highlight.
+  const overviewWebp = Buffer.from(
+    "UklGRiYAAABXRUJQVlA4TBoAAAAvF8ABABdQoAIVaP4jEAgQJk1KVRDR/wCtEw==", "base64",
+  );
+  store("terrain/copernicus-glo90-v4/overview.webp", overviewWebp, "image/webp");
+  store("terrain/copernicus-glo90-v4/region/0/44.webp", sampleWebp, "image/webp");
+  store("terrain/copernicus-glo90-v4/detail/0/179.webp", sampleWebp, "image/webp");
+  store("terrain/copernicus-glo30-v2/detail/0/179.webp", sampleWebp, "image/webp");
   const corrupt = "releases/v9.1-rc.1";
   store(`${corrupt}/index.html`, bundle(corrupt, "v9.1", 18), "text/html");
   // Valid gzip with different decoded bytes exercises the viewer's checksum.
@@ -1027,6 +1046,114 @@ test("map level buttons fit beside larger zoom controls", async () => {
       const bounds = await button.boundingBox();
       assert.ok(bounds.x + bounds.width <= zoomControls.x, await button.textContent());
     }
+  } finally {
+    await page.close();
+  }
+});
+
+test("preview terrain loads by zoom level and preserves cell inspection", async () => {
+  const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
+  const terrainRequests = [];
+  page.on("request", (request) => {
+    if (/terrain\.json|copernicus-glo(?:30|90)/.test(request.url())) terrainRequests.push(request.url());
+  });
+  try {
+    await loaded(page, `/${terrainPreview}/index.html`, "v9.6");
+    await page.locator("#terrain-control").waitFor();
+    assert.deepEqual(terrainRequests, []);
+    const terrain = page.getByRole("checkbox", { name: "Terrain" });
+    const overlay = page.locator("#terrain-canvas");
+    assert.equal(await terrain.isChecked(), false);
+    assert.equal(await overlay.isHidden(), true);
+    const points = await Promise.all([35, 70, 50, 90].map(x => pickPoint(page, x, 29.5)));
+    const colors = () => Promise.all(points.map(point => visiblePixel(page, point)));
+    const before = await colors();
+    assert.deepEqual(before, [
+      [233, 180, 76, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
+    ]);
+    await terrain.check();
+    await page.waitForFunction(() => {
+      const overlay = document.querySelector("#terrain-canvas");
+      return overlay.getContext("2d").getImageData(overlay.width / 2, overlay.height / 2, 1, 1).data[3] > 0;
+    });
+    const after = await colors();
+    for (const index of [1, 2]) {
+      // Browser compositing can round a neutral channel by one byte.
+      assert.ok(after[index].every((channel, rgb) => Math.abs(channel - before[index][rgb]) <= 1));
+    }
+    assert.ok(after[0].slice(0, 3).every((channel, index) => channel < before[0][index]));
+    assert.ok(after[3].slice(0, 3).every((channel, index) => channel > before[3][index]));
+    assert.equal(terrainRequests.length, 2);
+    assert.ok(terrainRequests[1].endsWith("/copernicus-glo90-v4/overview.webp"));
+    const map = page.locator("#canvas");
+    const bounds = await map.boundingBox();
+    const position = { x: bounds.width / 2, y: bounds.height / 2 };
+    const zoom = (before, after) => map.dispatchEvent("wheel", {
+      clientX: bounds.x + position.x,
+      clientY: bounds.y + position.y,
+      deltaY: -Math.log(after / before) / 0.002,
+    });
+    const region = page.waitForResponse((response) =>
+      response.url().endsWith("/copernicus-glo90-v4/region/0/44.webp"));
+    await zoom(bounds.width / 360, 60);
+    assert.equal((await region).status(), 200);
+    assert.equal(terrainRequests.length, 3);
+    // The 90 m detail should load before a tile reaches 200 CSS pixels.
+    const detail = page.waitForResponse((response) =>
+      response.url().endsWith("/copernicus-glo90-v4/detail/0/179.webp"));
+    await zoom(60, 185);
+    assert.equal((await detail).status(), 200);
+    assert.equal(terrainRequests.length, 4);
+    const closeDetail = page.waitForResponse((response) =>
+      response.url().endsWith("/copernicus-glo30-v2/detail/0/179.webp"));
+    await zoom(185, 1700);
+    assert.equal((await closeDetail).status(), 200);
+    await map.click({ position });
+    const selected = await page.locator("#selection").textContent();
+    assert.match(selected, /Cell/);
+    await terrain.uncheck();
+    assert.equal(await overlay.isHidden(), true);
+    assert.equal(await page.locator("#selection").textContent(), selected);
+    assert.equal(terrainRequests.length, 5);
+  } finally {
+    await page.close();
+  }
+});
+
+test("turning off preview terrain releases the overview, including an in-flight decode", async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  try {
+    await page.addInitScript(() => {
+      const decode = window.createImageBitmap.bind(window);
+      window.overviewDecodes = [];
+      window.createImageBitmap = async (...args) => {
+        const bitmap = await decode(...args);
+        await new Promise((finishDecode) => window.overviewDecodes.push({ bitmap, finishDecode }));
+        return bitmap;
+      };
+    });
+    await page.goto(`${origin}/${terrainPreview}/index.html`);
+    await page.locator("#terrain-control").waitFor();
+    const terrain = page.getByRole("checkbox", { name: "Terrain" });
+
+    await terrain.check();
+    await page.waitForFunction(() => window.overviewDecodes.length === 1);
+    await terrain.uncheck();
+    await terrain.check();
+    await page.waitForFunction(() => window.overviewDecodes.length === 2);
+    await page.evaluate(() => {
+      window.overviewDecodes[1].finishDecode();
+      window.overviewDecodes[0].finishDecode();
+    });
+    await page.waitForFunction(() => {
+      const canvas = document.querySelector("#terrain-canvas");
+      return window.overviewDecodes[0].bitmap.width === 0
+        && canvas.width > 0
+        && canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] > 0;
+    });
+    await terrain.uncheck();
+    assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
+    assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);
   } finally {
     await page.close();
   }

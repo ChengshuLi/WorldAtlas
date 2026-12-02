@@ -33,6 +33,39 @@ test("release routes are read-only", async () => {
   );
 });
 
+test("the Worker serves immutable terrain images and keeps raw sources private", async () => {
+  const seen = [];
+  const storage = { ATLAS: { async get(key) {
+    seen.push(key);
+    return {
+      body: "image",
+      httpEtag: '"terrain"',
+      writeHttpMetadata: (headers) => headers.set("Content-Type", "image/webp"),
+    };
+  } } };
+  const route = "/terrain/copernicus-glo90-v1";
+  for (const asset of [
+    `${route}/overview.webp`,
+    `${route}/region/2/4.webp`,
+    `${route}/detail/55/251.webp`,
+    "/terrain/copernicus-glo30-v1/detail/55/251.webp",
+  ]) {
+    const response = await worker.fetch(request(asset), storage);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "public, max-age=31536000, immutable");
+    assert.equal(response.headers.get("Content-Type"), "image/webp");
+  }
+  for (const asset of ["raw.tif", "detail/55/251.tif", "detail/%2f55/251.webp"]) {
+    assert.equal((await worker.fetch(request(`${route}/${asset}`), storage)).status, 404);
+  }
+  assert.deepEqual(seen, [
+    "terrain/copernicus-glo90-v1/overview.webp",
+    "terrain/copernicus-glo90-v1/region/2/4.webp",
+    "terrain/copernicus-glo90-v1/detail/55/251.webp",
+    "terrain/copernicus-glo30-v1/detail/55/251.webp",
+  ]);
+});
+
 test("missing index is explicitly unfinished", async () => {
   assert.match(
     await (await worker.fetch(request("/"), env)).text(),

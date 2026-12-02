@@ -13,6 +13,8 @@ worldatlas-release stage v9.0-rc.1 \
 
 The preview is at `/releases/v9.0-rc.1/index.html`. The homepage continues to show the published release. Changed contents require a new candidate number while a version is in review. Once a version is official, stage further changes under a new map version.
 
+Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. The viewer uses that coverage with shared world overview, regional, 90 m, and 30 m images at fixed versioned paths.
+
 ### Publish and retire previews
 
 After the user reviews and approves the candidate:

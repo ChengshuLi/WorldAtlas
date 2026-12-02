@@ -10,6 +10,8 @@ Selecting entries keeps their fills at full brightness and dims the other colors
 
 On a touchscreen, tap to inspect a cell, drag with one finger to pan, and pinch with two fingers to zoom around their midpoint.
 
+Some numbered previews offer an on/off **Terrain** toggle. The viewer loads the Copernicus world overview when you turn terrain on. Highlights and shadows show relief while flat areas keep their map colors. As you zoom, the viewer loads regional images, native 90 m tiles, and native 30 m tiles for the visible area. Cell selection and assignment counts use the same map grid.
+
 ## How it works
 
 Release packaging generates one `config.json` with the map version, grid dimensions, file paths, checksums, category bindings, and all geographic modes. It gets the legend colors from the completed map build and the water and unbuilt land colors from that build's saved configuration.
