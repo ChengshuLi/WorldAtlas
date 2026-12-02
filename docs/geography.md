@@ -12,10 +12,10 @@ Use drainage divides where they separate the intended regions. Do not group deta
 
 | Job | Default source | What it gives us | Find in Neon |
 | --- | --- | --- | --- |
-| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published boundaries of named mountain systems, plateaus, plains, and basins. Check that the chosen line follows the intended transition on the terrain. | IDs starting with `esri-named-landforms-v3-`. Select the layer and features for the reach. The Asia pilot has existing exports. |
+| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published boundaries of named mountain systems, plateaus, plains, and basins. Check that the chosen line follows the intended transition on the terrain. | IDs starting with `esri-named-landforms-v3-`. Select the layer and features for the reach. |
 | Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges of catchments that drain in different directions. Use the basin level that fits the boundary. | IDs starting with `hydrosheds-hydrobasins-`, with the region and basin level in the ID. |
-| Follow a river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | The mapped river centerline where the channel itself defines the boundary. | IDs starting with `hydrosheds-hydrorivers-`. The Asia pilot has `hydrosheds-hydrorivers-asia-v10-shapefile`. |
-| Locate a boundary from terrain | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation samples about 30 m apart at the equator for checking relief or tracing a reproducible contour. | IDs starting with `copernicus-glo30-`. Match the tile coordinates and verify the edition, for example `copernicus-glo30-n054e059-2023-1`. |
+| Follow a river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | The mapped river centerline where the channel itself defines the boundary. | IDs starting with `hydrosheds-hydrorivers-`. Match the region. |
+| Locate a boundary from terrain | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation samples about 30 m apart at the equator for checking relief or tracing a reproducible contour. | IDs starting with `copernicus-glo30-`. Match the tile coordinates and verify the edition. |
 | Locate the physical coastline | [OpenStreetMap land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) | The land–sea edge from the same pinned split WGS 84 polygons used to build the physical grid. | `osm-land-polygons-split-4326`. |
 | Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | Polygons for rivers, lakes, reservoirs, and other inland water in the physical grid. | IDs starting with `overture-base-water-part-`. Use the shards pinned by the parent build. |
 | Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents for assigning water cells to named seas and oceans. | `iho-s130-global-sea-areas`. |
@@ -28,7 +28,7 @@ Try a long, continuous arc from the default at the appropriate layer or resoluti
 
 An exception needs a comparison on the same reach. Show where the strongest applicable default falls short, and use primary evidence to demonstrate that the alternative locates the intended feature materially better. Limit the exception to that reach. If the evidence is inconclusive, flag the reach for review.
 
-Number reaches as you work. Record clipped publisher geometry, geometry calculated by a production method, and hand-placed geometry separately. A line sketched over terrain belongs in the hand-placed category. Report lengths and shares using an explicit denominator, such as total boundary length on parent land, and verify that every contact replays.
+Number reaches as you work. Record clipped publisher geometry, geometry calculated by a production method, and hand-placed geometry separately. A line sketched over terrain belongs in the hand-placed category. Report lengths and shares, state the denominator, and verify that every contact replays.
 
 ## Build with production methods
 
@@ -53,5 +53,3 @@ Start with the numbered boundary map and the decisions that need review. Give th
 3. **Saved features.** Give the Neon feature IDs and geometry types. Explain what each geometry represents and how the rules use it.
 4. **Assignment.** List rules in build order. For each rule, give its operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect the result. Explain what it claims and which earlier assignments it depends on.
 5. **Results.** Give cell counts by child and physical class. Link the exact cell comparisons and component checks, including coverage and any conflicts. Point out the specific places to inspect in the preview.
-
-See the [worked Pacific example](../src/worldatlas/map_build/division/README.md#review-a-division).
