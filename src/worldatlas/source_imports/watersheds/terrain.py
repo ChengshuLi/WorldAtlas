@@ -271,17 +271,12 @@ def wrap_array_as_raster(values: np.ndarray, grid: TerrainGrid) -> gdal.Dataset:
     return destination
 
 
-def align_raster_to_grid(
-    paths: Sequence[str | Path], grid: TerrainGrid, *, resampling: str = 'bilinear'
-) -> np.ndarray:
-    """Read a second map using the primary grid's cell positions.
+def _align_height_rasters(paths: Sequence[str | Path], grid: TerrainGrid) -> np.ndarray:
+    """Interpolate heights or height offsets onto the primary grid.
 
     Args:
-        paths: Raster dataset paths to align.
+        paths: GDAL rasters of heights or height offsets in metres.
         grid: Destination grid and coordinate reference.
-        resampling: How GDAL picks a value at each position. Average nearby
-            heights with bilinear sampling. For codes such as land and
-            water, use nearest-neighbor to keep a real code.
 
     Returns:
         The aligned array, with NaN where the sources provide no value.
@@ -292,7 +287,7 @@ def align_raster_to_grid(
     gdal.Warp(
         destination,
         [str(path) for path in paths],
-        resampleAlg=resampling,
+        resampleAlg='bilinear',
         dstNodata=np.nan,
     )
     return values
@@ -329,9 +324,9 @@ def prepare_elevation_grid(
     missing = ~np.isfinite(grid.elevation)
     grid.secondary_cells = int(missing.sum())
     if missing.any() and secondary:
-        values = align_raster_to_grid(secondary, grid)
+        values = _align_height_rasters(secondary, grid)
         if height_offset is not None:
-            values += align_raster_to_grid([height_offset], grid)
+            values += _align_height_rasters([height_offset], grid)
         grid.elevation[missing] = values[missing]
     remaining = int((~np.isfinite(grid.elevation)).sum())
     if remaining:
