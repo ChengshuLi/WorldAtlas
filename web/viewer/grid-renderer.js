@@ -28,6 +28,39 @@ export function renderPixels(
       return [code, (0xff000000 | (b << 16) | (g << 8) | r) >>> 0];
     }),
   );
+  fillGridPixels(meta, data, { width, height, scale, ox, oy }, colors, pixels, {
+    background: 0xfff2ece6, outlineCodes, selectedPixels,
+  });
+  if (selectedPixels) {
+    const vertical = width * outlineWidth;
+    for (let i = 0; i < selectedPixels.length; i++) {
+      if (!selectedPixels[i]) continue;
+      const x = i % width;
+      if (
+        (x >= outlineWidth && !selectedPixels[i - outlineWidth]) ||
+        (x + outlineWidth < width && !selectedPixels[i + outlineWidth]) ||
+        (i >= vertical && !selectedPixels[i - vertical]) ||
+        (i + vertical < selectedPixels.length && !selectedPixels[i + vertical])
+      ) {
+        pixels[i] = 0xffffffff;
+      }
+    }
+  }
+  return pixels;
+}
+
+// Sample the physical class at the same backing pixel centers as the map.
+export function renderLandMask(meta, data, view, landMaskColors) {
+  const { width, height } = view;
+  const pixels = new Uint32Array(width * height);
+  fillGridPixels(meta, data, view, landMaskColors, pixels);
+  return new ImageData(new Uint8ClampedArray(pixels.buffer), width, height);
+}
+
+function fillGridPixels(
+  meta, data, { width, height, scale, ox, oy }, colors, pixels,
+  { background = 0, outlineCodes, selectedPixels } = {},
+) {
   let previousY = -999;
   for (let py = 0; py < height; py++) {
     const y = Math.floor((py + 0.5 - oy) / scale),
@@ -39,7 +72,7 @@ export function renderPixels(
     }
     previousY = y;
     if (y < 0 || y >= meta.height) {
-      pixels.fill(0xfff2ece6, offset, offset + width);
+      pixels.fill(background, offset, offset + width);
       continue;
     }
     const period = meta.width * scale;
@@ -67,29 +100,13 @@ export function renderPixels(
         if (end > start) {
           const code = data.runs[r * 2 + 1];
           pixels.fill(colors.get(code), offset + start, offset + end);
-          if (outlineCodes.has(code))
+          if (selectedPixels && outlineCodes.has(code))
             selectedPixels.fill(1, offset + start, offset + end);
         }
         start = end;
       }
     }
   }
-  if (selectedPixels) {
-    const vertical = width * outlineWidth;
-    for (let i = 0; i < selectedPixels.length; i++) {
-      if (!selectedPixels[i]) continue;
-      const x = i % width;
-      if (
-        (x >= outlineWidth && !selectedPixels[i - outlineWidth]) ||
-        (x + outlineWidth < width && !selectedPixels[i + outlineWidth]) ||
-        (i >= vertical && !selectedPixels[i - vertical]) ||
-        (i + vertical < selectedPixels.length && !selectedPixels[i + vertical])
-      ) {
-        pixels[i] = 0xffffffff;
-      }
-    }
-  }
-  return pixels;
 }
 export function gridLinePixels(
   offset,

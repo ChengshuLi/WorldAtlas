@@ -1,3 +1,5 @@
+import { renderLandMask } from "./grid-renderer.js";
+
 const WORLD_COLUMNS = 360;
 const WORLD_ROWS = 180;
 const GLO90_URL = "/terrain/copernicus-glo90-v4/";
@@ -34,8 +36,14 @@ async function loadImage(url, signal) {
   return createImageBitmap(await response.blob());
 }
 
-export function createTerrainOverlay(canvas, control, toggle, status, manifestURL, grid) {
+export function createTerrainOverlay(canvas, control, toggle, status, manifestURL, grid, data) {
   const context = canvas.getContext("2d");
+  const landMask = canvas.ownerDocument.createElement("canvas");
+  const maskContext = landMask.getContext("2d");
+  const landMaskColors = new Map(grid.categories.map(({ id, physical_class }) => [
+    id, physical_class === "land" ? 0xff000000 : 0,
+  ]));
+  let maskedView;
   let view;
   let overview;
   let nativeCoverage;
@@ -141,6 +149,23 @@ export function createTerrainOverlay(canvas, control, toggle, status, manifestUR
       }
     }
     context.restore();
+
+    // A coastal terrain tile can contain relief over cells classified as water.
+    // Mask the composited tiles once, using the map's physical classes.
+    if (maskedView !== view) {
+      if (landMask.width !== backingWidth) landMask.width = backingWidth;
+      if (landMask.height !== backingHeight) landMask.height = backingHeight;
+      maskContext.putImageData(renderLandMask(grid, data, {
+        width: backingWidth, height: backingHeight,
+        scale: scale * dpr, ox: ox * dpr, oy: oy * dpr,
+      }, landMaskColors), 0, 0);
+      maskedView = view;
+    }
+    context.save();
+    context.resetTransform();
+    context.globalCompositeOperation = "destination-in";
+    context.drawImage(landMask, 0, 0);
+    context.restore();
   }
 
   toggle.addEventListener("change", async () => {
@@ -154,6 +179,9 @@ export function createTerrainOverlay(canvas, control, toggle, status, manifestUR
       canvas.hidden = true;
       canvas.width = 0;
       canvas.height = 0;
+      landMask.width = 0;
+      landMask.height = 0;
+      maskedView = undefined;
       status.textContent = "";
       return;
     }
@@ -195,6 +223,7 @@ export function createTerrainOverlay(canvas, control, toggle, status, manifestUR
   control.hidden = false;
   return {
     update(nextView) {
+      if (view && Object.keys(nextView).every(key => view[key] === nextView[key])) return;
       view = nextView;
       draw();
     },

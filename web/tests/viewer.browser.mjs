@@ -1072,10 +1072,10 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       [233, 180, 76, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
     ]);
     await terrain.check();
-    await page.waitForFunction(() => {
+    await page.waitForFunction(({ x, y }) => {
       const overlay = document.querySelector("#terrain-canvas");
-      return overlay.getContext("2d").getImageData(overlay.width / 2, overlay.height / 2, 1, 1).data[3] > 0;
-    });
+      return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
+    }, points[0]);
     const after = await colors();
     for (const index of [1, 2]) {
       // Browser compositing can round a neutral channel by one byte.
@@ -1120,6 +1120,46 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
   }
 });
 
+for (const fallback of [false, true]) {
+  test(`terrain preserves adjacent water pixels in ${fallback ? "Canvas" : "WebGL"}`, async () => {
+    const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
+    try {
+      if (fallback) {
+        await page.addInitScript(() => {
+          const getContext = HTMLCanvasElement.prototype.getContext;
+          HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+            return type === "webgl2" ? null : getContext.call(this, type, ...args);
+          };
+        });
+      }
+      await loaded(page, `/${terrainPreview}/index.html`, "v9.6");
+      const mapUsesWebGL = await page.locator("#canvas").evaluate(canvas =>
+        Boolean(canvas.getContext("webgl2")));
+      assert.equal(mapUsesWebGL, !fallback);
+
+      // Both sides of this coast are under the same non-neutral overview pixels.
+      const water = await pickPoint(page, 28, 29.5);
+      const land = await pickPoint(page, 32, 29.5);
+      const waterBefore = await visiblePixel(page, water);
+      const landBefore = await visiblePixel(page, land);
+      assert.deepEqual(waterBefore, [60, 98, 120, 255]);
+      const swatch = page.getByRole("button", { name: /Atlantic Ocean/ }).locator(".swatch");
+      assert.equal(await swatch.evaluate(node => getComputedStyle(node).backgroundColor),
+        "rgb(60, 98, 120)");
+
+      await page.getByRole("checkbox", { name: "Terrain" }).check();
+      await page.waitForFunction(({ x, y }) => {
+        const overlay = document.querySelector("#terrain-canvas");
+        return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
+      }, land);
+      assert.deepEqual(await visiblePixel(page, water), waterBefore);
+      assert.notDeepEqual(await visiblePixel(page, land), landBefore);
+    } finally {
+      await page.close();
+    }
+  });
+}
+
 test("turning off preview terrain releases the overview, including an in-flight decode", async () => {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   try {
@@ -1145,12 +1185,13 @@ test("turning off preview terrain releases the overview, including an in-flight 
       window.overviewDecodes[1].finishDecode();
       window.overviewDecodes[0].finishDecode();
     });
-    await page.waitForFunction(() => {
+    const land = await pickPoint(page, 35, 29.5);
+    await page.waitForFunction(({ x, y }) => {
       const canvas = document.querySelector("#terrain-canvas");
       return window.overviewDecodes[0].bitmap.width === 0
         && canvas.width > 0
-        && canvas.getContext("2d").getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data[3] > 0;
-    });
+        && canvas.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
+    }, land);
     await terrain.uncheck();
     assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
     assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);
