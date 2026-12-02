@@ -438,7 +438,7 @@ async function startViewer() {
     if (meta.terrain && location.pathname.startsWith("/releases/")) {
       terrain = createTerrainOverlay(
         $("#terrain-canvas"), $("#terrain-control"), $("#terrain-toggle"),
-        $("#terrain-status"), new URL(meta.terrain, configURL), meta,
+        $("#terrain-status"), new URL(meta.terrain, configURL), meta, grid,
       );
       $("#terrain-source").hidden = false;
     }
