@@ -474,15 +474,15 @@ class _TerrainDrainage:
 
 def _read_terrain_drainage(
     sources: Sources,
-    terrain: TerrainSettings,
-    settings: DrainageSettings,
+    terrain_settings: TerrainSettings,
+    drainage_settings: DrainageSettings,
 ) -> _TerrainDrainage:
     """Load the basin map and find where each mapped stream drains.
 
     Args:
         sources: Verified files named by the recipe.
-        terrain: Native elevation grid, domains, and optional coastal land polygons.
-        settings: Basin selections, stream sources, and known destinations.
+        terrain_settings: Elevation sources, domains, and optional land polygons.
+        drainage_settings: Basin selections, stream sources, and known destinations.
 
     Returns:
         Shoreline and basins covering the crops, the stream network, and known
@@ -491,7 +491,7 @@ def _read_terrain_drainage(
     Raises:
         ValueError: A stream that affects a crop has an unresolved route.
     """
-    domains = terrain['domains']
+    domains = terrain_settings['domains']
     geographic_bounds = [
         Transformer.from_crs(
             domain.get('crs', 4326), 4326, always_xy=True
@@ -505,17 +505,22 @@ def _read_terrain_drainage(
         max(b[3] for b in geographic_bounds),
     ]
     coastal_land = None
-    if 'coastal_land' in terrain:
+    if 'coastal_land' in terrain_settings:
         coastal_land = CoastalLand(
-            sources.resolve_vector_path(terrain['coastal_land']),
+            sources.resolve_vector_path(terrain_settings['coastal_land']),
             native_terrain_coverage(
-                [sources.resolve_raster_path(item) for item in terrain['primary']],
+                [
+                    sources.resolve_raster_path(item)
+                    for item in terrain_settings['primary']
+                ],
                 ((domain['bounds'], domain.get('crs', 4326)) for domain in domains),
             ),
         )
-    reversed_ways = [str(ident) for ident in settings.get('reverse_waterways', [])]
+    reversed_ways = [
+        str(ident) for ident in drainage_settings.get('reverse_waterways', [])
+    ]
     network = sources.read_osm_network(
-        settings.get('waterways', []),
+        drainage_settings.get('waterways', []),
         rivers_and_streams_only=True,
         reverse=reversed_ways,
     )
@@ -529,14 +534,14 @@ def _read_terrain_drainage(
             max(bounds[3], max(p[1] for p in network.nodes.values())),
         ]
     basins = Basins(
-        [sources.resolve_vector_path(source) for source in settings['basins']],
-        settings['basin_attribute'],
-        settings['groups'],
+        [sources.resolve_vector_path(source) for source in drainage_settings['basins']],
+        drainage_settings['basin_attribute'],
+        drainage_settings['groups'],
         bounds,
     )
     assigned, network_report = (
-        network.trace_destinations_from_ways(settings['waterway_groups'])
-        if 'waterway_groups' in settings
+        network.trace_destinations_from_ways(drainage_settings['waterway_groups'])
+        if 'waterway_groups' in drainage_settings
         else network.trace_destinations_from_basins(basins)
     )
     network.require_known_drainage_in_bounds(geographic_bounds, network_report)
