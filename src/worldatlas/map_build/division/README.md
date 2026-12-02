@@ -6,11 +6,11 @@ Read the parent's children and rules from the frozen input selection. Prepare it
 
 Run the [map builder](../README.md#use). It calls this engine for each selected parent. Edit the [geographic rules in Neon](../../../../database/README.md#schema) to change the scope, targets or geometry of a division.
 
-Follow the [geographic boundary policy](../../../../geography.md#define-the-division) when choosing how to divide a parent.
+Follow the [geographic boundary policy](../../../../docs/geography.md#define-the-division) when choosing how to divide a parent.
 
 ### Review a division
 
-Follow the [division review checklist](../../../../geography.md#division-review-checklist).
+Follow the [division review checklist](../../../../docs/geography.md#division-review-checklist).
 
 #### Pacific Ocean example
 

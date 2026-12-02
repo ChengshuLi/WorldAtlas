@@ -22,7 +22,7 @@ Use drainage divides where they separate the intended regions. Do not group deta
 
 ## Choose and document the source
 
-Use one default source per job. Check Neon for an existing feature or construction that fits. If you need a new feature, look up the raw file in `atlas.source_assets` on your working branch. Reuse the local cache or fetch the pinned file using the catalog's R2 bucket and key. If another branch already catalogs the file, reuse that pin and R2 object on your branch. Download from the publisher and register the file when it is missing from the catalog. Replay with the editions and checksums pinned by the build. [Register a raw source](src/worldatlas/source_assets/README.md#register-a-raw-source) · [Source imports](src/worldatlas/source_imports/README.md)
+Use one default source per job. Check Neon for an existing feature or construction that fits. If you need a new feature, look up the raw file in `atlas.source_assets` on your working branch. Reuse the local cache or fetch the pinned file using the catalog's R2 bucket and key. If another branch already catalogs the file, reuse that pin and R2 object on your branch. Download from the publisher and register the file when it is missing from the catalog. Replay with the editions and checksums pinned by the build. [Register a raw source](../src/worldatlas/source_assets/README.md#register-a-raw-source) · [Source imports](../src/worldatlas/source_imports/README.md)
 
 Try a long, continuous arc from the default at the appropriate layer or resolution before adding segments or sources. Join at actual intersections or shared source endpoints. Where the landscape changes gradually, document the geographic convention used to choose the line.
 
@@ -36,7 +36,7 @@ Every division must replay from pinned publisher files through importers and div
 
 If existing production methods cannot express the required operation, show what you tried and why it falls short. Explain the reusable capability with examples beyond the current location and ask the WorldAtlas Main orchestrator chat to implement it before using it in a candidate.
 
-Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few whole reference islands that geography requires placing explicitly. For each explicit assignment, show what the general rule would do and why the island belongs elsewhere. [Division rules](src/worldatlas/map_build/division/README.md)
+Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few whole reference islands that geography requires placing explicitly. For each explicit assignment, show what the general rule would do and why the island belongs elsewhere. [Division rules](../src/worldatlas/map_build/division/README.md)
 
 ## Review the map and the cells
 
@@ -54,4 +54,4 @@ Start with the numbered boundary map and the decisions that need review. Give th
 4. **Assignment.** List rules in build order. For each rule, give its operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect the result. Explain what it claims and which earlier assignments it depends on.
 5. **Results.** Give cell counts by child and physical class. Link the exact cell comparisons and component checks, including coverage and any conflicts. Point out the specific places to inspect in the preview.
 
-See the [worked Pacific example](src/worldatlas/map_build/division/README.md#review-a-division).
+See the [worked Pacific example](../src/worldatlas/map_build/division/README.md#review-a-division).
