@@ -10,13 +10,7 @@ Follow the [geographic boundary policy](../../../../geography.md#define-the-divi
 
 ### Review a division
 
-Use the candidate build's saved input selection and result. Start with what the map shows, the candidate ID, the parent entity ID, and the earlier build that defined the parent's cells. Trace how the candidate arrived at that result.
-
-1. **Raw evidence.** Give each source ID, provider, edition, and the file, area record, page, or figure used. Explain how that evidence supports the geographic choice.
-2. **Construction.** Give the Neon construction ID, importer method, and exact arguments that affect the geometry. Explain any selected parts, edited joins, or coordinate conversions.
-3. **Structured geometry.** List the saved feature IDs and geometry types. Explain what each geometry represents and how a rule uses it.
-4. **Assignment.** List each rule in build order and explain what it claims, which child receives those cells, and why the rule is needed. Give the operation, physical class, unit, `unassigned_only`, linked feature IDs and their roles, and target IDs. Include the actual values of any settings that affect the result, such as a coastal distance or connectivity point. Explain how the rule uses earlier assignments where it depends on them.
-5. **Verification and review choices.** Give cell counts by child and physical class. Check complete parent coverage, conflicts, and agreement with the parent-level map. Show boundary, island, or longitude-seam examples where they matter. Explain geographic choices a reviewer should examine in the preview.
+Follow the [division review checklist](../../../../geography.md#division-review-checklist).
 
 #### Example from v9.0-rc.1
 

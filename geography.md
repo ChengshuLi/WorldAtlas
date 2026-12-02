@@ -44,6 +44,14 @@ Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_l
 - **Diagnose every detached piece before editing.** Map it on the native grid and check dry-land connectivity. Distinguish true islands, river-separated floodplains, reservoir edges, grid-corner contacts, and fragments caused by the boundary itself. The two banks of a floodplain can belong to the same region. Fix genuine boundary errors upstream in the line used by `divide_area` and rebuild. Keep the assembled grid free of ownership patches.
 - **Compare exact cell assignments.** Verify complete coverage of the frozen parent footprint, unchanged ownership outside it, and whole-island assignment. Compare each candidate with its predecessor, report land and water changes separately, and check that all changed cells fall in the expected areas. Retest source switches and difficult junctions at native scale.
 
-## Hand off the evidence
+## Division review checklist
 
-Lead with the decisions that need review. Include a numbered boundary map, a short exception register with unresolved uncertainties, and a ledger with the pinned source versions and checksums, provider feature IDs or raster bounds, exact importer arguments and joins, saved Neon feature IDs, and division rule settings. Link the completed build path, exact cell comparison, and component checks so another worker can replay and verify the result. [Division review checklist and Pacific example](src/worldatlas/map_build/division/README.md#review-a-division)
+Start with the numbered boundary map and the decisions that need review. Give the candidate and parent IDs, the build that defined the parent footprint, and the path to the completed build and its frozen input selection.
+
+1. **Raw evidence.** Give the source IDs, providers, editions, and checksums. Point to the exact files, provider features, raster bounds, pages, or figures used. Explain what each supports and record exceptions and open questions.
+2. **Construction.** Give each Neon construction ID, importer method, and exact arguments. Explain selected parts, joins, and coordinate conversions that affect the result.
+3. **Saved features.** Give the Neon feature IDs and geometry types. Explain what each geometry represents and how the rules use it.
+4. **Assignment.** List rules in build order. For each rule, give its operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect the result. Explain what it claims and which earlier assignments it depends on.
+5. **Results.** Give cell counts by child and physical class. Link the exact cell comparisons and component checks, including coverage and any conflicts. Point out the specific places to inspect in the preview.
+
+See the [worked Pacific example](src/worldatlas/map_build/division/README.md#review-a-division).
