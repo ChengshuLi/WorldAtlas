@@ -1,17 +1,66 @@
 """Acquire verified inputs and locate selected datasets for construction methods."""
 
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import closing
 from pathlib import Path
 from typing import Any
 from zipfile import ZipFile, is_zipfile
+
+from osgeo import gdal
+from pyproj import CRS, Transformer
+from shapely import from_wkb, transform
+from shapely.geometry.base import BaseGeometry
 
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.catalog import catalog_sources
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
+
+
+def read_vector_features(
+    path: Path | str, bounds: Sequence[float], fields: Sequence[str] = ()
+) -> Iterator[tuple[BaseGeometry, tuple[str | int, ...]]]:
+    """Read features near the requested bounds from a single georeferenced layer.
+
+    Args:
+        path: GDAL vector dataset path, including a path inside a ZIP.
+        bounds: West, south, east, and north limits in WGS84 degrees.
+        fields: Names of string or integer attributes to read with each shape.
+
+    Yields:
+        Whole feature geometry in WGS84 and the requested attributes, in order.
+
+    Raises:
+        ValueError: The source lacks a single layer or a coordinate reference.
+    """
+    wgs84 = CRS.from_epsg(4326)
+    with gdal.ExceptionMgr(), gdal.OpenEx(str(path), gdal.OF_VECTOR) as dataset:
+        if dataset.GetLayerCount() != 1:
+            raise ValueError('source requires one vector layer')
+        layer = dataset.GetLayer(0)
+        reference = layer.GetSpatialRef()
+        if reference is None:
+            raise ValueError('source requires its coordinate reference')
+        source_crs = CRS.from_wkt(reference.ExportToWkt())
+        # GDAL expects the spatial filter in the layer's native coordinates.
+        layer.SetSpatialFilterRect(
+            *Transformer.from_crs(wgs84, source_crs, always_xy=True).transform_bounds(
+                *bounds, densify_pts=21, errcheck=True
+            )
+        )
+        to_wgs84 = Transformer.from_crs(source_crs, wgs84, always_xy=True)
+        project = not source_crs.equals(wgs84, ignore_axis_order=True)
+        for feature in layer:
+            geometry = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
+            if project:
+                geometry = transform(  # pyright: ignore[reportCallIssue]
+                    geometry,
+                    to_wgs84.transform,  # pyright: ignore[reportArgumentType]
+                    interleaved=False,
+                )
+            yield geometry, tuple(feature[field] for field in fields)
 
 
 def gdal_dataset_path(path: Path | str, member: str | None = None) -> str:

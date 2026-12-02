@@ -37,6 +37,7 @@ from worldatlas.source_imports.watersheds.boundary import (
     choose_intersection_join,
     connect_divide_to_stream_head,
 )
+from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.drainage import (
     compute_cell_flow,
     trace_destination_masks,
@@ -50,7 +51,7 @@ from worldatlas.source_imports.watersheds.sources import (
 )
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
-    align_raster_to_grid,
+    native_terrain_coverage,
     prepare_elevation_grid,
 )
 from worldatlas.source_imports.watersheds.waterways import (
@@ -145,13 +146,6 @@ class ClosedSink(TypedDict, closed=True):
     group: int | NonEmptyText
 
 
-class OceanMask(TypedDict, closed=True):
-    """Choose categorical rasters and the values that mean ocean."""
-
-    sources: list[NonEmptyText | FileSelection]
-    values: list[int]
-
-
 class TerrainDomain(TypedDict):
     """Choose how much terrain to read and which part can supply the divide.
 
@@ -196,7 +190,7 @@ class TerrainSettings(TypedDict):
     secondary: NotRequired[list[NonEmptyText | FileSelection]]
     height_offset: NotRequired[NonEmptyText]
     closed_sinks: NotRequired[list[ClosedSink]]
-    ocean_mask: NotRequired[OceanMask]
+    coastal_land: NotRequired[NonEmptyText | FileSelection]
 
 
 class WatershedRuntime(TypedDict):
@@ -422,7 +416,7 @@ def construct_boundary(
             raise ValueError('terrain requires at least one analysis domain')
 
         terrain_drainage = _read_terrain_drainage(
-            sources, domains, destination_settings
+            sources, settings, destination_settings
         )
         shared_forks = networks.setdefault(terrain_drainage.network, {})
         shared_forks.update(
@@ -468,9 +462,10 @@ def construct_boundary(
 
 @dataclass
 class _TerrainDrainage:
-    """Hold the basin lookup and the destinations already known for mapped streams."""
+    """Hold the shoreline, basins, and known destinations of mapped streams."""
 
     basins: Basins
+    coastal_land: CoastalLand | None
     network: Waterways
     assigned: dict[tuple[str, str], tuple[int, ...]]
     network_report: DrainageReport
@@ -479,23 +474,24 @@ class _TerrainDrainage:
 
 def _read_terrain_drainage(
     sources: Sources,
-    domains: Sequence[TerrainDomain],
-    settings: DrainageSettings,
+    terrain_settings: TerrainSettings,
+    drainage_settings: DrainageSettings,
 ) -> _TerrainDrainage:
     """Load the basin map and find where each mapped stream drains.
 
     Args:
         sources: Verified files named by the recipe.
-        domains: Nonempty list of terrain crops, each in its declared CRS.
-        settings: Basin selections, stream sources, and known destinations.
+        terrain_settings: Elevation sources, domains, and optional land polygons.
+        drainage_settings: Basin selections, stream sources, and known destinations.
 
     Returns:
-        Basins covering the crops and the stream network, plus known
+        Shoreline and basins covering the crops, the stream network, and known
         destinations keyed by (upstream node ID, downstream node ID).
 
     Raises:
         ValueError: A stream that affects a crop has an unresolved route.
     """
+    domains = terrain_settings['domains']
     geographic_bounds = [
         Transformer.from_crs(
             domain.get('crs', 4326), 4326, always_xy=True
@@ -508,9 +504,23 @@ def _read_terrain_drainage(
         max(b[2] for b in geographic_bounds),
         max(b[3] for b in geographic_bounds),
     ]
-    reversed_ways = [str(ident) for ident in settings.get('reverse_waterways', [])]
+    coastal_land = None
+    if 'coastal_land' in terrain_settings:
+        coastal_land = CoastalLand(
+            sources.resolve_vector_path(terrain_settings['coastal_land']),
+            native_terrain_coverage(
+                [
+                    sources.resolve_raster_path(item)
+                    for item in terrain_settings['primary']
+                ],
+                ((domain['bounds'], domain.get('crs', 4326)) for domain in domains),
+            ),
+        )
+    reversed_ways = [
+        str(ident) for ident in drainage_settings.get('reverse_waterways', [])
+    ]
     network = sources.read_osm_network(
-        settings.get('waterways', []),
+        drainage_settings.get('waterways', []),
         rivers_and_streams_only=True,
         reverse=reversed_ways,
     )
@@ -524,18 +534,20 @@ def _read_terrain_drainage(
             max(bounds[3], max(p[1] for p in network.nodes.values())),
         ]
     basins = Basins(
-        [sources.resolve_vector_path(source) for source in settings['basins']],
-        settings['basin_attribute'],
-        settings['groups'],
+        [sources.resolve_vector_path(source) for source in drainage_settings['basins']],
+        drainage_settings['basin_attribute'],
+        drainage_settings['groups'],
         bounds,
     )
     assigned, network_report = (
-        network.trace_destinations_from_ways(settings['waterway_groups'])
-        if 'waterway_groups' in settings
+        network.trace_destinations_from_ways(drainage_settings['waterway_groups'])
+        if 'waterway_groups' in drainage_settings
         else network.trace_destinations_from_basins(basins)
     )
     network.require_known_drainage_in_bounds(geographic_bounds, network_report)
-    return _TerrainDrainage(basins, network, assigned, network_report, reversed_ways)
+    return _TerrainDrainage(
+        basins, coastal_land, network, assigned, network_report, reversed_ways
+    )
 
 
 def _selected_shared_forks(
@@ -660,17 +672,15 @@ def _seed_reviewed_destinations(
 
 def _classify_shore(
     grid: TerrainGrid,
-    sources: Sources,
-    selection: OceanMask,
+    coastal_land: CoastalLand,
     basins: Basins,
     seeds: Mapping[int, np.ndarray],
 ) -> CoastalStops:
     """Locate ocean and shoreline stops and label them from known destinations.
 
     Args:
-        grid: Terrain crop that receives the categorical ocean mask.
-        sources: Resolver for the mask raster inputs.
-        selection: Raster selections and the values that mark ocean.
+        grid: Terrain crop to classify.
+        coastal_land: Polygon coverage of land in this drainage area.
         basins: Basin map for labeling shoreline outlets.
         seeds: Boolean masks of known stream destinations by group.
 
@@ -678,12 +688,7 @@ def _classify_shore(
         Boolean grids for all stops and for ocean cells, a grid of group
         labels (-1 means unknown), and counts for the coastal report.
     """
-    water = align_raster_to_grid(
-        [sources.resolve_raster_path(item) for item in selection['sources']],
-        grid,
-        resampling='near',
-    )
-    ocean = np.isin(water, selection['values'])
+    ocean = coastal_land.ocean_cells(grid)
     outlets, coastal_labels = basins.classify_coastal_outlets(grid, ocean)
     unique_seeds = unique_destination_labels(seeds, grid.elevation.shape)
     conflict = (
@@ -720,7 +725,7 @@ def _add_domain_divide(
     Args:
         sources: Resolver for terrain rasters and recipe points.
         lines: Loaded source lines used to resolve intersection points.
-        settings: Terrain inputs, group pairs, and optional ocean mask.
+        settings: Terrain inputs and group pairs.
         domain: The crop bounds and optional smaller bounds for output edges.
         drainage: Basin and stream destinations used to label where cells drain.
         sinks: Reviewed (longitude, latitude) pairs with known group IDs.
@@ -759,9 +764,9 @@ def _add_domain_divide(
     )
     outlets, coastal_labels, ocean = None, None, None
     coast_report: CoastalReport | None = None
-    if 'ocean_mask' in settings:
+    if drainage.coastal_land is not None:
         outlets, ocean, coastal_labels, coast_report = _classify_shore(
-            grid, sources, settings['ocean_mask'], basins, seeds
+            grid, drainage.coastal_land, basins, seeds
         )
     seed_seconds = time.monotonic() - step
     step = time.monotonic()

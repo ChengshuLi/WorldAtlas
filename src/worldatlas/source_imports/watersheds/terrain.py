@@ -1,7 +1,7 @@
 """Read the source's grid of heights and fill gaps from another elevation map."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -10,6 +10,54 @@ from osgeo import gdal, gdal_array
 from pyproj import CRS, Transformer
 
 gdal.UseExceptions()
+
+type Bounds = tuple[float, float, float, float]
+
+
+def native_terrain_coverage(
+    primary: Sequence[str | Path], domains: Iterable[tuple[Bounds, int | str]]
+) -> Bounds:
+    """Find the WGS84 envelope needed by vector data sampled on the native grid.
+
+    Args:
+        primary: Aligned elevation tiles, with the first defining the grid.
+        domains: Requested boxes in west, south, east, north order and their CRSs.
+
+    Returns:
+        West, south, east, and north in degrees, including the extra edge
+        cells that the raster crop keeps when rounding out to its native grid.
+
+    Raises:
+        ValueError: No primary elevation tile was selected.
+    """
+    if not primary:
+        raise ValueError('source tiles and finite analysis bounds are required')
+    with gdal.Open(str(primary[0])) as raster:
+        crs = CRS.from_wkt(raster.GetProjection())
+        _, x_step, _, _, _, y_step = raster.GetGeoTransform()
+    to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
+    geographic_bounds = []
+    for bounds, bounds_crs in domains:
+        left, bottom, right, top = Transformer.from_crs(
+            bounds_crs, crs, always_xy=True
+        ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
+        # A native cell can extend at most one pixel outside the requested box.
+        geographic_bounds.append(
+            to_wgs84.transform_bounds(
+                left - x_step,
+                bottom + y_step,
+                right + x_step,
+                top - y_step,
+                densify_pts=21,
+                errcheck=True,
+            )
+        )
+    return (
+        min(-180 if east < west else west for west, _, east, _ in geographic_bounds),
+        min(bounds[1] for bounds in geographic_bounds),
+        max(180 if east < west else east for west, _, east, _ in geographic_bounds),
+        max(bounds[3] for bounds in geographic_bounds),
+    )
 
 
 @dataclass
@@ -31,6 +79,25 @@ class TerrainGrid:
     secondary_cells: int = 0
     native_origin: tuple[float, float, float, float, float, float] | None = None
     window_offset: tuple[int, int] = (0, 0)
+
+    def geographic_bounds(self) -> tuple[float, float, float, float]:
+        """Project the crop edges to WGS84.
+
+        Returns:
+            West, south, east, and north in degrees.
+        """
+        left, x_step, _, top, _, y_step = self.transform
+        height, width = self.elevation.shape
+        # Project points along the edges as well as the corners because the
+        # edges of a projected raster can curve in longitude and latitude.
+        return Transformer.from_crs(self.crs, 4326, always_xy=True).transform_bounds(
+            left,
+            top + height * y_step,
+            left + width * x_step,
+            top,
+            densify_pts=21,
+            errcheck=True,
+        )
 
     def cell_coordinates(
         self,
@@ -204,17 +271,12 @@ def wrap_array_as_raster(values: np.ndarray, grid: TerrainGrid) -> gdal.Dataset:
     return destination
 
 
-def align_raster_to_grid(
-    paths: Sequence[str | Path], grid: TerrainGrid, *, resampling: str = 'bilinear'
-) -> np.ndarray:
-    """Read a second map using the primary grid's cell positions.
+def _align_height_rasters(paths: Sequence[str | Path], grid: TerrainGrid) -> np.ndarray:
+    """Interpolate heights or height offsets onto the primary grid.
 
     Args:
-        paths: Raster dataset paths to align.
+        paths: GDAL rasters of heights or height offsets in metres.
         grid: Destination grid and coordinate reference.
-        resampling: How GDAL picks a value at each position. Average nearby
-            heights with bilinear sampling. For codes such as land and
-            water, use nearest-neighbor to keep a real code.
 
     Returns:
         The aligned array, with NaN where the sources provide no value.
@@ -225,7 +287,7 @@ def align_raster_to_grid(
     gdal.Warp(
         destination,
         [str(path) for path in paths],
-        resampleAlg=resampling,
+        resampleAlg='bilinear',
         dstNodata=np.nan,
     )
     return values
@@ -262,9 +324,9 @@ def prepare_elevation_grid(
     missing = ~np.isfinite(grid.elevation)
     grid.secondary_cells = int(missing.sum())
     if missing.any() and secondary:
-        values = align_raster_to_grid(secondary, grid)
+        values = _align_height_rasters(secondary, grid)
         if height_offset is not None:
-            values += align_raster_to_grid([height_offset], grid)
+            values += _align_height_rasters([height_offset], grid)
         grid.elevation[missing] = values[missing]
     remaining = int((~np.isfinite(grid.elevation)).sum())
     if remaining:

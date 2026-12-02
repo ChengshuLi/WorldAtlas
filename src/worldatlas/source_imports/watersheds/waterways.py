@@ -26,7 +26,6 @@ from osmium.io import File
 from osmium.osm import NODE, RELATION, WAY, Node, Relation
 from osmium.osm import Way as OsmWay
 from osmium.osm.types import OSMEntity
-from pyproj import Transformer
 from shapely import line_merge, to_wkb
 from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
@@ -645,17 +644,7 @@ class Waterways:
         Returns:
             The matching way IDs. Downstream geometry outside the crop is retained.
         """
-        x, a, _, y, _, e = grid.transform
-        height, width = grid.elevation.shape
-        # (x, y) is the top-left corner. Each column moves right by a, and each
-        # row moves down by e, which is negative. Pass left, bottom, right, top.
-        # Convert to longitude and latitude so we can look up OSM streams.
-        # Use pyproj's default of 21 extra points per side because an edge can
-        # curve past its corners during conversion. Raise if conversion fails.
-        bounds = Transformer.from_crs(grid.crs, 4326, always_xy=True).transform_bounds(
-            x, y + height * e, x + width * a, y, densify_pts=21, errcheck=True
-        )
-        return self.way_ids_intersecting_bounds(bounds)
+        return self.way_ids_intersecting_bounds(grid.geographic_bounds())
 
     def way_ids_intersecting_bounds(
         self, bounds: tuple[float, float, float, float]

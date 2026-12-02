@@ -10,7 +10,10 @@ from osgeo import gdal
 from pyproj import CRS
 
 from worldatlas.source_imports.watersheds import terrain
-from worldatlas.source_imports.watersheds.terrain import align_raster_to_grid, prepare_elevation_grid, read_native_elevation_crop
+from worldatlas.source_imports.watersheds.terrain import (
+    prepare_elevation_grid,
+    read_native_elevation_crop,
+)
 
 
 class TerrainTests(unittest.TestCase):
@@ -117,15 +120,6 @@ class TerrainTests(unittest.TestCase):
                                 transform=(0., 2., 0., 4., 0., -2.))
         grid = prepare_elevation_grid([primary], [1, 1, 3, 3], [secondary])
         np.testing.assert_allclose(grid.elevation, [[13, 15], [17, 19]])
-
-    def test_water_categories_are_aligned_without_mixing_codes(self):
-        primary = self.raster('primary.tif', [[0] * 2] * 2,
-                              transform=(1., 1., 0., 3., 0., -1.))
-        mask = self.raster('water.tif', [[0, 1], [2, 3]],
-                           transform=(0., 2., 0., 4., 0., -2.))
-        grid = read_native_elevation_crop([primary], [1, 1, 3, 3])
-        # Each result is a real category from the second map, with no averaging.
-        np.testing.assert_array_equal(align_raster_to_grid([mask], grid, resampling='near'), [[0, 1], [2, 3]])
 
     def test_unfilled_gaps_are_rejected(self):
         primary = self.raster('primary.tif', [[np.nan, 2], [3, 4]])

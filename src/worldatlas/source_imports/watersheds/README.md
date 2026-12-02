@@ -67,7 +67,7 @@ Flow looks at the eight neighboring cells and chooses the steepest drop per metr
 
 If the floor of a pit is at 3 m and water can first spill out at 5 m, the code uses 5 m for that cell in a working copy. On flat ground it follows the route it found out of the pit. Use `closed_sinks` to name places where water really stops inland, with a point and group ID for each. The builder applies a sink to the crops covering it and raises an error if none do. Canals and drains are available as explicit source lines for a boundary. Flow tracing uses ways tagged as rivers or streams.
 
-For coastal terrain, `ocean_mask` selects provider mask sources and their ocean codes. Read categorical masks with nearest-neighbor alignment. Stop drainage at observed ocean cells and adjoining land outlets; do not route across flat sea cells to an arbitrary crop edge. Basin identities classify the land outlets, with mapped river destinations taking precedence. Unknown outlets stay unknown. If the basin polygons stop inland of that shoreline, follow the outlet's actual incoming flow paths back to the first mapped river or source-covered cells. Use their destination only when the references agree. Missing or conflicting references remain unknown; an unconnected nearby basin supplies no destination.
+For coastal terrain, `coastal_land` selects the land polygon layer, optionally by ZIP member. Use coastline-based coverage that includes islands and leaves inland water on the land side. The Ural recipe uses the same OpenStreetMap land polygons as the physical map. The importer tests native terrain cell centers against those polygons and stops drainage at ocean cells and adjoining land outlets. A center on the coastline belongs to land. Mapped river destinations take precedence over basin identities at land outlets. If the basin coverage ends inland, follow the outlet's incoming flow back to the first mapped river or source-covered cells. Use their destination only when the references agree.
 
 Check the chosen boundary against larger terrain domains when sources or construction settings change. Once that comparison passes, reuse the validated domains. An ordinary run does not perform an automatic crop-expansion search.
 
@@ -91,6 +91,7 @@ An explicit point endpoint cuts its source line at the nearest position and reta
 | --- | --- |
 | [`build_boundary.py`](build_boundary.py) | Read settings, call the functions, and save the result. |
 | [`terrain.py`](terrain.py) | Read just the needed rows and columns of a height map and fill gaps from another map. |
+| [`coastline.py`](coastline.py) | Find ocean cells on the terrain grid from land polygons. |
 | [`drainage.py`](drainage.py) | Pick which neighboring cell water flows to and follow it to a known destination. |
 | [`waterways.py`](waterways.py) | Read OSM rivers and streams and trace where they drain. |
 | [`basins.py`](basins.py) | Use basin outlines to tell where water goes when it leaves a terrain crop or reaches the shore. |

@@ -10,13 +10,12 @@ from pathlib import Path
 from typing import TypedDict
 
 import numpy as np
-from osgeo import gdal
-from pyproj import CRS, Transformer
-from shapely import from_wkb, get_coordinates, points
-from shapely import transform as transform_geometry
+from pyproj import Transformer
+from shapely import get_coordinates, points
 from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
+from worldatlas.source_imports.shared.sources import read_vector_features
 from worldatlas.source_imports.watersheds.drainage import index_incoming_flow
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -85,35 +84,10 @@ class Basins:
             for b in list(self.groups.values())[i + 1 :]
         ):
             raise ValueError('a source basin cannot belong to multiple drainage groups')
-        wgs84 = CRS.from_epsg(4326)
         for path in paths:
-            with gdal.ExceptionMgr(), gdal.OpenEx(str(path), gdal.OF_VECTOR) as source:
-                if source.GetLayerCount() != 1:
-                    raise ValueError('basin source requires one vector layer')
-                layer = source.GetLayer(0)
-                reference = layer.GetSpatialRef()
-                if reference is None:
-                    raise ValueError('basin source requires its coordinate reference')
-                source_crs = CRS.from_wkt(reference.ExportToWkt())
-                to_geo = Transformer.from_crs(source_crs, wgs84, always_xy=True)
-                source_bounds = Transformer.from_crs(
-                    wgs84, source_crs, always_xy=True
-                ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
-                # GDAL searches in the file's units, which may be metres.
-                # Convert the search box first, then load and convert just those shapes.
-                layer.SetSpatialFilterRect(*source_bounds)
-                project = not source_crs.equals(wgs84, ignore_axis_order=True)
-                for feature in layer:
-                    polygon = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
-                    if project:
-                        # Shapely passes two coordinate arrays with interleaved=False.
-                        polygon = transform_geometry(  # pyright: ignore[reportCallIssue]
-                            polygon,
-                            to_geo.transform,  # pyright: ignore[reportArgumentType]
-                            interleaved=False,
-                        )
-                    self.polygons.append(polygon)
-                    self.values.append(feature[attribute])
+            for polygon, (value,) in read_vector_features(path, bounds, (attribute,)):
+                self.polygons.append(polygon)
+                self.values.append(value)
         # The search tree returns positions in the list of outlines. Use
         # those same positions in self.values to get the source IDs.
         self.tree = STRtree(self.polygons)
