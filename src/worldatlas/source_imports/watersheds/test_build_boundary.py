@@ -16,7 +16,7 @@ from osgeo import gdal
 import psycopg
 from psycopg.types.json import Jsonb
 from pyproj import CRS, Transformer
-from shapely.geometry import box
+from shapely.geometry import box, mapping
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.division.areas import divide_area
@@ -40,6 +40,18 @@ def write_basin_archive(archive, *, north=.02):
         for suffix in ('.shp', '.shx', '.dbf', '.prj'):
             member = basin.with_suffix(suffix)
             output.write(member, member.name)
+
+
+def add_coastal_land(files, recipe, directory):
+    """Keep the northern row outside the land polygons in the coastal fixture."""
+    land = Path(directory) / 'land.geojson'
+    land.write_text(json.dumps({
+        'type': 'FeatureCollection',
+        'features': [{'type': 'Feature', 'properties': {},
+                      'geometry': mapping(box(-.01, -.01, .02, .005))}],
+    }))
+    files['land'] = land
+    recipe['terrains']['ridge']['coastal_land'] = 'land'
 
 
 def fixtures(directory):
@@ -413,19 +425,10 @@ class ConstructionTests(unittest.TestCase):
             self.assertEqual(geometry, original)
             self.assertEqual(report['terrain']['ridge']['domains'][0]['bounds_crs'], 'EPSG:3857')
 
-    def test_provider_ocean_mask_ends_the_divide_at_land_outlets(self):
+    def test_land_polygons_end_the_divide_at_coastal_outlets(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
-            water = Path(directory) / 'water.tif'
-            ds = gdal.GetDriverByName('GTiff').Create(str(water), 6, 6, 1, gdal.GDT_Byte)
-            ds.SetGeoTransform((0., .001, 0., .006, 0., -.001))
-            ds.SetProjection(CRS.from_epsg(4326).to_wkt())
-            values = np.zeros((6, 6), dtype='uint8')
-            values[0] = 1
-            ds.GetRasterBand(1).WriteArray(values)
-            ds = None
-            files['water'] = water
-            recipe['terrains']['ridge']['ocean_mask'] = {'sources': ['water'], 'values': [1]}
+            add_coastal_land(files, recipe, directory)
             geometry, report = build_fixture(recipe, files)
             self.assertIn([.003, .005], geometry['coordinates'])
             self.assertEqual(report['terrain']['ridge']['domains'][0]['coast'],
@@ -441,15 +444,7 @@ class ConstructionTests(unittest.TestCase):
                                          np.arange(6)[:, None] * 10)
             ds = None
             write_basin_archive(files['basins'], north=.004)
-            files['water'] = directory / 'water.tif'
-            ds = gdal.GetDriverByName('GTiff').Create(str(files['water']), 6, 6, 1, gdal.GDT_Byte)
-            ds.SetGeoTransform((0., .001, 0., .006, 0., -.001))
-            ds.SetProjection(CRS.from_epsg(4326).to_wkt())
-            water = np.zeros((6, 6), dtype='uint8')
-            water[0] = 1
-            ds.GetRasterBand(1).WriteArray(water)
-            ds = None
-            recipe['terrains']['ridge']['ocean_mask'] = {'sources': ['water'], 'values': [1]}
+            add_coastal_land(files, recipe, directory)
             geometry, report = build_fixture(recipe, files)
             self.assertIn([.003, .005], geometry['coordinates'])
             coverage = report['terrain']['ridge']['domains'][0]['coast']['source_coverage']
