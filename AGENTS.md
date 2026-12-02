@@ -33,6 +33,7 @@ These rules apply to every agent working in this repository. Keep code, document
 
 ## Working practices
 
+- Use [geography.md](geography.md) for source defaults and exceptions when working on geographic divisions.
 - Use the shared Neon connection and R2 client in production Python code.
 - When a mechanism blocks or slows work, first check whether it is needed. Remove it if unnecessary. Otherwise fix it or make a justified exception.
 - Prefer code and command-line tools. Use a browser only when necessary. Ordinary public online sources and materials may be downloaded in any format without asking.
