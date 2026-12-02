@@ -554,6 +554,37 @@ def route_line_through_waypoints(
     return connected, receipts
 
 
+def _trim_closed_source_arc(
+    line: LineString, start: float, end: float, through: Sequence[float]
+) -> LineString | Point:
+    """Keep the arc of a closed source that passes nearest a reviewed point.
+
+    Args:
+        line: Complete closed source line.
+        start: Distance along the source to the first endpoint, in degrees.
+        end: Distance along the source to the last endpoint, in degrees.
+        through: WGS84 position nearest the desired arc between the endpoints.
+
+    Returns:
+        The selected arc, ordered from the first endpoint to the last.
+
+    Raises:
+        ValueError: The line has no two distinct arcs or the hint selects an endpoint.
+    """
+    hint_distance = line.project(Point(through))
+    if not line.is_ring or start == end or hint_distance in (start, end):
+        raise ValueError('arc_through must select one arc between two points on a ring')
+    low, high = sorted((start, end))
+    if low < hint_distance < high:
+        return substring(line, start, end)
+
+    # The alternative passes through the closing vertex of the provider's ring.
+    after = substring(line, high, line.length)
+    before = substring(line, 0, low)
+    coordinates = [*after.coords, *list(before.coords)[1:]]
+    return LineString(coordinates if start > end else coordinates[::-1])
+
+
 def assemble_boundary_line(
     sections: Sequence[LineString | Divide],
     joins: Sequence[Join],
@@ -561,6 +592,7 @@ def assemble_boundary_line(
     end: Sequence[float] | Join,
     *,
     waypoints: dict[int, dict[str, Any]] | None = None,
+    arc_points: Mapping[int, Sequence[float]] | None = None,
     connections: dict[str, StreamHeadConnection | WaypointConnection] | None = None,
     source_sections: Collection[int] = (),
 ) -> tuple[GeoJSONLineString, list[LineString]]:
@@ -576,6 +608,8 @@ def assemble_boundary_line(
         start: First point, supplied as coordinates or a resolved join.
         end: Last point, supplied as coordinates or a resolved join.
         waypoints: Points to include and connector spacing for each selected section.
+        arc_points: Position hints for choosing between two arcs of closed lines,
+            keyed by section index.
         connections: Optional report. Add the waypoint attachment points and lengths.
         source_sections: Indices of sections that deliberately follow a source line.
 
@@ -598,10 +632,15 @@ def assemble_boundary_line(
         if isinstance(section, Divide):
             cut = section.shortest_divide_path(first, last)
         else:
-            cut = substring(
-                section,
-                section.project(Point(first.point)),
-                section.project(Point(last.point)),
+            start_distance = section.project(Point(first.point))
+            end_distance = section.project(Point(last.point))
+            through = arc_points.get(index) if arc_points else None
+            cut = (
+                substring(section, start_distance, end_distance)
+                if through is None
+                else _trim_closed_source_arc(
+                    section, start_distance, end_distance, through
+                )
             )
         if cut.geom_type != 'LineString' or cut.is_empty:
             raise ValueError('boundary section has coincident or invalid joins')

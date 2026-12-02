@@ -253,6 +253,25 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
         self.assertEqual([list(line.coords) for line in followed], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
 
+    def test_closed_source_arc_is_selected_by_position_and_keeps_endpoint_order(self):
+        ring = LineString([(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)])
+        start, end = (1., 0.), (1., 2.)
+        for first, last, through, expected in (
+            (start, end, (2., 1.), [start, (2., 0.), (2., 2.), end]),
+            (end, start, (0., 1.), [end, (0., 2.), (0., 0.), start]),
+            ((0., 0.), end, (0., 1.), [(0., 0.), (0., 2.), end]),
+        ):
+            with self.subTest(first=first, last=last, through=through):
+                geometry, _ = assemble_boundary_line([ring], [], first, last, arc_points={0: through})
+                self.assertEqual(geometry['coordinates'], [list(point) for point in expected])
+        for line, last, through in (
+            (LineString([(0., 0.), (2., 2.)]), end, (0., 1.)),
+            (ring, start, (0., 1.)),
+            (ring, end, start),
+        ):
+            with self.subTest(last=last, through=through), self.assertRaisesRegex(ValueError, 'arc_through'):
+                assemble_boundary_line([line], [], start, last, arc_points={0: through})
+
     def test_invalid_latitude_and_uncut_longitude_discontinuity_are_rejected(self):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:
             with self.subTest(points=points), self.assertRaisesRegex(ValueError, 'WGS84 line'):

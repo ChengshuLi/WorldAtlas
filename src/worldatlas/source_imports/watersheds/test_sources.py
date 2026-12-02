@@ -7,7 +7,9 @@ import unittest
 import zipfile
 
 import osmium
+from osgeo import ogr, osr
 
+from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
 from worldatlas.source_imports.watersheds.sources import Sources
 
 
@@ -88,6 +90,138 @@ class SourceGeometryTests(unittest.TestCase):
         sources = Sources({})
         with self.assertRaisesRegex(ValueError, 'unsupported source line selection'):
             sources.read_source_line({'source': 'unused', 'feature_field': 'ID', 'feature': 42})
+
+    def test_native_archive_line_can_be_trimmed_at_an_actual_intersection(self):
+        shapefile = self.root / 'ranges.shp'
+        dataset = ogr.GetDriverByName('ESRI Shapefile').CreateDataSource(str(shapefile))
+        crs = osr.SpatialReference()
+        crs.ImportFromEPSG(4326)
+        layer = dataset.CreateLayer('ranges', crs, ogr.wkbLineString25D)
+        layer.CreateField(ogr.FieldDefn('Name', ogr.OFTString))
+        feature = ogr.Feature(layer.GetLayerDefn())
+        feature['Name'] = 'provider ridge'
+        feature.SetGeometry(ogr.CreateGeometryFromWkt(
+            'LINESTRING Z (0 0 150, 1.0000000000000002 0 200, 2 0 250)'
+        ))
+        self.assertEqual(layer.CreateFeature(feature), 0)
+        dataset = None
+        archive = self.root / 'provider.zip'
+        with zipfile.ZipFile(archive, 'w') as output:
+            for member in self.root.glob('ranges.*'):
+                output.write(member, 'native/' + member.name)
+        other = self.root / 'river.geojson'
+        other.write_text(json.dumps({'features': [{'geometry': {
+            'type': 'LineString',
+            'coordinates': [[1.5, -1], [1.5, 1]],
+        }}]}))
+
+        geometry, report = construct_boundary(
+            {'provider': archive, 'river': other},
+            line_selections={
+                'ridge': {
+                    'source': 'provider', 'member': 'native/ranges.shp',
+                    'layer': 'ranges', 'id_field': 'Name',
+                    'source_feature_id': 'provider ridge',
+                },
+                'river': {'source': 'river', 'geojson_feature': 0},
+            },
+            sections=[{'line': 'ridge'}, {'line': 'river'}],
+            joins=[{'near': (1.4, 0.1)}],
+            start={'point': (0.5, 0.0)},
+            end={'point': (1.5, 1.0)},
+        )
+        self.assertEqual(geometry['coordinates'], [
+            [.5, 0.], [1.0000000000000002, 0.], [1.5, 0.], [1.5, 1.],
+        ])
+        self.assertEqual(report['joins'], [[1.5, 0.]])
+
+    def test_vector_selector_drops_geojson_height_without_rounding_longitude(self):
+        path = self.root / 'provider.geojson'
+        longitude = 94.61875000000003
+        for crs_name in (None, 'urn:ogc:def:crs:OGC:1.3:CRS84'):
+            with self.subTest(crs=crs_name):
+                geometry = {
+                    'type': 'LineString',
+                    'coordinates': [[longitude, 50., 150], [95., 51., 200]],
+                }
+                if crs_name:
+                    geometry['crs'] = {'type': 'name', 'properties': {'name': crs_name}}
+                path.write_text(json.dumps(geometry))
+                line = Sources({'provider': path}).read_source_line({
+                    'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
+                })
+                self.assertEqual(list(line.coords), [(longitude, 50.), (95., 51.)])
+
+    def test_vector_selector_requires_an_explicit_multipart_exterior(self):
+        path = self.root / 'provider.geojson'
+        ring = [[1, 1], [3, 1], [3, 3], [1, 3], [1, 1]]
+        polygon = [ring, [[1.25, 1.25], [1.5, 1.25], [1.5, 1.5], [1.25, 1.25]]]
+        geometries = {
+            'area': {'type': 'MultiPolygon', 'coordinates': [
+                [[[5, 5], [6, 5], [6, 6], [5, 5]]], polygon]},
+            'lines': {'type': 'MultiLineString', 'coordinates': [
+                [[0, 0], [1, 0]], [[4, 4], [5, 5]]]},
+            'spot': {'type': 'Point', 'coordinates': [0, 0]},
+        }
+        path.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'id': name}, 'geometry': geometry}
+            for name, geometry in geometries.items()
+        ]}))
+        sources = Sources({'provider': path})
+        selection = {'source': 'provider', 'id_field': 'id', 'source_feature_id': 'area'}
+        self.assertEqual(
+            list(sources.read_source_line(dict(selection, exterior=True, part=1)).coords),
+            [tuple(point) for point in ring],
+        )
+        self.assertEqual(
+            list(sources.read_source_line(dict(selection, source_feature_id='lines', part=1)).coords),
+            [(4., 4.), (5., 5.)],
+        )
+        for update, message in [
+            ({'exterior': True}, 'zero-based vector part'),
+            ({'exterior': True, 'part': 2}, 'zero-based vector part'),
+            ({'part': 1}, 'set exterior'),
+            ({'source_feature_id': 'lines', 'part': 0, 'exterior': True}, 'requires a polygon'),
+            ({'source_feature_id': 'spot', 'part': 0}, 'multipart vector feature'),
+            ({'source_feature_id': 'spot'}, 'select a vector line'),
+        ]:
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, message):
+                sources.read_source_line(dict(selection, **update))
+
+    def test_boundary_recipe_selects_an_arc_of_a_vector_polygon(self):
+        path = self.root / 'area.geojson'
+        path.write_text(json.dumps({'type': 'Polygon', 'coordinates': [
+            [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+        ]}))
+        geometry, _ = construct_boundary(
+            {'provider': path},
+            line_selections={'rim': {
+                'source': 'provider', 'id_field': '@fid',
+                'source_feature_id': 0, 'exterior': True,
+            }},
+            sections=[{'line': 'rim', 'arc_through': (0., 1.)}],
+            joins=[],
+            start={'point': (1., 0.)},
+            end={'point': (1., 2.)},
+        )
+        self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
+
+    def test_vector_selector_validates_only_the_selected_polygon_part(self):
+        path = self.root / 'provider.geojson'
+        self_crossing = [[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]]
+        valid_ring = [[4, 4], [6, 4], [6, 6], [4, 4]]
+        path.write_text(json.dumps({
+            'type': 'MultiPolygon', 'coordinates': [[self_crossing], [valid_ring]],
+        }))
+        sources = Sources({'provider': path})
+        selector = {
+            'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
+            'exterior': True,
+        }
+        selected = sources.read_source_line(dict(selector, part=1))
+        self.assertEqual(list(selected.coords), [tuple(point) for point in valid_ring])
+        with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
+            sources.read_source_line(dict(selector, part=0))
 
     def test_invalid_source_coordinates_are_rejected(self):
         path = self.root / 'invalid.geojson'

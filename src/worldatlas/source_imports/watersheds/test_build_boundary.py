@@ -535,6 +535,45 @@ class StorageTests(unittest.TestCase):
             links, set(self.recipe["sources"].values())
         )
 
+    def test_native_polygon_arc_is_imported_from_a_stored_recipe(self):
+        self.recipe = {
+            'feature_id': 'test-rim',
+            'sources': {'basins': self.recipe['sources']['basins']},
+            'lines': {'rim': {
+                'source': 'basins', 'member': 'basins.shp',
+                'id_field': 'BASIN', 'source_feature_id': 41, 'exterior': True,
+            }},
+            'sections': [{'line': 'rim', 'arc_through': [.003, 0]}],
+            'joins': [],
+            'start': {'point': [0, -.01]},
+            'end': {'point': [0, .02]},
+        }
+        self.store()
+        self.build()
+        self.assertEqual(self.row()[0]['coordinates'], [
+            [0, -.01], [.003, -.01], [.003, .02], [0, .02],
+        ])
+
+    def test_native_elevation_contour_joins_two_source_lines(self):
+        del self.recipe['drainage'], self.recipe['terrains']
+        self.recipe['sources'].pop('basins')
+        self.recipe['lines']['rim'] = {'contour': {
+            'rasters': ['dem'], 'bounds': [0., 0., .006, .006],
+            'elevation_m': 1.5, 'near': [.004, .003],
+        }}
+        self.recipe['sections'][1] = {'line': 'rim'}
+        self.recipe['joins'] = [{'near': [.004, .005]}, {'near': [.004, .001]}]
+        self.store()
+        report = self.build()
+        for (longitude, latitude), expected_latitude in zip(
+            report['joins'], [.005, .001], strict=True,
+        ):
+            self.assertAlmostEqual(longitude, .004, places=8)
+            self.assertAlmostEqual(latitude, expected_latitude, places=8)
+        coordinates = self.row()[0]['coordinates']
+        for join in report['joins']:
+            self.assertIn(join, coordinates)
+
     def test_calculation_failure_leaves_geometry_and_links_unchanged(self):
         self.build()
         before = self.row()

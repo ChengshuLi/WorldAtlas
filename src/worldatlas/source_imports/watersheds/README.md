@@ -26,7 +26,7 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 
 - `feature_id`: the ID of the editable boundary.
 - `sources`: file names used in the recipe, mapped to catalog source IDs.
-- `lines`: one selector object per named line, such as `{"coast": {"source": "anapa", "way": 396539058}}`. Each selector identifies a complete GeoJSON feature, OSM way or river relation. Joining different source features belongs in `sections` with explicit joins.
+- `lines`: one selector per named line. Select a vector feature by provider ID, a GeoJSON feature by position, or an OSM way or river relation. For example, `{"coast": {"source": "anapa", "way": 396539058}}` selects one OSM way.
 - `terrains`: primary and secondary elevation sources, height conversion, analysis domains, the name of a drainage definition and the group pairs whose divides are needed.
 - `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions and supply known stream destinations.
 - `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
@@ -34,6 +34,24 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 - `start` and `end`: the geographic points where the boundary begins and ends. Select coordinates, an OSM node, an intersection, or a divide corner.
 
 When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
+
+For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. As with [selected vector features](../vector/README.md), use `@fid` for a native feature ID and specify `member` for a dataset inside a ZIP or `layer` for a named layer. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature. Set `exterior: true` to follow the outside ring of the selected polygon, with holes ignored.
+
+Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.
+
+To trace a DEM contour, add a named selector to `lines`.
+
+```json
+{"rim": {"contour": {
+  "rasters": ["dem"],
+  "bounds": [71.22, 33.85, 72.81, 34.60],
+  "elevation_m": 550,
+  "near": [71.7, 34.3],
+  "smoothing_sigma_cells": 3.24
+}}}
+```
+
+The rasters must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system. Use the named line in `sections` and choose its joins the same way as for a vector line.
 
 Optional `evidence_sources` is a list of catalog source-ID strings supporting geographic review. They are linked to the boundary but are not downloaded during construction. Files read by the calculation belong in `sources`.
 
