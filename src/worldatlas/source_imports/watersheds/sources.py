@@ -62,7 +62,7 @@ class VectorLine(FileSelection, closed=True):
 class ContourSettings(TypedDict, closed=True):
     """Trace one elevation level from native rasters in a WGS84 crop."""
 
-    rasters: Annotated[list[NonEmptyText | FileSelection], Field(min_length=1)]
+    rasters: Annotated[list[NonEmptyText], Field(min_length=1)]
     bounds: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
     elevation_m: FiniteFloat
     near: Position
@@ -317,7 +317,7 @@ class Sources:
         if 'contour' in part:
             contour = part['contour']
             grid = prepare_elevation_grid(
-                [self.resolve_raster_path(raster) for raster in contour['rasters']],
+                [self.files[raster] for raster in contour['rasters']],
                 contour['bounds'],
             )
             return trace_elevation_contour(

@@ -296,6 +296,15 @@ class DatabaseContractTests(unittest.TestCase):
             with self.subTest(domain=domain):
                 self.check(method, dict(arguments, terrains={'divide': dict(terrain, domains=[domain])}), False)
 
+    def test_watershed_contours_use_elevation_file_aliases(self):
+        method = 'watershed_boundary'
+        contour = {'rasters': ['raw'], 'bounds': [0, 0, 1, 1],
+                   'elevation_m': 200, 'near': [0.5, 0.5]}
+        arguments = dict(ARGUMENTS[method], lines={'rim': {'contour': contour}})
+        self.check(method, arguments, True)
+        contour['rasters'] = [{'source': 'raw', 'member': 'elevation.tif'}]
+        self.check(method, arguments, False)
+
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
             ("osm_way_chain", dict(start_node_id=1), False),
