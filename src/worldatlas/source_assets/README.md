@@ -10,7 +10,7 @@ Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a
 
 Look up the file in Neon before uploading it. Search by provider and title when you know the dataset, or by SHA-256 and byte count when you already have the file. Reuse the source ID if the bytes are already cataloged. A single source can support rules in several continents.
 
-Use this layout for new raw objects in the `worldatlas` bucket. Pick short lowercase names for the provider and dataset, and keep the file's original basename. For example, use `iho` for the provider and `global-sea-areas` for the dataset.
+Put new raw files from the same dataset under one shared `sources/<provider>/<dataset>/` prefix in the `worldatlas` bucket. Use short lowercase provider and dataset names. Store each file under its full SHA-256 and keep its original basename.
 
 ```text
 sources/<provider>/<dataset>/<full-sha256>/<original-filename>
