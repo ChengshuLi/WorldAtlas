@@ -10,19 +10,19 @@ Use drainage divides where they separate the intended regions. Do not group deta
 
 ## Default sources
 
-| Job | Default source | What it gives us |
-| --- | --- | --- |
-| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published boundaries of named mountain systems, plateaus, plains, and basins. Check that the chosen line follows the intended transition on the terrain. |
-| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges of catchments that drain in different directions. Use the basin level that fits the boundary. |
-| Follow a river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | The mapped river centerline where the channel itself defines the boundary. |
-| Locate a boundary from terrain | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation samples about 30 m apart at the equator for checking relief or tracing a reproducible contour. |
-| Locate the physical coastline | [OpenStreetMap land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) | The land–sea edge from the same pinned split WGS 84 polygons used to build the physical grid. |
-| Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | Polygons for rivers, lakes, reservoirs, and other inland water in the physical grid. |
-| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents for assigning water cells to named seas and oceans. |
+| Job | Default source | What it gives us | Find in Neon |
+| --- | --- | --- | --- |
+| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published boundaries of named mountain systems, plateaus, plains, and basins. Check that the chosen line follows the intended transition on the terrain. | IDs starting with `esri-named-landforms-v3-`. Select the layer and features for the reach. The Asia pilot has existing exports. |
+| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges of catchments that drain in different directions. Use the basin level that fits the boundary. | IDs starting with `hydrosheds-hydrobasins-`, with the region and basin level in the ID. |
+| Follow a river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | The mapped river centerline where the channel itself defines the boundary. | IDs starting with `hydrosheds-hydrorivers-`. The Asia pilot has `hydrosheds-hydrorivers-asia-v10-shapefile`. |
+| Locate a boundary from terrain | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation samples about 30 m apart at the equator for checking relief or tracing a reproducible contour. | IDs starting with `copernicus-glo30-`. Match the tile coordinates and verify the edition, for example `copernicus-glo30-n054e059-2023-1`. |
+| Locate the physical coastline | [OpenStreetMap land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) | The land–sea edge from the same pinned split WGS 84 polygons used to build the physical grid. | `osm-land-polygons-split-4326`. |
+| Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | Polygons for rivers, lakes, reservoirs, and other inland water in the physical grid. | IDs starting with `overture-base-water-part-`. Use the shards pinned by the parent build. |
+| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents for assigning water cells to named seas and oceans. | `iho-s130-global-sea-areas`. |
 
 ## Choose and document the source
 
-Use one default source per job. Check Neon for an existing feature or construction that fits. If you need a new feature, reuse the pinned publisher files in R2. Register the original publisher file through the existing source workflow if it is missing. Replay with the editions and checksums pinned by the build. [Register a raw source](src/worldatlas/source_assets/README.md#register-a-raw-source) · [Source imports](src/worldatlas/source_imports/README.md)
+Use one default source per job. Check Neon for an existing feature or construction that fits. If you need a new feature, look up the raw file in `atlas.source_assets` on your working branch. Reuse the local cache or fetch the pinned file using the catalog's R2 bucket and key. If another branch already catalogs the file, reuse that pin and R2 object on your branch. Download from the publisher and register the file when it is missing from the catalog. Replay with the editions and checksums pinned by the build. [Register a raw source](src/worldatlas/source_assets/README.md#register-a-raw-source) · [Source imports](src/worldatlas/source_imports/README.md)
 
 Try a long, continuous arc from the default at the appropriate layer or resolution before adding segments or sources. Join at actual intersections or shared source endpoints. Where the landscape changes gradually, document the geographic convention used to choose the line.
 
