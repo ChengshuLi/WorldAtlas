@@ -10,7 +10,7 @@ Selecting entries keeps their fills at full brightness and dims the other colors
 
 On a touchscreen, tap to inspect a cell, drag with one finger to pan, and pinch with two fingers to zoom around their midpoint.
 
-Some numbered previews offer a **Terrain** slider. It blends pre-rendered Copernicus land relief over the division colors. The viewer fetches the world overview when the slider is first raised. As you zoom, it can load regional images, native 90 m tiles, and native 30 m tiles for the visible area. The terrain follows the map's geographic coordinates, so cell selection and assignment counts use the same grid.
+Some numbered previews offer an on/off **Terrain** toggle. The viewer loads the Copernicus world overview when you turn terrain on. Highlights and shadows show relief while flat areas keep their map colors. As you zoom, the viewer loads regional images, native 90 m tiles, and native 30 m tiles for the visible area. Cell selection and assignment counts use the same map grid.
 
 ## How it works
 
