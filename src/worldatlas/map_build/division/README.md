@@ -6,6 +6,29 @@ Read the parent's children and rules from the frozen input selection. Prepare it
 
 Run the [map builder](../README.md#use). It calls this engine for each selected parent. Edit the [geographic rules in Neon](../../../../database/README.md#schema) to change the scope, targets or geometry of a division.
 
+Follow the [geographic boundary policy](../../../../geography.md#define-the-division) when choosing how to divide a parent.
+
+### Review a division
+
+Use the candidate build's saved input selection and result. Start with what the map shows, the candidate ID, the parent entity ID, and the earlier build that defined the parent's cells. Trace how the candidate arrived at that result.
+
+1. **Raw evidence.** Give each source ID, provider, edition, and the file, area record, page, or figure used. Explain how that evidence supports the geographic choice.
+2. **Construction.** Give the Neon construction ID, importer method, and exact arguments that affect the geometry. Explain any selected parts, edited joins, or coordinate conversions.
+3. **Structured geometry.** List the saved feature IDs and geometry types. Explain what each geometry represents and how a rule uses it.
+4. **Assignment.** List each rule in build order and explain what it claims, which child receives those cells, and why the rule is needed. Give the operation, physical class, unit, `unassigned_only`, linked feature IDs and their roles, and target IDs. Include the actual values of any settings that affect the result, such as a coastal distance or connectivity point. Explain how the rule uses earlier assignments where it depends on them.
+5. **Verification and review choices.** Give cell counts by child and physical class. Check complete parent coverage, conflicts, and agreement with the parent-level map. Show boundary, island, or longitude-seam examples where they matter. Explain geographic choices a reviewer should examine in the preview.
+
+#### Example from v9.0-rc.1
+
+Pacific Ocean (entity `8`) inherits its water cells from the v8.5 World division. The raw source `iho-s130-global-sea-areas` is the IHO S-130 Global Dataset ZIP, Edition 1.0.0, July 2026. The construction `s130-ocean-features-construction` uses method `s130_areas`. It takes that `source_id`, `gml_member` set to `S-130/DATASET_FILES/01AA/13001AA_GLOBAL01.gml`, and `selections` pairing the following source area IDs with Neon feature IDs. The importer assembles their linked surfaces and saves two GeoJSON `MultiPolygon` features, split at the longitude seam. [S-130 importer](../../source_imports/iho/README.md)
+
+| Source area ID | Neon feature used as `scope_area` | Rule | Target | Water cells |
+| --- | --- | --- | --- | ---: |
+| `urn:mrn:iho:00AA:01810:113969139775` | `iho-north-pacific-ocean` | `pacific-pilot-north` | North Pacific Ocean (`17`) | 778,678,159 |
+| `urn:mrn:iho:00AA:01810:059531097551` | `iho-south-pacific-ocean` | `pacific-pilot-south` | South Pacific Ocean (`18`) | 980,576,324 |
+
+Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassigned_only=false`. Each explicitly claims Pacific water cells whose centres its polygon covers. Both run in the same step. Their two outputs cover all 1,759,254,483 parent cells without gaps or overlaps. Review the departures from the equator near Galápagos and the northern Gilbert Islands, including the disconnected South Pacific pocket near the Gilbert Islands.
+
 ## How it works
 
 | Operation | Calculation |

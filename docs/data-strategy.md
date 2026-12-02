@@ -67,9 +67,9 @@ Investigate gaps and overlaps in source polygons before using them. Document any
 
 #### Land rules
 
-Assign every land cell to an ordinary location. Use reasonably recent, reliable administrative boundaries, with older boundaries where necessary. Record each source date. Locations can use different reference dates with no common reference year. Keep the chosen boundaries fixed across history.
+Assign every land cell to an ordinary location. Follow the [geographic boundary policy](../geography.md#define-the-division) at every level. Record the date of each physical source and keep the chosen boundaries fixed across history.
 
-Research sparse areas in proportion to their significance. Locations have no imposed maximum size. Check lower-level administrative boundaries for compatibility before approving a higher-level division. User-approved subdivisions must cover every cell in their parent area without gaps, overlaps, or cells outside the parent.
+Research sparse areas in proportion to their significance. Locations have no imposed maximum size. Check how the geography of smaller units fits the proposed parent division. Subdivisions must cover every cell in their parent area exactly once and stay within the parent.
 
 We chose a grid resolution fine enough to give every important inhabited island and every island of historical or geographic significance at least one land cell.
 

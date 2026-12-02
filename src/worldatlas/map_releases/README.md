@@ -29,6 +29,8 @@ Publishing serves the existing grid and legend. Retry an interrupted publication
 
 ### Restore inputs
 
+Releases through v8.4 captured raw-source R2 keys from before the source layout migration. The files are now at the keys recorded in [the current source catalog](../source_assets/README.md).
+
 **1. Extract the archived inputs.** `restore-inputs` verifies `inputs.json.gz` in R2 and saves the release's settings, geographic selection and captured code in a new local directory. The command finishes once those files are on disk.
 
 ```bash

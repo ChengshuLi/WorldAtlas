@@ -33,7 +33,7 @@ These rules apply to every agent working in this repository. Keep code, document
 
 ## Working practices
 
-- Use [geography.md](geography.md) for source defaults and exceptions when working on geographic divisions.
+- Follow [geography.md](geography.md) when proposing or implementing a geographic division.
 - Use the shared Neon connection and R2 client in production Python code.
 - When a mechanism blocks or slows work, first check whether it is needed. Remove it if unnecessary. Otherwise fix it or make a justified exception.
 - Prefer code and command-line tools. Use a browser only when necessary. Ordinary public online sources and materials may be downloaded in any format without asking.
@@ -46,6 +46,7 @@ These rules apply to every agent working in this repository. Keep code, document
 - State the file, line and function under review. Follow the call stack in execution order, including helpers, and return to the caller when a helper is covered. Match the requested pace. When reviewing one block at a time, treat “next” as one block and pause before starting a different file.
 - Explain what goes in, what comes out, who uses the result, and why the code is needed. Use plain language and a concrete input and output from the current implementation when possible. Explain terms and file formats as they appear.
 - For a database table review, give the row count and what the rows represent. Show column meanings, types and values from one actual row. Explain each constraint and when it is enforced.
+- For a geographic division review, trace the raw sources through the exact construction arguments, saved features, rule settings, and verified assignments. Use the [division review checklist](src/worldatlas/map_build/division/README.md#review-a-division).
 - Distinguish what the code does today from a proposed change. Verify claims about current behavior against the code, saved artifacts or live records as appropriate.
 
 ## Pull requests

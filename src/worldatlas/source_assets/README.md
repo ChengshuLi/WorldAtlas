@@ -6,6 +6,20 @@ Neon records the R2 location, byte size, and SHA-256 of each raw source. The sha
 
 Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a `SourceCache(input_directory)` and pass each returned file pin to `acquire()`. Call `close()` after acquiring the files to close the cache's R2 client. A map build gets its pins from the saved input selection.
 
+### Register a raw source
+
+Look up the file in Neon before uploading it. Search by provider and title when you know the dataset, or by SHA-256 and byte count when you already have the file. Reuse the source ID if the bytes are already cataloged. A single source can support rules in several continents.
+
+Use this layout for new raw objects in the `worldatlas` bucket. Pick short lowercase names for the provider and dataset, and keep the file's original basename. For example, use `iho` for the provider and `global-sea-areas` for the dataset.
+
+```text
+sources/<provider>/<dataset>/<full-sha256>/<original-filename>
+```
+
+Upload with [`R2Client.put_if_missing()`](../shared/r2.py) and verify the stored byte count and SHA-256 before registering the source. In `atlas.source_assets`, record its source ID, title, provider, original URL, license, attribution, R2 bucket and key, byte count, and SHA-256. For subdivision work on a Neon branch, add the record to that branch and include the source ID with the division's data changes so integration can use the same object.
+
+Use the cataloged key when opening any existing source. Published release archives pin those exact keys for replay, including keys captured before this naming convention.
+
 ## How it works
 
 Whole files are kept at `inputs/<sha256>/<filename>`. ZIP members are kept at `inputs/zip-members/<archive-sha256>/<member-path>`. Members from the same archive retain their relative paths so GDAL can find Shapefile companions. A cache instance checks the size and SHA-256 the first time it uses each file. Downloads and extractions become visible at their final paths after verification. Failed transfers leave no completed cache file.
