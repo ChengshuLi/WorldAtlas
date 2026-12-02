@@ -29,8 +29,6 @@ Publishing serves the existing grid and legend. Retry an interrupted publication
 
 ### Restore inputs
 
-Releases through v8.4 captured raw-source R2 keys from before the source layout migration. The files are now at the keys recorded in [the current source catalog](../source_assets/README.md).
-
 **1. Extract the archived inputs.** `restore-inputs` verifies `inputs.json.gz` in R2 and saves the release's settings, geographic selection and captured code in a new local directory. The command finishes once those files are on disk.
 
 ```bash
@@ -56,6 +54,8 @@ worldatlas-build /absolute/path/to/restored-inputs/configuration.json \
 ```
 
 Check the `divide` field in the restored `run.json`. If it lists parent IDs, add one `--divide` argument for each ID when you rebuild. For example, `[0, 12]` means add `--divide 0 --divide 12`. If the field is null or absent, use the command as shown.
+
+If replay fails because a pinned R2 key is missing, manually look up the source in Neon's `atlas.source_assets` table. Use the current key in the restored inputs only if the byte count and SHA-256 match the archive.
 
 Restore copies the saved build records as recorded. Use the release tooling from the corresponding revision for older archives that predate complete build and code snapshots.
 
