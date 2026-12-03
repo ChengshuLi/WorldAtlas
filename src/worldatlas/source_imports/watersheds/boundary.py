@@ -559,6 +559,9 @@ def _trim_closed_source_arc(
 ) -> LineString | Point:
     """Keep the arc of a closed source that passes nearest a reviewed point.
 
+    For a ring ordered A–B–C–D–A, a cut from B to D can go through C or A.
+    A hint near C keeps B–C–D. A hint near A keeps B–A–D.
+
     Args:
         line: Complete closed source line.
         start: Distance along the source to the first endpoint, in degrees.
