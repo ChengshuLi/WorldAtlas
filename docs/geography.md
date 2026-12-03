@@ -48,9 +48,11 @@ If existing production methods cannot express the required operation, show what 
 
 Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few whole reference islands that geography requires placing explicitly. For each explicit assignment, show what the general rule would do and why the island belongs elsewhere. [Division rules](../src/worldatlas/map_build/division/README.md)
 
+When subdividing an existing parent, run `worldatlas-build` with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Use the parent entity ID and the completed run directory you recorded for this division. [Build command and options](../src/worldatlas/map_build/README.md#use)
+
 ## Review the map and the cells
 
-- **Review at two scales.** Preview the whole division and both sides of each seam before committing to imports or a full build. After building, inspect ambiguous reaches with the exact source line, terrain relief, and actual ownership grid. Show plausible alternatives on the same map and grid, and explain why you chose one. A successful build verifies that the rules ran. Geographic review checks what they produced.
+- **Review the whole division, then zoom in on difficult boundaries.** Preview the regions together and inspect both sides of each shared boundary before a full build. After building, overlay the exact source line and terrain on the ownership grid to check which side the cells were assigned to. Show plausible alternatives on the same map and grid, and explain why you chose one.
 - **Diagnose every detached piece before editing.** Map it on the native grid and check dry-land connectivity. Distinguish true islands, river-separated floodplains, reservoir edges, grid-corner contacts, and fragments caused by the boundary itself. The two banks of a floodplain can belong to the same region. Fix genuine boundary errors upstream in the line used by `divide_area` and rebuild. Keep the assembled grid free of ownership patches.
 - **Compare exact cell assignments.** Verify complete coverage of the frozen parent footprint, unchanged ownership outside it, and whole-island assignment. Compare each candidate with its predecessor, report land and water changes separately, and check that all changed cells fall in the expected areas. Retest source switches and difficult junctions at native scale.
 
