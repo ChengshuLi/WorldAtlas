@@ -1,10 +1,11 @@
 """Find the files, points, and lines named in a watershed recipe."""
 
 import json
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
-from typing import Annotated, NotRequired, cast
+from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
 import osmium
@@ -121,6 +122,43 @@ class IntersectionPoint(TypedDict, closed=True):
 
 
 type SourcePoint = CoordinatePoint | OsmNodePoint | IntersectionPoint
+
+
+def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> LineString:
+    """Extract the selected line or polygon exterior from a provider geometry.
+
+    Args:
+        geometry: Original provider geometry in WGS84.
+        selection: Settings for choosing a multipart component or polygon exterior.
+
+    Returns:
+        The selected line in WGS84 degrees, closed for a polygon exterior.
+
+    Raises:
+        ValueError: The feature or part cannot be selected as one line.
+    """
+    geometry_type = geometry['type']
+    if geometry_type in ('MultiLineString', 'MultiPolygon'):
+        # Provider part numbers refer to the original coordinate order.
+        # An invalid sibling should not invalidate the part we use.
+        parts = geometry['coordinates']
+        part = selection.get('part')
+        if part is None or not 0 <= part < len(parts):
+            raise ValueError('select a valid zero-based vector part')
+        geometry = {
+            'type': geometry_type.removeprefix('Multi'),
+            'coordinates': parts[part],
+        }
+    elif 'part' in selection:
+        raise ValueError('part selects a component of a multipart vector feature')
+    shape = validate_geometry(geometry)
+    if selection.get('exterior', False):
+        if not isinstance(shape, Polygon):
+            raise ValueError('exterior requires a polygon part')
+        return LineString(shape.exterior.coords)
+    if not isinstance(shape, LineString):
+        raise ValueError('select a vector line or set exterior for a polygon')
+    return shape
 
 
 def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:
@@ -299,21 +337,67 @@ class Sources:
             return longitude, latitude
         raise ValueError('unknown source point selection')
 
-    def read_source_line(self, part: SourceLine) -> LineString:
-        """Read one complete source line for boundary assembly.
+    def read_source_lines(
+        self, selections: Mapping[str, SourceLine]
+    ) -> dict[str, LineString]:
+        """Load the named lines, scanning each vector layer once per ID field.
 
         Args:
-            part: A vector feature, elevation contour, positional GeoJSON line,
-                or OSM selection.
+            selections: Source selectors keyed by the recipe's line names.
 
         Returns:
-            A Shapely line with the selected longitude and latitude pairs.
+            WGS84 lines keyed by name in the recipe's order.
+
+        Raises:
+            ValueError: A source or selected line is invalid.
+        """
+        lines: dict[str, LineString] = {}
+        vector_selections_by_dataset: defaultdict[
+            tuple[Path, str | None, str | None, str], dict[str, VectorLine]
+        ] = defaultdict(dict)
+        for name, selection in selections.items():
+            if 'source_feature_id' in selection:
+                dataset = (
+                    self.files[selection['source']],
+                    selection.get('member'),
+                    selection.get('layer'),
+                    selection['id_field'],
+                )
+                vector_selections_by_dataset[dataset][name] = selection
+            else:
+                lines[name] = self._read_individual_line(selection)
+
+        for dataset, named_vectors in vector_selections_by_dataset.items():
+            path, member, layer, id_field = dataset
+            geometries = read_provider_geometries(
+                path,
+                id_field=id_field,
+                source_feature_ids=(
+                    selector['source_feature_id'] for selector in named_vectors.values()
+                ),
+                member=member,
+                layer=layer,
+                planar=True,
+            )
+            for name, selection in named_vectors.items():
+                geometry = geometries[str(selection['source_feature_id'])]
+                lines[name] = _select_vector_line(geometry, selection)
+        return {name: lines[name] for name in selections}
+
+    def _read_individual_line(
+        self, part: ContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
+    ) -> LineString:
+        """Read a contour, positional GeoJSON line, or OSM line.
+
+        Args:
+            part: Selector for one complete source line.
+
+        Returns:
+            The line in WGS84 longitude and latitude.
 
         Raises:
             ValueError: The selector is unsupported or the line has invalid coordinates.
         """
-        if 'source_feature_id' in part:
-            return self.read_vector_line(part)
         if 'contour' in part:
             contour = part['contour']
             grid = prepare_elevation_grid(
@@ -364,50 +448,6 @@ class Sources:
                 'source line requires finite WGS84 longitude/latitude pairs'
             ) from error
         return cast(LineString, line)
-
-    def read_vector_line(self, selection: VectorLine) -> LineString:
-        """Read one planar line from a named vector dataset.
-
-        Args:
-            selection: Provider feature ID, optional layer and part number, and
-                whether to follow the outside ring of a polygon.
-
-        Returns:
-            A Shapely LineString in WGS84 degrees, closed for a polygon exterior.
-
-        Raises:
-            ValueError: The feature or part cannot be selected as one line.
-        """
-        (value,) = read_provider_geometries(
-            self.files[selection['source']],
-            id_field=selection['id_field'],
-            source_feature_ids=[selection['source_feature_id']],
-            member=selection.get('member'),
-            layer=selection.get('layer'),
-            planar=True,
-        ).values()
-        geometry_type = value['type']
-        if geometry_type in ('MultiLineString', 'MultiPolygon'):
-            # Provider part numbers refer to the original coordinate order.
-            # An invalid sibling should not invalidate the part we use.
-            parts = value['coordinates']
-            part = selection.get('part')
-            if part is None or not 0 <= part < len(parts):
-                raise ValueError('select a valid zero-based vector part')
-            value = {
-                'type': geometry_type.removeprefix('Multi'),
-                'coordinates': parts[part],
-            }
-        elif 'part' in selection:
-            raise ValueError('part selects a component of a multipart vector feature')
-        geometry = validate_geometry(value)
-        if selection.get('exterior', False):
-            if not isinstance(geometry, Polygon):
-                raise ValueError('exterior requires a polygon part')
-            return LineString(geometry.exterior.coords)
-        if not isinstance(geometry, LineString):
-            raise ValueError('select a vector line or set exterior for a polygon')
-        return geometry
 
     def join_river_relation_ways(
         self, specification: OsmRiverLine

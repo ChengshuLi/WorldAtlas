@@ -392,11 +392,7 @@ def construct_boundary(
     """
     started = time.monotonic()
     sources = Sources(files)
-    # A recipe can name one line "river" and reuse that name in a section or join.
-    lines = {
-        name: sources.read_source_line(selection)
-        for name, selection in line_selections.items()
-    }
+    lines = sources.read_source_lines(line_selections)
     details: BoundaryDetails = {
         'terrain': {},
         'connections': {},
