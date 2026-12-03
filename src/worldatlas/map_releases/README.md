@@ -55,6 +55,8 @@ worldatlas-build /absolute/path/to/restored-inputs/configuration.json \
 
 Check the `divide` field in the restored `run.json`. If it lists parent IDs, add one `--divide` argument for each ID when you rebuild. For example, `[0, 12]` means add `--divide 0 --divide 12`. If the field is null or absent, use the command as shown.
 
+If replay fails because a pinned R2 key is missing, manually look up the source in Neon's `atlas.source_assets` table. Use the current key in the restored inputs only if the byte count and SHA-256 match the archive.
+
 Restore copies the saved build records as recorded. Use the release tooling from the corresponding revision for older archives that predate complete build and code snapshots.
 
 ## How it works
