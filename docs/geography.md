@@ -44,11 +44,24 @@ Use existing importers and division rules for every calculation that determines 
 
    `interpreted_geometry` stores a label point, a point that selects connected land or water, or a scope polygon. When tracing a boundary from a published figure, record the figure and page, and use `geodesic_trace` to join the points you selected. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
 
-3. **Assign the cells with division rules.** Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few reference islands that need an explicit assignment. Show what `nearest_land` would do and give the geographic reason for each override. [Division rules](../src/worldatlas/map_build/division/README.md)
-
-   When subdividing an existing parent, run `worldatlas-build` with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Use the parent entity ID and the completed run directory you recorded for this division. [Build command and options](../src/worldatlas/map_build/README.md#use)
-
 If the existing importers or division rules cannot express an operation, show what you tried and explain how the capability would apply elsewhere. Ask WorldAtlas Main to implement it before using it in a candidate.
+
+## Subdivision recipe
+
+Keep this order and use the steps that fit the parent. [Division rules](../src/worldatlas/map_build/division/README.md)
+
+1. **Import the mainland boundaries.** Build the shared lines and save label points that identify the child regions.
+2. **Split the mainland.** Run `divide_area` on the parent's mainland using those lines and label points.
+3. **Assign reference islands where needed.** Use `assign_area` to assign a whole island when it should belong to a different child than `nearest_land` would pick. Show the default result and explain the geographic reason for each explicit assignment.
+4. **Assign the remaining islands.** Use `nearest_land` to assign each whole island to the child with the closest eligible reference shore. Islands assigned in step 3 can serve as references for nearby islands.
+5. **Add a named-basin rule only where needed.** If the nearest shore belongs to a child that does not border the basin and the assignment is geographically wrong, use `nearest_basin_water` with a documented basin extent. It limits the search to the shores of children that border the basin.
+6. **Assign the remaining water.** Use `nearest_water` as the default water rule for a subdivision with eligible shores. In the Asia comparison, it reproduced all 44 named-basin assignments, including the Caspian, with zero changed water cells. For that division, one `nearest_water` rule is sufficient.
+
+A landlocked province might need only a ridge line for `divide_area` and, if the lake needs a specific owner, an explicit assignment. An archipelago might need a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly, as in the Pacific. [Pacific worked example](../src/worldatlas/map_build/division/README.md#pacific-ocean-worked-example-v86)
+
+Focus most review cycles on the mainland boundary lines in step 1 and the explicit island assignments in step 3. Recheck water whenever the land assignments change because the water rules use the resulting shore owners.
+
+When subdividing an existing parent, run `worldatlas-build` with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Use the parent entity ID and the completed run directory recorded for this division. [Build command and options](../src/worldatlas/map_build/README.md#use)
 
 ## Review the map and the cells
 
