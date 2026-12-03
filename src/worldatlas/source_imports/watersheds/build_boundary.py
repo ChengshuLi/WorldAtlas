@@ -82,6 +82,7 @@ class SourceSection(TypedDict, closed=True):
     """Use a named line that was read from a source file."""
 
     line: NonEmptyText
+    arc_through: NotRequired[Position]
 
 
 class DivideSection(TypedDict, closed=True):
@@ -391,11 +392,7 @@ def construct_boundary(
     """
     started = time.monotonic()
     sources = Sources(files)
-    # A recipe can name one line "river" and reuse that name in a section or join.
-    lines = {
-        name: sources.read_source_line(selection)
-        for name, selection in line_selections.items()
-    }
+    lines = sources.read_source_lines(line_selections)
     details: BoundaryDetails = {
         'terrain': {},
         'connections': {},
@@ -978,10 +975,12 @@ def _assemble_sections(
         # also needs to know which edge contains it.
         return join if retain_join else join.point
 
-    section_lines, waypoints = [], {}
+    section_lines, waypoints, arc_points = [], {}, {}
     for index, section in enumerate(sections):
         if 'line' in section:
             section_lines.append(lines[section['line']])
+            if 'arc_through' in section:
+                arc_points[index] = section['arc_through']
         elif 'divide' in section:
             section_lines.append(divides[section['divide']])
             if 'via' in section and section['via']:
@@ -1022,6 +1021,7 @@ def _assemble_sections(
         resolve_section_point(start, retain_join=True),
         resolve_section_point(end, retain_join=True),
         waypoints=waypoints,
+        arc_points=arc_points,
         connections=report['connections'],
         source_sections={
             index for index, section in enumerate(sections) if 'line' in section

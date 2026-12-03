@@ -2,13 +2,14 @@
 
 import json
 import time
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, NotRequired
 from zipfile import ZipFile
 
 from osgeo import gdal, ogr, osr
-from shapely import to_geojson, union_all
-from shapely.geometry import MultiPolygon, Polygon
+from shapely import from_wkb, to_geojson, union_all
+from shapely.geometry import MultiPolygon, Polygon, mapping
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.geojson import Polygon as GeoJSONPolygon
@@ -97,34 +98,32 @@ def polygon_containing(
     return {"type": "Polygon", "coordinates": original_rings}, polygon
 
 
-def read_features(
+def read_provider_geometries(
     path: Path | str,
     *,
     id_field: str,
-    selections: list[VectorSelection],
+    source_feature_ids: Iterable[str | int],
     member: str | None = None,
     layer: str | None = None,
-) -> list[Feature]:
-    """Extract selected vector records and convert their geometry to WGS84.
+    planar: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Read provider geometry in WGS84 by feature ID.
 
     Args:
         path: Verified local vector dataset or archive.
         id_field: Provider ID attribute or ``@fid`` for the native feature ID.
-        selections: Output feature IDs paired with provider records and options.
+        source_feature_ids: Provider IDs to read.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
+        planar: Drop height and measure coordinates for a two-dimensional consumer.
 
     Returns:
-        Selected features with their output IDs and geometries.
+        GeoJSON geometry dictionaries keyed by stringified provider IDs.
 
     Raises:
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
-    wanted = {str(item["source_feature_id"]) for item in selections}
-    identifiers = [item["feature_id"] for item in selections]
-    # A source record can be saved under several IDs. Each output ID is unique.
-    if not wanted or len(set(identifiers)) != len(selections):
-        raise ValueError("output feature selections must be unique")
+    wanted = dict.fromkeys(map(str, source_feature_ids))
     # Request each GeoJSON feature's original JSON. The @ makes the option
     # optional for drivers that do not support it.
     # Use return codes here regardless of GDAL's exception setting elsewhere.
@@ -157,7 +156,7 @@ def read_features(
                     raise ValueError("selected provider feature is duplicated")
                 fids[key] = row.GetFID()
         source_layer.SetIgnoredFields([])
-    if fids.keys() != wanted:
+    if fids.keys() != wanted.keys():
         raise ValueError("selected provider feature is missing")
     original = source_layer.GetSpatialRef()
     if original is None:
@@ -185,24 +184,73 @@ def read_features(
             raise ValueError("source coordinate reference cannot be converted to WGS84")
     export_options = ["SIGNIFICANT_FIGURES=17"] if is_geojson else []
 
-    result = []
-    for selection in selections:
-        key = str(selection["source_feature_id"])
-        row = source_layer.GetFeature(fids[key])
+    result = {}
+    for source_feature_id in wanted:
+        row = source_layer.GetFeature(fids[source_feature_id])
         if row is None:
             raise ValueError("selected provider feature is missing")
         geometry = row.GetGeometryRef()
         if geometry is None:
             raise ValueError("source feature has no geometry")
-        if conversion is None:
+        drop_dimensions = planar and (geometry.Is3D() or geometry.IsMeasured())
+        if conversion is None and not drop_dimensions:
             value = native_geojson_geometry(row, path, member)
         else:
             geometry = geometry.Clone()
-            with ogr.ExceptionMgr(useExceptions=False):
-                status = geometry.Transform(conversion)
-            if status != 0:
-                raise ValueError("source geometry coordinate conversion failed")
-            value = json.loads(geometry.ExportToJson(options=export_options))
+            if drop_dimensions:
+                geometry.FlattenTo2D()
+            if conversion is not None:
+                with ogr.ExceptionMgr(useExceptions=False):
+                    status = geometry.Transform(conversion)
+                if status != 0:
+                    raise ValueError("source geometry coordinate conversion failed")
+            if planar:
+                # The binary geometry keeps the exact doubles used to join lines
+                # at source vertices, even when a JSON export would round them.
+                value = mapping(from_wkb(bytes(geometry.ExportToWkb())))
+            else:
+                value = json.loads(geometry.ExportToJson(options=export_options))
+        result[source_feature_id] = value
+    return result
+
+
+def read_features(
+    path: Path | str,
+    *,
+    id_field: str,
+    selections: list[VectorSelection],
+    member: str | None = None,
+    layer: str | None = None,
+) -> list[Feature]:
+    """Extract, validate and name selected vector features in WGS84.
+
+    Args:
+        path: Verified local vector dataset or archive.
+        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        selections: Output feature IDs paired with provider records and options.
+        member: Optional dataset member inside a ZIP archive.
+        layer: Optional dataset layer name.
+
+    Returns:
+        Selected features with their output IDs and GeoJSON geometries.
+
+    Raises:
+        ValueError: A dataset, selection, CRS, or geometry is invalid.
+    """
+    identifiers = {item["feature_id"] for item in selections}
+    # A source record can be saved under several IDs. Each output ID is unique.
+    if not selections or len(identifiers) != len(selections):
+        raise ValueError("output feature selections must be unique")
+    geometries = read_provider_geometries(
+        path,
+        id_field=id_field,
+        source_feature_ids=(item["source_feature_id"] for item in selections),
+        member=member,
+        layer=layer,
+    )
+    result = []
+    for selection in selections:
+        value = geometries[str(selection["source_feature_id"])]
         shape = validate_geometry(value)
         # Test containment against the original holes before filling any of them.
         if "polygon_containing" in selection:

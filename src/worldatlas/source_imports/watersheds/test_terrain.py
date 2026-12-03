@@ -31,6 +31,15 @@ class TerrainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not open the terrain array'):
                 terrain.wrap_array_as_raster(cells, grid)
 
+    def test_gaussian_smoothing_removes_a_single_elevation_spike(self):
+        cells = np.zeros((7, 7))
+        cells[3, 3] = 10
+        grid = terrain.TerrainGrid(cells, (0, 1, 0, 7, 0, -1), 'EPSG:4326')
+        line = terrain.trace_elevation_contour(grid, 5, (3.5, 3.5), None)
+        self.assertTrue(line.is_ring)
+        with self.assertRaisesRegex(ValueError, 'no contour at 5 m'):
+            terrain.trace_elevation_contour(grid, 5, (3.5, 3.5), 1)
+
     def raster(self, name, values, transform=(0., 1., 0., 2., 0., -1.), crs=4326):
         """Write a georeferenced test raster.
 

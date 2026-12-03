@@ -1,17 +1,18 @@
 """Find the files, points, and lines named in a watershed recipe."""
 
 import json
+from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
-from typing import Annotated, NotRequired, cast
+from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
 import osmium
 from osmium.filter import IdFilter
 from osmium.osm import NODE, Node
-from pydantic import Field
-from shapely.geometry import LineString
+from pydantic import Field, FiniteFloat
+from shapely.geometry import LineString, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, validate_geometry
@@ -19,7 +20,12 @@ from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
+from worldatlas.source_imports.vector.features import read_provider_geometries
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
+from worldatlas.source_imports.watersheds.terrain import (
+    prepare_elevation_grid,
+    trace_elevation_contour,
+)
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
 
@@ -44,6 +50,32 @@ class GeoJSONLine(FileSelection):
     geojson_feature: Annotated[int, Field(ge=0)]
 
 
+class VectorLine(FileSelection, closed=True):
+    """Pick a line or polygon exterior by its provider feature ID."""
+
+    id_field: NonEmptyText
+    source_feature_id: NonEmptyText | int
+    layer: NotRequired[NonEmptyText]
+    part: NotRequired[Annotated[int, Field(ge=0)]]
+    exterior: NotRequired[bool]
+
+
+class ContourSettings(TypedDict, closed=True):
+    """Trace one elevation level from native rasters in a WGS84 crop."""
+
+    rasters: Annotated[list[NonEmptyText], Field(min_length=1)]
+    bounds: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
+    elevation_m: FiniteFloat
+    near: Position
+    smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
+
+
+class ContourLine(TypedDict, closed=True):
+    """Use the connected elevation contour closest to a reviewed point."""
+
+    contour: ContourSettings
+
+
 class OsmWayLine(TypedDict):
     """Pick one OSM way, such as ``{"source": "coast", "way": 42}``.
 
@@ -66,7 +98,7 @@ class OsmRiverLine(TypedDict):
     role: str
 
 
-SourceLine = GeoJSONLine | OsmWayLine | OsmRiverLine
+SourceLine = GeoJSONLine | VectorLine | ContourLine | OsmWayLine | OsmRiverLine
 
 
 class CoordinatePoint(TypedDict, closed=True):
@@ -90,6 +122,43 @@ class IntersectionPoint(TypedDict, closed=True):
 
 
 type SourcePoint = CoordinatePoint | OsmNodePoint | IntersectionPoint
+
+
+def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> LineString:
+    """Extract the selected line or polygon exterior from a provider geometry.
+
+    Args:
+        geometry: Original provider geometry in WGS84.
+        selection: Settings for choosing a multipart component or polygon exterior.
+
+    Returns:
+        The selected line in WGS84 degrees, closed for a polygon exterior.
+
+    Raises:
+        ValueError: The feature or part cannot be selected as one line.
+    """
+    geometry_type = geometry['type']
+    if geometry_type in ('MultiLineString', 'MultiPolygon'):
+        # Provider part numbers refer to the original coordinate order.
+        # An invalid sibling should not invalidate the part we use.
+        parts = geometry['coordinates']
+        part = selection.get('part')
+        if part is None or not 0 <= part < len(parts):
+            raise ValueError('select a valid zero-based vector part')
+        geometry = {
+            'type': geometry_type.removeprefix('Multi'),
+            'coordinates': parts[part],
+        }
+    elif 'part' in selection:
+        raise ValueError('part selects a component of a multipart vector feature')
+    shape = validate_geometry(geometry)
+    if selection.get('exterior', False):
+        if not isinstance(shape, Polygon):
+            raise ValueError('exterior requires a polygon part')
+        return LineString(shape.exterior.coords)
+    if not isinstance(shape, LineString):
+        raise ValueError('select a vector line or set exterior for a polygon')
+    return shape
 
 
 def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:
@@ -268,18 +337,79 @@ class Sources:
             return longitude, latitude
         raise ValueError('unknown source point selection')
 
-    def read_source_line(self, part: SourceLine) -> LineString:
-        """Read one complete source line for boundary assembly.
+    def read_source_lines(
+        self, selections: Mapping[str, SourceLine]
+    ) -> dict[str, LineString]:
+        """Load the named lines, scanning each vector layer once per ID field.
 
         Args:
-            part: A GeoJSON feature, OSM way, or OSM river relation selection.
+            selections: Source selectors keyed by the recipe's line names.
 
         Returns:
-            A Shapely line with the selected longitude and latitude pairs.
+            WGS84 lines keyed by name in the recipe's order.
+
+        Raises:
+            ValueError: A source or selected line is invalid.
+        """
+        lines: dict[str, LineString] = {}
+        vector_selections_by_dataset: defaultdict[
+            tuple[Path, str | None, str | None, str], dict[str, VectorLine]
+        ] = defaultdict(dict)
+        for name, selection in selections.items():
+            if 'source_feature_id' in selection:
+                dataset = (
+                    self.files[selection['source']],
+                    selection.get('member'),
+                    selection.get('layer'),
+                    selection['id_field'],
+                )
+                vector_selections_by_dataset[dataset][name] = selection
+            else:
+                lines[name] = self._read_individual_line(selection)
+
+        for dataset, named_vectors in vector_selections_by_dataset.items():
+            path, member, layer, id_field = dataset
+            geometries = read_provider_geometries(
+                path,
+                id_field=id_field,
+                source_feature_ids=(
+                    selector['source_feature_id'] for selector in named_vectors.values()
+                ),
+                member=member,
+                layer=layer,
+                planar=True,
+            )
+            for name, selection in named_vectors.items():
+                geometry = geometries[str(selection['source_feature_id'])]
+                lines[name] = _select_vector_line(geometry, selection)
+        return {name: lines[name] for name in selections}
+
+    def _read_individual_line(
+        self, part: ContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
+    ) -> LineString:
+        """Read a contour, positional GeoJSON line, or OSM line.
+
+        Args:
+            part: Selector for one complete source line.
+
+        Returns:
+            The line in WGS84 longitude and latitude.
 
         Raises:
             ValueError: The selector is unsupported or the line has invalid coordinates.
         """
+        if 'contour' in part:
+            contour = part['contour']
+            grid = prepare_elevation_grid(
+                [self.files[raster] for raster in contour['rasters']],
+                contour['bounds'],
+            )
+            return trace_elevation_contour(
+                grid,
+                contour['elevation_m'],
+                contour['near'],
+                contour.get('smoothing_sigma_cells'),
+            )
         if 'way' in part:  # An OsmWayLine selects one OSM way.
             # A recipe can draw the boundary along a coastline, so keep ways
             # with any tag for this lookup.
@@ -309,7 +439,7 @@ class Sources:
             raise ValueError('unsupported source line selection')
         if len(points) < 2:
             raise ValueError('source line needs at least two selected points')
-        # All three readers must give us one longitude and one latitude per
+        # These readers must give us one longitude and one latitude per
         # point. For example, [10, 95] fails because latitude stops at 90°.
         try:
             line = validate_geometry({'type': 'LineString', 'coordinates': points})

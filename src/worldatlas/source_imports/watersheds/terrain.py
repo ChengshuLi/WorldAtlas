@@ -6,8 +6,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from osgeo import gdal, gdal_array
+from osgeo import gdal, gdal_array, ogr
 from pyproj import CRS, Transformer
+from scipy.ndimage import gaussian_filter
+from shapely.geometry import LineString, Point
+
+from worldatlas.geodesy.geojson import Position
 
 gdal.UseExceptions()
 
@@ -332,3 +336,46 @@ def prepare_elevation_grid(
     if remaining:
         raise ValueError(f'elevation sources leave {remaining} missing cells')
     return grid
+
+
+def trace_elevation_contour(
+    grid: TerrainGrid,
+    elevation_m: float,
+    near: Position,
+    smoothing_sigma_cells: float | None,
+) -> LineString:
+    """Trace the connected contour nearest a point in a native elevation crop.
+
+    Args:
+        grid: Native terrain crop with finite elevations in metres.
+        elevation_m: Elevation to trace, in metres.
+        near: WGS84 longitude and latitude used to select one contour.
+        smoothing_sigma_cells: Optional Gaussian standard deviation in raster
+            cells, applied to the heights before contouring.
+
+    Returns:
+        The selected line in WGS84 longitude and latitude.
+
+    Raises:
+        ValueError: The crop contains no contour at the requested elevation.
+    """
+    heights = grid.elevation
+    if smoothing_sigma_cells is not None:
+        heights = gaussian_filter(heights, smoothing_sigma_cells)
+    raster = wrap_array_as_raster(heights, grid)
+    vectors = ogr.GetDriverByName('Memory').CreateDataSource('')
+    layer = vectors.CreateLayer('contours', geom_type=ogr.wkbLineString)
+    gdal.ContourGenerateEx(
+        raster.GetRasterBand(1), layer, [f'FIXED_LEVELS={elevation_m}']
+    )
+
+    from_wgs84 = Transformer.from_crs(4326, grid.crs, always_xy=True)
+    hint = Point(from_wgs84.transform(*near, errcheck=True))
+    contours = (LineString(feature.GetGeometryRef().GetPoints()) for feature in layer)
+    contour = min(contours, key=hint.distance, default=None)
+    if contour is None:
+        raise ValueError(f'no contour at {elevation_m:g} m in the elevation crop')
+    to_wgs84 = Transformer.from_crs(grid.crs, 4326, always_xy=True)
+    x, y = contour.xy
+    longitude, latitude = to_wgs84.transform(x, y, errcheck=True)
+    return LineString(zip(longitude, latitude, strict=True))
