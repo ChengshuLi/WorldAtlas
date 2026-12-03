@@ -26,11 +26,11 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 ## Choose and document the source
 
-Prefer the simplest construction that faithfully represents the geographic feature.
+Prefer the simplest construction that faithfully represents the geographic feature. Ground every segment and join in geographic evidence.
 
 1. **Reuse cataloged data.** Look in Neon for a feature or recipe that fits, then look for the raw file in `atlas.source_assets`. If another branch already has the pin, register that pin on your branch and reuse the R2 object or cached copy. Download from the publisher and register the file if the catalog lacks it. [Raw source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source)
 
-2. **Use as few segments as the geography allows.** Look for a single continuous boundary at the appropriate scale. Compare complete alternatives before mixing sources or keeping part of an inherited line. Join segments at real intersections or shared endpoints. Explain how you chose the line through any gradual transition. For island groups, use the named source to identify members and the physical coastline to select whole islands. Verify fringe islands independently and check that nearby nonmembers stay outside the scope.
+2. **Use as few sources and segments as the geography allows.** Look for a single continuous boundary at the appropriate scale. Compare complete alternatives before mixing sources or keeping part of an inherited line. Join segments at real intersections or shared endpoints. Explain how you chose the line through any gradual transition. For island groups, use the named source to identify members and the physical coastline to select whole islands. Verify fringe islands independently and check that nearby nonmembers stay outside the scope.
 
 3. **Use the strongest source for the feature.** Start with the default source and edition for the job. Compare any proposed exception on the same boundary stretch or area. Require strong primary evidence that the alternative is materially more accurate or authoritative for the feature, or that it fills a documented coverage gap. Limit the exception to the area the evidence supports and flag inconclusive reaches for review. For an established geological or biogeographic separator without a global equivalent, use the study that defines it and check the trace on the physical grid.
 
@@ -40,7 +40,7 @@ Prefer the simplest construction that faithfully represents the geographic featu
 
 Use existing importers and division rules for every calculation that determines a division's coordinates or cell assignments. Another worker must be able to reproduce both from pinned source files and saved Neon recipes using the checked-in code. Use local scripts for review tasks such as measuring differences and visualizing results.
 
-1. **Preserve original geometry and derive features reproducibly.** Take as much of each boundary segment as possible directly from the publisher's geometry or from terrain calculations in a checked-in importer. Save the source IDs and the choices needed to reproduce the result, such as which pieces to select, where to clip them, and which intersections to use as joins. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+1. **Preserve original geometry and derive features reproducibly.** Take as much of each boundary segment as possible from original publisher geometry or from calculations that a checked-in importer can reproduce from pinned raw sources. Save the source IDs and the choices needed to reproduce the result, such as which pieces to select, where to clip them, and which intersections to use as joins. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
 2. **Place boundary coordinates by hand only when necessary.** Reserve manual drawing for required stretches that supported sources and reproducible calculations cannot supply. Use these recipes only for coordinates you select directly from the evidence. Cite the source and explain how you chose the coordinates.
 
