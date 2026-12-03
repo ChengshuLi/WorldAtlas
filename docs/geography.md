@@ -63,7 +63,7 @@ Keep this order and use the steps that fit the parent. [Division rules](../src/w
 
 A landlocked province can use `divide_area` along a ridge and assign an enclosed lake explicitly if needed. An archipelago can use a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly.
 
-Run `worldatlas-build --divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN` with the parent entity ID and the completed run directory recorded for the division. [Build command and options](../src/worldatlas/map_build/README.md#use)
+Add `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN` to the standard `worldatlas-build` command. Use the parent entity ID and the path to its completed official run. [Build command and options](../src/worldatlas/map_build/README.md#use)
 
 ## Review the map and the cells
 
