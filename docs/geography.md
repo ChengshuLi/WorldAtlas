@@ -52,12 +52,12 @@ Keep this order and use the steps that fit the parent. [Division rules](../src/w
 
 1. **Import the mainland boundaries.** Build the shared lines and save label points that identify the child regions.
 2. **Split the mainland.** Run `divide_area` on the parent's mainland using those lines and label points.
-3. **Assign key islands first (optional).** Use `assign_area` for a whole island when geography calls for a different owner than the default would choose, or when the island needs an owner early so its shores can guide nearby islands. For example, assigning Taiwan to East Asia first gives nearby islands a local East Asia reference shore. Show which assignments the explicit rule affects and explain the geographic reason.
+3. **Assign key islands first (optional).** Use `assign_area` for a whole island when geography calls for a different owner than the default would choose, or when the island needs an owner early so its shores can guide nearby islands. Show which assignments the explicit rule affects and explain the geographic reason.
 4. **Assign the remaining islands.** Use `nearest_land` to assign each whole island to the child with the closest eligible reference shore. Select any islands from step 3 that should guide nearby assignments as `distance_reference` points.
 5. **Add a named-basin rule (rare exception).** If the nearest shore belongs to a child that does not border the basin and the assignment is geographically wrong, use `nearest_basin_water` with a documented basin extent. It limits the search to the shores of children that border the basin.
-6. **Assign the remaining water.** Use `nearest_water` as the default water rule for a subdivision with eligible shores. In the Asia comparison, it reproduced all 44 named-basin assignments, including the Caspian, with zero changed water cells. For that division, one `nearest_water` rule is sufficient.
+6. **Assign the remaining water.** Use `nearest_water` as the default water rule for a subdivision with eligible shores.
 
-A landlocked province might need only a ridge line for `divide_area` and, if the lake needs a specific owner, an explicit assignment. An archipelago might need a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly, as in the Pacific. [Pacific worked example](../src/worldatlas/map_build/division/README.md#pacific-ocean-worked-example-v86)
+A landlocked province can use `divide_area` along a ridge and assign an enclosed lake explicitly if needed. An archipelago can use a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly.
 
 Focus most review cycles on the mainland boundary lines in step 1 and the explicit island assignments in step 3. Recheck water whenever the land assignments change because the water rules use the resulting shore owners.
 
