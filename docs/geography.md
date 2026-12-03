@@ -46,7 +46,9 @@ Another worker must be able to start with the pinned source files and saved Neon
 
 1. **Build source-derived features with an importer.** Save the source IDs and the choices the importer needs, such as which pieces to select, where to clip them, and which intersections to use as joins. Keep one-off scripts and the geometry they generate in the review workspace. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-2. **Document coordinates chosen by hand.** Cite the evidence and explain how the coordinates were chosen. `interpreted_geometry` stores a label point, a point that selects connected land or water, or a scope polygon. When tracing a boundary from a published figure, record the figure and page, and use `geodesic_trace` to join the reviewed points along that boundary. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
+2. **Document coordinates chosen by hand.** Use these recipes only for coordinates you select directly from the evidence. Cite the source and explain how you chose the coordinates. A one-off script's output is computed geometry even if you paste it into a recipe by hand. Have a checked-in importer reproduce the calculation from pinned inputs.
+
+   `interpreted_geometry` stores a label point, a point that selects connected land or water, or a scope polygon. When tracing a boundary from a published figure, record the figure and page, and use `geodesic_trace` to join the points you selected. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
 
 3. **Assign the cells with division rules.** Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few reference islands that need an explicit assignment. Show what `nearest_land` would do and give the geographic reason for each override. [Division rules](../src/worldatlas/map_build/division/README.md)
 
