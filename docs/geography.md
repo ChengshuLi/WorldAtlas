@@ -24,7 +24,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 | Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | River, lake, and reservoir polygons in the physical grid. | `overture-base-water-part-` prefix. Use the parent's pinned shards. | `sources/overture/base-water/` |
 | Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents of seas and oceans. | `iho-s130-global-sea-areas` | `sources/iho/global-sea-areas/` |
 
-Fill ArcticDEM gaps with Copernicus GLO-30 `2023_1`. Align it to the ArcticDEM grid and convert its EGM2008 heights to the WGS 84 ellipsoid using `nga-egm2008-geoid-2.5-minute`. Preserve valid ArcticDEM samples. [Watershed terrain settings](../src/worldatlas/source_imports/watersheds/README.md) · [ArcticDEM height reference](https://www.pgc.umn.edu/guides/stereo-derived-elevation-models/pgc-dem-products-arcticdem-rema-and-earthdem/)
+Fill ArcticDEM gaps with Copernicus GLO-30 `2023_1`. [Watershed terrain settings](../src/worldatlas/source_imports/watersheds/README.md#terrain-and-flow)
 
 ## Choose and document the source
 
