@@ -42,15 +42,17 @@ Number reaches as you work. Record clipped publisher geometry, geometry calculat
 
 ## Build with production methods
 
-Every division must replay from pinned publisher files through importers and division rules checked into GitHub, with the same Neon features and map-cell assignments.
+Another worker must be able to start with the pinned source files and saved Neon recipes, run the checked-in code, and reproduce the same features and map-cell assignments.
 
-Use `interpreted_geometry` for justified, manually chosen coordinates, such as a label point or a scope polygon. Cite the evidence and explain the coordinate choices in the recipe. When a boundary or scope is derived from source data, configure the production importer to do the source selection, clipping, intersections, and joins from the pinned inputs. Keep one-off scripts and the geometry they generate in the review workspace, where they can help measure, compare, and visualize alternatives. [Interpreted geometry](../src/worldatlas/source_imports/interpreted/README.md)
+1. **Build source-derived features with an importer.** Save the source IDs and the choices the importer needs, such as which pieces to select, where to clip them, and which intersections to use as joins. Keep one-off scripts and the geometry they generate in the review workspace. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-If existing production methods cannot express the required operation, show what you tried and why it falls short. Explain the reusable capability with examples beyond the current location and ask the WorldAtlas Main orchestrator chat to implement it before using it in a candidate.
+2. **Save coordinates chosen directly.** Use `interpreted_geometry` for justified choices such as a point that labels a region, a point that selects connected land or water, or a polygon that limits where a rule applies. Cite the evidence and explain the choice in the recipe. For a canal division, import the canal centerline and choose a point on each side to name the pieces. [Interpreted geometry](../src/worldatlas/source_imports/interpreted/README.md)
 
-Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few whole reference islands that geography requires placing explicitly. For each explicit assignment, show what the general rule would do and why the island belongs elsewhere. [Division rules](../src/worldatlas/map_build/division/README.md)
+3. **Assign the cells with division rules.** Use `divide_area` for mainland seams. Keep true islands whole and let `nearest_land` assign ordinary islands. Use `assign_area` for the few reference islands that need an explicit assignment. Show what `nearest_land` would do and give the geographic reason for each override. [Division rules](../src/worldatlas/map_build/division/README.md)
 
-When subdividing an existing parent, run `worldatlas-build` with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Use the parent entity ID and the completed run directory you recorded for this division. [Build command and options](../src/worldatlas/map_build/README.md#use)
+   When subdividing an existing parent, run `worldatlas-build` with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Use the parent entity ID and the completed run directory you recorded for this division. [Build command and options](../src/worldatlas/map_build/README.md#use)
+
+If the existing importers or division rules cannot express an operation, show what you tried and explain how the capability would apply elsewhere. Ask WorldAtlas Main to implement it before using it in a candidate.
 
 ## Review the map and the cells
 
