@@ -28,7 +28,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 Prefer the simplest construction that faithfully represents the geographic feature. Ground every segment and join in geographic evidence.
 
-1. **Reuse cataloged data.** Check Neon for a suitable feature or recipe, then check `atlas.source_assets` for the raw file. Reuse the R2 object or cached copy and register its pin on your branch if needed. If the file is absent from the catalog, download it from the publisher and register it. [Raw source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source)
+1. **Reuse cataloged data.** Check Neon for a suitable feature or recipe, then check `atlas.source_assets` for the raw file. If the pin is on another branch, register it on yours and reuse the R2 object or cached copy. Download from the publisher and register the file if the catalog lacks it. [Raw source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source)
 
 2. **Start with the default source and edition.** Compare any alternative against the default on the same stretch or area. Use a different source or edition only when strong primary evidence shows a material gain in accuracy or authority, or supports filling a documented coverage gap. Limit the exception to the area the evidence supports and flag inconclusive stretches. For a geological or biogeographic separator with no global equivalent, use the study that defines it and check the trace on the physical grid.
 
@@ -36,11 +36,11 @@ Prefer the simplest construction that faithfully represents the geographic featu
 
 4. **Record where the line came from.** Number each stretch and classify it as original publisher geometry, geometry calculated by production code, or hand-placed geometry. Include lines sketched over terrain in the hand-placed total. Report each type's length and share, state the denominator, and verify that every join replays.
 
-For island groups, use the geographic source to identify members and the physical coastline to select whole islands. Verify that fringe members are included and nearby nonmembers are excluded.
+For island groups, use the geographic source to identify members and the physical coastline to select whole islands. Independently verify that fringe members are included and nearby nonmembers are excluded.
 
 ## Build with production methods
 
-Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
+Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Another worker must be able to reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
 
 1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
@@ -69,13 +69,13 @@ Run `worldatlas-build --divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN` with 
 
 Focus review cycles on mainland boundaries and explicit island assignments. Recheck water when land ownership changes because the shore owners can change too.
 
-- **Review the whole division and difficult stretches.** Preview the whole division before a full build. On the finished grid, overlay source lines and relief to inspect both sides of difficult stretches. Compare alternatives on the same grid and explain the choice.
+- **Review the whole division and difficult stretches.** Preview the whole division before a full build. On the finished grid, overlay the exact source lines and relief to inspect both sides of difficult stretches. Compare alternatives on the same grid and explain the choice.
 - **Diagnose detached pieces before editing.** Check dry-land connectivity at native resolution. Distinguish islands, river-separated floodplains, reservoir edges, and grid-corner contacts from actual boundary errors. Fix boundary errors in the line used by `divide_area`, then rebuild.
-- **Compare exact cells.** Verify full parent coverage, unchanged ownership outside the parent, and whole-island assignments. Compare with the previous candidate and report land and water changes separately. Check that changes occur in the expected areas, especially at source switches and difficult joins.
+- **Compare exact cells.** Verify full parent coverage, unchanged ownership outside the parent, and whole-island assignments. Compare with the previous candidate and report land and water changes separately. Check that every changed cell is in an expected area, especially at source switches and difficult joins.
 
 ## Division review checklist
 
-Lead with the numbered boundary map and decisions to review. Include the candidate ID, parent entity and build, completed run path, and frozen input selection.
+Lead with the numbered boundary map and decisions to review. Include the candidate ID, parent entity ID and build, and paths to the completed run and frozen input selection.
 
 1. **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
 2. **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
