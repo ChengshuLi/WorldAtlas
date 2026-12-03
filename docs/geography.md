@@ -42,7 +42,9 @@ Number reaches as you work. Record clipped publisher geometry, geometry calculat
 
 ## Build with production methods
 
-Every division must replay from pinned publisher files through importers and division rules checked into GitHub, with the same Neon features and map-cell assignments. Geography workers configure existing methods and can use local scripts to measure, compare, and visualize results. Never use `interpreted_geometry` to load a polygon or line produced by a one-off processor.
+Every division must replay from pinned publisher files through importers and division rules checked into GitHub, with the same Neon features and map-cell assignments.
+
+Use `interpreted_geometry` for justified, manually chosen coordinates, such as a label point or a scope polygon. Cite the evidence and explain the coordinate choices in the recipe. When a boundary or scope is derived from source data, configure the production importer to do the source selection, clipping, intersections, and joins from the pinned inputs. Keep one-off scripts and the geometry they generate in the review workspace, where they can help measure, compare, and visualize alternatives. [Interpreted geometry](../src/worldatlas/source_imports/interpreted/README.md)
 
 If existing production methods cannot express the required operation, show what you tried and why it falls short. Explain the reusable capability with examples beyond the current location and ask the WorldAtlas Main orchestrator chat to implement it before using it in a candidate.
 
