@@ -12,6 +12,7 @@ Use the release command to stage or publish map files. Deploy Worker code or con
 | --- | --- |
 | `/` or `/index.html` | The published homepage. The browser revalidates it before using a cached copy. |
 | `/releases/RELEASE_ID/…` | The files for a numbered preview or official release, including its viewer, configuration, and map streams. These files can be cached for five minutes. |
+| `/latest-rc` | Redirects to the highest numbered release candidate with a staged manifest and viewer. |
 | `/health` | A JSON response indicating that the Worker is running. |
 
 Publishing copies the selected release's homepage to the bucket's `index.html`. That page's base URL points the browser to the release's files. The Worker accepts `GET` and `HEAD` and serves the homepage and release paths. Raw source files stay private. [Worker routes](worker.js)

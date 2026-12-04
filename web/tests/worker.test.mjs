@@ -166,6 +166,45 @@ test("numbered candidates stay separate from the published homepage", async () =
   ]);
 });
 
+test("latest RC follows numeric version order and skips partial uploads", async () => {
+  const assets = new Set([
+    "releases/v9.10-rc.3/manifest.json",
+    "releases/v9.10-rc.3/index.html",
+    "releases/v9.10-rc.5/manifest.json",
+  ]);
+  const storage = { ATLAS: {
+    async list(options) {
+      assert.equal(options.prefix, "releases/");
+      assert.equal(options.delimiter, "/");
+      if (!options.cursor) {
+        return {
+          delimitedPrefixes: ["releases/v9.9-rc.21/", "releases/v9.10-rc.3/"],
+          truncated: true,
+          cursor: "next",
+        };
+      }
+      assert.equal(options.cursor, "next");
+      return {
+        delimitedPrefixes: ["releases/v9.10-rc.5/", "releases/v9.10-rc.12/", "releases/v10.0/"],
+        truncated: false,
+      };
+    },
+    head: async key => assets.has(key) ? {} : null,
+  } };
+  assets.add("releases/v9.9-rc.21/index.html");
+  assets.add("releases/v9.9-rc.21/manifest.json");
+  for (const method of ["GET", "HEAD"]) {
+    const response = await worker.fetch(request("/latest-rc", method), storage);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get("Location"), "/releases/v9.10-rc.3/index.html");
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+  }
+  assets.clear();
+  const response = await worker.fetch(request("/latest-rc"), storage);
+  assert.equal(response.status, 404);
+  assert.equal(await response.text(), "No release candidate is available.");
+});
+
 test("retired review and version shortcuts are not routed", async () => {
   for (const path of ["/review/index.html", "/review/releases/v8.2-rc.5/index.html",
                       "/review/v8.0/sources.html", "/v8.0/sources", "/v8.0/sources.html"])
