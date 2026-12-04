@@ -1,4 +1,4 @@
-"""Read selected vector features through GDAL's Python API."""
+"""Read selected vector features from pinned provider files."""
 
 import json
 import time
@@ -26,6 +26,7 @@ from worldatlas.source_imports.shared.storage import (
     feature_result,
     save_features,
 )
+from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
 
 
 class VectorSelection(FeatureIdentity):
@@ -124,6 +125,10 @@ def read_provider_geometries(
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
     wanted = dict.fromkeys(map(str, source_feature_ids))
+    if Path(path).suffix.lower() == ".parquet":
+        if member is not None or layer is not None or id_field == "@fid":
+            raise ValueError("GeoParquet selection requires a provider ID column")
+        return read_geoparquet_geometries(path, id_field, wanted.keys(), planar=planar)
     # Request each GeoJSON feature's original JSON. The @ makes the option
     # optional for drivers that do not support it.
     # Use return codes here regardless of GDAL's exception setting elsewhere.

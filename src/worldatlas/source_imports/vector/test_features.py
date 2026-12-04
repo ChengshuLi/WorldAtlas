@@ -7,11 +7,15 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+import pyarrow as pa
+import pyarrow.parquet as pq
 from osgeo import ogr, osr
+from pyproj import CRS
+from shapely.geometry import Point, Polygon
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
-from worldatlas.source_imports.vector.features import read_features
+from worldatlas.source_imports.vector.features import read_features, read_provider_geometries
 
 
 class VectorTests(unittest.TestCase):
@@ -75,6 +79,70 @@ class VectorTests(unittest.TestCase):
         self.assertEqual(
             rows[0]["geometry"], {"type": "Point", "coordinates": [20, 10]}
         )
+
+    def write_geoparquet(self, ids, geometries, column_settings=None):
+        """Save a WKB fixture with one row group per provider record."""
+        path = self.path.with_suffix(".parquet")
+        metadata = {
+            "version": "1.1.0",
+            "primary_column": "outline",
+            "columns": {"outline": {"encoding": "WKB"} | (column_settings or {})},
+        }
+        table = pa.table({
+            "provider_id": ids,
+            "outline": [shape.wkb if shape is not None else None for shape in geometries],
+        }).replace_schema_metadata({b"geo": json.dumps(metadata).encode()})
+        pq.write_table(table, path, row_group_size=1)
+        return path
+
+    def test_geoparquet_keeps_original_polygon_and_selects_by_id(self):
+        polygon = Polygon([(20.12345678901234, 10), (21, 10), (21, 11), (20, 11)])
+        path = self.write_geoparquet(["other", None, "a"], [None, None, polygon])
+        rows = read_features(path, **self.recipe)
+        self.assertEqual(rows[0]["feature_id"], "selected")
+        self.assertEqual(validate_geometry(rows[0]["geometry"]).wkb, polygon.wkb)
+
+    def test_geoparquet_planar_selection_supports_integer_ids_and_declared_wgs84(self):
+        path = self.write_geoparquet(
+            [42], [Point(20, 10, 7)], {"crs": CRS.from_epsg(4326).to_json_dict()}
+        )
+        self.assertEqual(
+            read_provider_geometries(
+                path, id_field="provider_id", source_feature_ids=[42], planar=True
+            ),
+            {"42": {"type": "Point", "coordinates": (20, 10)}},
+        )
+
+    def test_geoparquet_rejects_invalid_metadata_and_matches(self):
+        point = Point(20, 10)
+        for ids, geometries, settings, message in (
+            (["a"], [point], {"encoding": "point"}, "WKB"),
+            (["a"], [point], {"edges": "spherical"}, "planar edges"),
+            (["a"], [point], {"crs": None}, "WGS84"),
+            (["a"], [point], {"crs": CRS.from_epsg(3857).to_json_dict()}, "WGS84"),
+            (["b"], [point], {}, "feature is missing"),
+            (["a", "a"], [point, point], {}, "duplicated"),
+            (["a"], [None], {}, "has no geometry"),
+        ):
+            with self.subTest(message=message, settings=settings):
+                path = self.write_geoparquet(ids, geometries, settings)
+                with self.assertRaisesRegex(ValueError, message):
+                    read_features(path, **self.recipe)
+
+    def test_geoparquet_requires_an_attribute_and_no_archive_or_layer(self):
+        path = self.write_geoparquet(["a"], [Point(20, 10)])
+        with self.assertRaisesRegex(ValueError, "ID field is missing"):
+            read_features(path, **(self.recipe | {"id_field": "absent"}))
+        for options in ({"id_field": "@fid"}, {"member": "a"}, {"layer": "a"}):
+            with self.subTest(options=options):
+                with self.assertRaisesRegex(ValueError, "requires a provider ID column"):
+                    read_features(path, **(self.recipe | options))
+
+    def test_parquet_without_geo_metadata_is_rejected(self):
+        path = self.path.with_suffix(".parquet")
+        pq.write_table(pa.table({"provider_id": ["a"]}), path)
+        with self.assertRaisesRegex(ValueError, "primary WKB geometry column"):
+            read_features(path, **self.recipe)
 
     def test_missing_and_duplicate_provider_ids(self):
         self.write(("b",))
