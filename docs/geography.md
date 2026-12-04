@@ -59,8 +59,8 @@ Keep this order and use the steps that fit the parent. [Division rules](../src/w
 2. **Split the mainland.** Use `divide_area` with those lines and label points.
 3. **Assign key islands first (optional).** Use `assign_area` for whole islands that need a different owner than `nearest_land` would choose or whose shores should guide nearby island assignments. Show which assignments change and why.
 4. **Assign the remaining islands.** Use `nearest_land` to give each whole island to the child with the closest eligible reference shore. Use `distance_reference` points to select the islands from step 3 whose shores should guide the search.
-5. **Add a named-basin rule (rare exception).** Use `nearest_basin_water` when `nearest_water` would wrongly give basin water to a child that does not border it. Document the basin extent. Only children that border the basin can participate.
-6. **Assign the remaining water.** Use `nearest_water` by default for a subdivision with eligible shores.
+5. **Assign existing named sea basins first.** For a land-bearing subdivision, reuse the S-130 `scope_area` features linked to the World division’s `nearest_basin_water` rules. Add a basin rule wherever an existing basin covers eligible water. Only children with shores in the basin participate.
+6. **Assign the remaining water.** Use `nearest_water` for water still unassigned after the basin rules.
 
 A landlocked province can use `divide_area` along a ridge and assign an enclosed lake explicitly if needed. An archipelago can use a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly.
 
