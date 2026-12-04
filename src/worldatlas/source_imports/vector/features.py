@@ -2,7 +2,7 @@
 
 import json
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Set
 from pathlib import Path
 from typing import Any, NotRequired
 from zipfile import ZipFile
@@ -106,9 +106,9 @@ def read_provider_geometries(
     source_feature_ids: Iterable[str | int],
     member: str | None = None,
     layer: str | None = None,
-    planar: bool = False,
+    horizontal_only: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Read provider geometry in WGS84 by feature ID.
+    """Choose a vector reader and return WGS84 geometry by provider ID.
 
     Args:
         path: Verified local vector dataset or archive.
@@ -116,7 +116,7 @@ def read_provider_geometries(
         source_feature_ids: Provider IDs to read.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
-        planar: Drop height and measure coordinates for a two-dimensional consumer.
+        horizontal_only: Keep only longitude and latitude in each position.
 
     Returns:
         GeoJSON geometry dictionaries keyed by stringified provider IDs.
@@ -124,11 +124,50 @@ def read_provider_geometries(
     Raises:
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
-    wanted = dict.fromkeys(map(str, source_feature_ids))
+    provider_ids = dict.fromkeys(map(str, source_feature_ids)).keys()
     if Path(path).suffix.lower() == ".parquet":
         if member is not None or layer is not None or id_field == "@fid":
-            raise ValueError("GeoParquet selection requires a provider ID column")
-        return read_geoparquet_geometries(path, id_field, wanted.keys(), planar=planar)
+            raise ValueError(
+                "GeoParquet selection requires a provider ID column and a standalone file"
+            )
+        return read_geoparquet_geometries(
+            path, id_field, provider_ids, horizontal_only=horizontal_only
+        )
+    return _read_gdal_geometries(
+        path,
+        id_field=id_field,
+        provider_ids=provider_ids,
+        member=member,
+        layer=layer,
+        horizontal_only=horizontal_only,
+    )
+
+
+def _read_gdal_geometries(
+    path: Path | str,
+    *,
+    id_field: str,
+    provider_ids: Set[str],
+    member: str | None,
+    layer: str | None,
+    horizontal_only: bool,
+) -> dict[str, dict[str, Any]]:
+    """Select features through GDAL and convert their coordinates to WGS84.
+
+    Args:
+        path: Verified local vector dataset or archive.
+        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        provider_ids: Requested provider IDs as strings.
+        member: Optional dataset member inside a ZIP archive.
+        layer: Optional dataset layer name.
+        horizontal_only: Keep only longitude and latitude in each position.
+
+    Returns:
+        GeoJSON geometries keyed by provider ID.
+
+    Raises:
+        ValueError: GDAL cannot open the dataset or read the requested features.
+    """
     # Request each GeoJSON feature's original JSON. The @ makes the option
     # optional for drivers that do not support it.
     # Use return codes here regardless of GDAL's exception setting elsewhere.
@@ -139,14 +178,14 @@ def read_provider_geometries(
             open_options=["@NATIVE_DATA=YES"],
         )
     if source is None:
-        raise ValueError("source vector dataset cannot be opened")
+        raise ValueError(f"source vector dataset cannot be opened by GDAL: {path}")
     if layer is None and source.GetLayerCount() != 1:
         raise ValueError("select one source vector layer")
     source_layer = source.GetLayerByName(layer) if layer else source.GetLayer(0)
     if source_layer is None:
         raise ValueError("selected vector layer is missing")
     if id_field == "@fid":
-        fids = {key: int(key) for key in wanted}
+        fids = {key: int(key) for key in provider_ids}
     else:
         if source_layer.GetLayerDefn().GetFieldIndex(id_field) < 0:
             raise ValueError("selected provider ID field is missing")
@@ -156,12 +195,12 @@ def read_provider_geometries(
         fids = {}
         for row in source_layer:
             key = str(row.GetField(id_field))
-            if key in wanted:
+            if key in provider_ids:
                 if key in fids:
                     raise ValueError("selected provider feature is duplicated")
                 fids[key] = row.GetFID()
         source_layer.SetIgnoredFields([])
-    if fids.keys() != wanted.keys():
+    if fids.keys() != provider_ids:
         raise ValueError("selected provider feature is missing")
     original = source_layer.GetSpatialRef()
     if original is None:
@@ -190,14 +229,14 @@ def read_provider_geometries(
     export_options = ["SIGNIFICANT_FIGURES=17"] if is_geojson else []
 
     result = {}
-    for source_feature_id in wanted:
+    for source_feature_id in provider_ids:
         row = source_layer.GetFeature(fids[source_feature_id])
         if row is None:
             raise ValueError("selected provider feature is missing")
         geometry = row.GetGeometryRef()
         if geometry is None:
             raise ValueError("source feature has no geometry")
-        drop_dimensions = planar and (geometry.Is3D() or geometry.IsMeasured())
+        drop_dimensions = horizontal_only and (geometry.Is3D() or geometry.IsMeasured())
         if conversion is None and not drop_dimensions:
             value = native_geojson_geometry(row, path, member)
         else:
@@ -209,7 +248,7 @@ def read_provider_geometries(
                     status = geometry.Transform(conversion)
                 if status != 0:
                     raise ValueError("source geometry coordinate conversion failed")
-            if planar:
+            if horizontal_only:
                 # The binary geometry keeps the exact doubles used to join lines
                 # at source vertices, even when a JSON export would round them.
                 value = mapping(from_wkb(bytes(geometry.ExportToWkb())))

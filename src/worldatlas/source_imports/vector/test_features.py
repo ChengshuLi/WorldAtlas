@@ -102,13 +102,13 @@ class VectorTests(unittest.TestCase):
         self.assertEqual(rows[0]["feature_id"], "selected")
         self.assertEqual(validate_geometry(rows[0]["geometry"]).wkb, polygon.wkb)
 
-    def test_geoparquet_planar_selection_supports_integer_ids_and_declared_wgs84(self):
+    def test_geoparquet_horizontal_selection_supports_integer_ids_and_declared_wgs84(self):
         path = self.write_geoparquet(
             [42], [Point(20, 10, 7)], {"crs": CRS.from_epsg(4326).to_json_dict()}
         )
         self.assertEqual(
             read_provider_geometries(
-                path, id_field="provider_id", source_feature_ids=[42], planar=True
+                path, id_field="provider_id", source_feature_ids=[42], horizontal_only=True
             ),
             {"42": {"type": "Point", "coordinates": (20, 10)}},
         )
@@ -144,6 +144,13 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "primary WKB geometry column"):
             read_features(path, **self.recipe)
 
+    def test_mislabeled_geoparquet_names_reader_and_path(self):
+        path = self.path.with_suffix(".parquet")
+        path.write_bytes(self.path.read_bytes())
+        with self.assertRaisesRegex(ValueError, "cannot be opened by PyArrow") as error:
+            read_features(path, **self.recipe)
+        self.assertIn(str(path), str(error.exception))
+
     def test_missing_and_duplicate_provider_ids(self):
         self.write(("b",))
         with self.assertRaisesRegex(ValueError, "missing"):
@@ -167,7 +174,7 @@ class VectorTests(unittest.TestCase):
     def test_unrecognized_vector_file_is_rejected(self):
         path = self.path.with_suffix(".txt")
         path.write_text("This is not a vector dataset.")
-        with self.assertRaisesRegex(ValueError, "source vector dataset cannot be opened"):
+        with self.assertRaisesRegex(ValueError, "cannot be opened by GDAL"):
             read_features(path, **self.recipe)
 
     def test_selected_record_requires_geometry(self):
