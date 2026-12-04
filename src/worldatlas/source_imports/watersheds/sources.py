@@ -377,7 +377,7 @@ class Sources:
                 ),
                 member=member,
                 layer=layer,
-                planar=True,
+                horizontal_only=True,
             )
             for name, selection in named_vectors.items():
                 geometry = geometries[str(selection['source_feature_id'])]
