@@ -15,6 +15,28 @@ async function readAsset(bucket, key, { head, etag, includeMetadata = false }) {
   };
 }
 
+async function latestReleaseCandidate(bucket) {
+  const prefixes = [];
+  let cursor;
+  do {
+    const page = await bucket.list({ prefix: "releases/", delimiter: "/", cursor });
+    prefixes.push(...page.delimitedPrefixes);
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+
+  const versionOrder = new Intl.Collator("en", { numeric: true });
+  const candidates = prefixes
+    .filter(prefix => /^releases\/v[0-9]+\.[0-9]+-rc\.[1-9][0-9]*\/$/.test(prefix))
+    .sort((a, b) => versionOrder.compare(b, a));
+  for (const prefix of candidates) {
+    // Staging writes the manifest after verifying the candidate's files.
+    if (await bucket.head(`${prefix}manifest.json`) && await bucket.head(`${prefix}index.html`)) {
+      return `/${prefix}index.html`;
+    }
+  }
+  return null;
+}
+
 // Serve release files only. Raw sources remain private.
 export default {
   async fetch(request, env) {
@@ -34,6 +56,14 @@ export default {
         project: "worldatlas",
         status: "ready",
       });
+    }
+    if (url.pathname === "/latest-rc") {
+      const location = await latestReleaseCandidate(env.ATLAS);
+      const headers = { "Cache-Control": "no-store" };
+      if (location) {
+        return new Response(null, { status: 302, headers: { ...headers, Location: location } });
+      }
+      return new Response(head ? null : "No release candidate is available.", { status: 404, headers });
     }
     if (["/", "/index.html"].includes(url.pathname)) {
       const index = await readAsset(env.ATLAS, "index.html", { head });

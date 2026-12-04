@@ -48,7 +48,8 @@ a {
   color: #315d73;
 }
 button,
-input {
+input,
+.latest-rc-link {
   font: inherit;
   color: inherit;
   background: #fff;
@@ -59,7 +60,8 @@ input {
 button {
   cursor: pointer;
 }
-button:hover {
+button:hover,
+.latest-rc-link:hover {
   background: #eef5f8;
 }
 button:disabled {
@@ -157,7 +159,7 @@ button:disabled {
   gap: 8px;
 }
 .legend-dock {
-  width: min(300px, 100%);
+  width: min(420px, 100%);
   min-height: 0;
   display: flex;
 }
@@ -204,9 +206,10 @@ button:disabled {
 }
 .legend-item {
   display: flex;
+  flex-wrap: wrap;
   width: 100%;
   align-items: center;
-  gap: 8px;
+  gap: 2px 8px;
   text-align: left;
   padding: 6px 7px;
   border-color: transparent;
@@ -227,9 +230,12 @@ button:disabled {
   flex: 0 0 auto;
 }
 .legend-name {
-  flex: 1;
+  flex: 1 0 auto;
+  font-size: min(1em, 4vw);
+  white-space: nowrap;
 }
 .legend-count {
+  margin-inline-start: auto;
   font-variant-numeric: tabular-nums;
   color: #5f737e;
   font-size: var(--small-text-size);
@@ -305,9 +311,6 @@ button:disabled {
   .tools {
     align-self: flex-end;
   }
-  .legend-dock {
-    width: min(240px, 100%);
-  }
   .legend-panel {
     max-height: 45vh;
   }
@@ -327,8 +330,17 @@ button:disabled {
   white-space: nowrap;
 }
 
-#tool-sources {
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.header-actions > * {
   padding: 2px 6px;
+}
+.latest-rc-link {
+  text-decoration: none;
 }
 #sources-dialog {
   width: min(560px, calc(100% - 32px));

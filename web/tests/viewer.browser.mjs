@@ -125,6 +125,7 @@ let origin;
 before(async () => {
   store("index.html", bundle(published, "v8.0", 17), "text/html");
   store(`${candidate}/index.html`, bundle(candidate, "v9.0", 18), "text/html");
+  store(`${candidate}/manifest.json`, "{}", "application/json");
   bundle(terrainPreview, "v9.6", 18, 18000);
   const terrainConfig = JSON.parse(objects.get(`${terrainPreview}/config.json`).body);
   terrainConfig.terrain = "terrain.json";
@@ -226,7 +227,11 @@ before(async () => {
           method: request.method,
           headers: request.headers,
         }),
-        { ATLAS: { get: read, head: read } },
+        { ATLAS: {
+          get: read,
+          head: read,
+          list: async () => ({ delimitedPrefixes: [`${candidate}/`], truncated: false }),
+        } },
       );
       reply.writeHead(response.status, Object.fromEntries(response.headers));
       reply.end(Buffer.from(await response.arrayBuffer()));
@@ -265,6 +270,33 @@ async function loaded(page, path, version) {
     ),
   );
 }
+
+test("latest RC link opens the staged preview and long legend labels fit on one line", async () => {
+  const page = await browser.newPage({ viewport: { width: 320, height: 700 } });
+  try {
+    const longName = "Patagonian Plateau and Sierras Pampeanas";
+    await page.route("**/config.json", async route => {
+      const response = await route.fetch();
+      const configuration = await response.json();
+      configuration.modes[0].legend[0].name = longName;
+      await route.fulfill({ response, json: configuration });
+    });
+    await loaded(page, "/", "v8.0");
+    const name = page.locator(".legend-name").filter({ hasText: longName });
+    assert.ok(await name.evaluate(element => {
+      const text = document.createRange();
+      text.selectNodeContents(element);
+      const line = text.getBoundingClientRect();
+      const list = document.querySelector("#legend-list").getBoundingClientRect();
+      return text.getClientRects().length === 1 && line.left >= list.left && line.right <= list.right;
+    }));
+    await page.getByRole("link", { name: "Latest RC" }).click();
+    await page.waitForURL(`**/${candidate}/index.html`);
+    await page.waitForFunction(() => document.querySelector("#map-release").textContent.startsWith("V9.0"));
+  } finally {
+    await page.close();
+  }
+});
 
 async function pickPoint(page, x, y) {
   const { width, height } = await page.locator("#canvas").boundingBox();
