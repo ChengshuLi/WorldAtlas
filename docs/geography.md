@@ -8,6 +8,8 @@ Define coherent mainland regions at the scale of the division. Before choosing a
 
 ## Default sources
 
+Use the **1:10m** layers for all Natural Earth inputs. Here, `m` means million.
+
 The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_bucket` and `r2_key` for the exact object.
 
 | Job | Default source | What it gives us | Find in Neon | Find in R2 |
