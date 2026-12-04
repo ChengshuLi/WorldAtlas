@@ -950,6 +950,7 @@ def _assemble_sections(
     Raises:
         ValueError: The selected sections cannot form one boundary.
     """
+    lines_and_divides: dict[str, LineString | Divide] = {**divides, **lines}
 
     def resolve_section_point(
         specification: BoundaryPoint, *, retain_join: bool = False
@@ -957,8 +958,8 @@ def _assemble_sections(
         """Find the point at which to start or end a boundary section.
 
         Args:
-            specification: Source point or a request to find the nearest divide
-                corner.
+            specification: Source point, line or divide intersection, or nearest
+                divide corner.
             retain_join: Keep the edge needed to route along the divide.
 
         Returns:
@@ -968,6 +969,16 @@ def _assemble_sections(
             target = sources.resolve_recipe_point(specification['near'], lines)
             join = divides[specification['nearest_divide']].join_at_nearest_corner(
                 target
+            )
+        elif 'intersection' in specification and any(
+            name not in lines for name in specification['intersection']
+        ):
+            # Keep the divide edge with the endpoint so it can split that edge.
+            first, second = specification['intersection']
+            join = choose_intersection_join(
+                lines_and_divides[first],
+                lines_and_divides[second],
+                specification['near'],
             )
         else:
             return sources.resolve_recipe_point(specification, lines)

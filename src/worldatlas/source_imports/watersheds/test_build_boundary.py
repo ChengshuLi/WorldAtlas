@@ -299,6 +299,29 @@ class ConstructionTests(unittest.TestCase):
             self.assertEqual(geometry['coordinates'][0], [.003, .005])
             self.assertEqual(geometry['coordinates'][-1], [.003, .001])
 
+    def test_divide_endpoints_can_intersect_source_lines_between_corners(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            document = json.loads(files['lines'].read_text())
+            for feature, latitude in zip(
+                document['features'], (.0045, .0015), strict=True,
+            ):
+                feature['geometry']['coordinates'] = [
+                    [.001, latitude], [.005, latitude],
+                ]
+            files['lines'].write_text(json.dumps(document))
+            recipe.update(
+                sections=[{'divide': 'ridge'}], joins=[],
+                start={'intersection': ['ridge', 'before'], 'near': [.004, .0046]},
+                end={'intersection': ['after', 'ridge'], 'near': [.002, .0016]},
+            )
+
+            geometry, _ = build_fixture(recipe, files)
+
+            self.assertEqual(geometry['coordinates'], [
+                [.003, .0045], [.003, .004], [.003, .003], [.003, .002], [.003, .0015],
+            ])
+
     def test_local_watershed_partitions_cells_when_it_reaches_the_scope_edges(self):
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
