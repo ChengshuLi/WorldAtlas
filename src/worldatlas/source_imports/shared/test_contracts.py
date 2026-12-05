@@ -305,6 +305,21 @@ class DatabaseContractTests(unittest.TestCase):
         contour['rasters'] = [{'source': 'raw', 'member': 'elevation.tif'}]
         self.check(method, arguments, False)
 
+    def test_shared_basin_edge_requires_two_nonempty_groups_of_provider_ids(self):
+        method = 'watershed_boundary'
+        edge = {'source': 'raw', 'member': 'basins.shp', 'id_field': 'HYBAS_ID',
+                'basin_groups': [[41, 42], ['99']]}
+        arguments = dict(ARGUMENTS[method], lines={'edge': edge})
+        self.check(method, arguments, True)
+        for groups in ([[41]], [[41], []], [[41], [99], [100]], [[41], [True]]):
+            with self.subTest(groups=groups):
+                self.check(method, dict(arguments, lines={
+                    'edge': dict(edge, basin_groups=groups),
+                }), False)
+        self.check(method, dict(arguments, lines={
+            'edge': dict(edge, source_feature_id=41),
+        }), False)
+
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
             ("osm_way_chain", dict(start_node_id=1), False),

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import osmium
 from osgeo import ogr, osr
-from shapely.geometry import LineString
+from shapely.geometry import LineString, MultiPolygon, Point, box, mapping
 
 from worldatlas.source_imports.vector.features import read_provider_geometries
 from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
@@ -216,6 +216,65 @@ class SourceGeometryTests(unittest.TestCase):
             end={'point': (1., 2.)},
         )
         self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
+
+    def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):
+        path = self.root / 'basins.geojson'
+        shapes = {
+            1: box(0, 0, 1, 1),
+            2: box(0, 1, 1, 2),
+            3: MultiPolygon([box(1, 0, 2, 2), box(4, 4, 5, 5)]),
+            4: LineString([(0, .25), (2, .25)]),
+            5: LineString([(0, 1.75), (2, 1.75)]),
+        }
+        path.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'id': feature_id}, 'geometry': mapping(geometry)}
+            for feature_id, geometry in shapes.items()
+        ]}))
+        with patch(
+            'worldatlas.source_imports.watersheds.sources.read_provider_geometries',
+            wraps=read_provider_geometries,
+        ) as read:
+            geometry, report = construct_boundary(
+                {'provider': path},
+                line_selections={
+                    'edge': {'source': 'provider', 'id_field': 'id',
+                             'basin_groups': ([2, '1'], [3])},
+                    'entry': {'source': 'provider', 'id_field': 'id', 'source_feature_id': 4},
+                    'exit': {'source': 'provider', 'id_field': 'id', 'source_feature_id': 5},
+                },
+                sections=[{'line': 'edge'}, {'line': 'exit'}],
+                joins=[{'near': (1., 1.7)}],
+                start={'intersection': ('entry', 'edge'), 'near': (1., .2)},
+                end={'point': (2., 1.75)},
+            )
+        read.assert_called_once()
+        self.assertEqual(report['joins'], [[1., 1.75]])
+        self.assertEqual(geometry['coordinates'], [[1., .25], [1., 1.], [1., 1.75], [2., 1.75]])
+
+    def test_shared_basin_edge_rejects_nonpolygon_inputs_and_ambiguous_contacts(self):
+        path = self.root / 'basins.geojson'
+        shapes = {
+            1: box(0, 0, 1, 3),
+            2: box(1, 0, 2, 1),
+            3: box(1, 2, 2, 3),
+            4: Point(1, 1),
+            5: box(1, 3, 2, 4),
+            6: box(.5, 0, 2, 1),
+        }
+        path.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'id': feature_id}, 'geometry': mapping(geometry)}
+            for feature_id, geometry in shapes.items()
+        ]}))
+        sources = Sources({'provider': path})
+        for group, message in [
+            ([2, 3], 'one continuous'),
+            ([4], 'require Polygon'),
+            ([5], 'one continuous'),
+            ([6], 'must not overlap'),
+        ]:
+            with self.subTest(group=group), self.assertRaisesRegex(ValueError, message):
+                read_line(sources, {'source': 'provider', 'id_field': 'id',
+                                    'basin_groups': ([1], group)})
 
     def test_vector_selector_validates_only_the_selected_polygon_part(self):
         path = self.root / 'provider.geojson'
