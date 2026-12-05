@@ -26,7 +26,7 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 
 - `feature_id`: the ID of the editable boundary.
 - `sources`: file names used in the recipe, mapped to catalog source IDs.
-- `lines`: one selector per named line. Select a vector feature by provider ID, a GeoJSON feature by position, or an OSM way or river relation. For example, `{"coast": {"source": "anapa", "way": 396539058}}` selects one OSM way.
+- `lines`: one selector per named line. Select a vector feature by provider ID, the shared edge of two basin groups, a GeoJSON feature by position, an OSM way or river relation, or an elevation contour.
 - `terrains`: primary and secondary elevation sources, height conversion, analysis domains, the name of a drainage definition and the group pairs whose divides are needed.
 - `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions and supply known stream destinations.
 - `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
@@ -38,6 +38,15 @@ When selecting an OSM river relation, give its relation ID and the member role, 
 For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. As with [selected vector features](../vector/README.md), use `@fid` for a native feature ID and specify `member` for a dataset inside a ZIP or `layer` for a named layer. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature. Set `exterior: true` to follow the outside ring of the selected polygon, with holes ignored.
 
 Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.
+
+To follow a published drainage divide across several basins, put the provider IDs for each side in `basin_groups` on a named line selector.
+
+```json
+{"divide": {"source": "basins", "member": "basins.shp",
+            "id_field": "HYBAS_ID", "basin_groups": [[41, 42], [99]]}}
+```
+
+Each group selects whole polygons from the same vector layer. The importer merges the polygons within each group and takes the line they share. The groups must have no overlapping area and share one continuous, unbranched line. Use that line in `sections` and set its joins the same way as for a line selected by provider ID.
 
 To trace a DEM contour, add a named selector to `lines`.
 
