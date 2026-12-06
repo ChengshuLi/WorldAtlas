@@ -59,11 +59,12 @@ class VectorSelection(FileSelection):
 
 
 class VectorLine(VectorSelection, closed=True):
-    """Pick a line or polygon exterior by its provider feature ID."""
+    """Pick a line or polygon ring by its provider feature ID."""
 
     source_feature_id: NonEmptyText | int
     part: NotRequired[Annotated[int, Field(ge=0)]]
     exterior: NotRequired[bool]
+    interior_ring: NotRequired[Annotated[int, Field(ge=0)]]
 
 
 BasinIds = Annotated[list[NonEmptyText | int], Field(min_length=1)]
@@ -142,14 +143,16 @@ type SourcePoint = CoordinatePoint | OsmNodePoint | IntersectionPoint
 
 
 def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> LineString:
-    """Extract the selected line or polygon exterior from a provider geometry.
+    """Extract the selected line or polygon ring from a provider geometry.
 
     Args:
         geometry: Original provider geometry in WGS84.
-        selection: Settings for choosing a multipart component or polygon exterior.
+        selection: Settings for choosing a multipart component or polygon ring.
+            Interior rings are numbered from zero in the selected polygon's
+            provider order, excluding its exterior.
 
     Returns:
-        The selected line in WGS84 degrees, closed for a polygon exterior.
+        The selected line in WGS84 degrees, closed when taken from a polygon ring.
 
     Raises:
         ValueError: The feature or part cannot be selected as one line.
@@ -169,12 +172,20 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
     elif 'part' in selection:
         raise ValueError('part selects a component of a multipart vector feature')
     shape = validate_geometry(geometry)
-    if selection.get('exterior', False):
+    exterior = selection.get('exterior', False)
+    interior_ring = selection.get('interior_ring')
+    if exterior or interior_ring is not None:
         if not isinstance(shape, Polygon):
-            raise ValueError('exterior requires a polygon part')
-        return LineString(shape.exterior.coords)
+            raise ValueError('selecting a ring requires a polygon part')
+        if interior_ring is None:
+            return LineString(shape.exterior.coords)
+        if exterior:
+            raise ValueError('select either exterior or interior_ring')
+        if not 0 <= interior_ring < len(shape.interiors):
+            raise ValueError('select a valid zero-based interior_ring')
+        return LineString(shape.interiors[interior_ring].coords)
     if not isinstance(shape, LineString):
-        raise ValueError('select a vector line or set exterior for a polygon')
+        raise ValueError('select a vector line or set exterior or interior_ring')
     return shape
 
 
