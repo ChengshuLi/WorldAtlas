@@ -12,11 +12,12 @@ import osmium
 from osmium.filter import IdFilter
 from osmium.osm import NODE, Node
 from pydantic import Field, FiniteFloat
-from shapely.geometry import LineString, Polygon
+from shapely import line_merge, union_all
+from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, validate_geometry
-from worldatlas.shared.files import read_json
+from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
@@ -50,15 +51,29 @@ class GeoJSONLine(FileSelection):
     geojson_feature: Annotated[int, Field(ge=0)]
 
 
-class VectorLine(FileSelection, closed=True):
-    """Pick a line or polygon ring by its provider feature ID."""
+class VectorSelection(FileSelection):
+    """Identify a vector dataset's provider ID field and optional layer."""
 
     id_field: NonEmptyText
-    source_feature_id: NonEmptyText | int
     layer: NotRequired[NonEmptyText]
+
+
+class VectorLine(VectorSelection, closed=True):
+    """Pick a line or polygon ring by its provider feature ID."""
+
+    source_feature_id: NonEmptyText | int
     part: NotRequired[Annotated[int, Field(ge=0)]]
     exterior: NotRequired[bool]
     interior_ring: NotRequired[Annotated[int, Field(ge=0)]]
+
+
+BasinIds = Annotated[list[NonEmptyText | int], Field(min_length=1)]
+
+
+class SharedBasinEdge(VectorSelection, closed=True):
+    """Use the shared line between two groups of whole provider polygons."""
+
+    basin_groups: tuple[BasinIds, BasinIds]
 
 
 class ContourSettings(TypedDict, closed=True):
@@ -99,7 +114,9 @@ class OsmRiverLine(TypedDict):
     role: str
 
 
-SourceLine = GeoJSONLine | VectorLine | ContourLine | OsmWayLine | OsmRiverLine
+SourceLine = (
+    GeoJSONLine | VectorLine | SharedBasinEdge | ContourLine | OsmWayLine | OsmRiverLine
+)
 
 
 class CoordinatePoint(TypedDict, closed=True):
@@ -170,6 +187,45 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
     if not isinstance(shape, LineString):
         raise ValueError('select a vector line or set exterior or interior_ring')
     return shape
+
+
+def _shared_basin_edge(
+    geometries: Mapping[str, Mapping[str, JSONValue]],
+    basin_groups: tuple[BasinIds, BasinIds],
+) -> LineString:
+    """Find one shared line between two groups of published basins.
+
+    Args:
+        geometries: Original WGS84 provider geometries keyed by feature ID.
+        basin_groups: Provider polygon IDs for the two sides of the divide.
+
+    Returns:
+        The continuous shared line in WGS84 longitude and latitude.
+
+    Raises:
+        ValueError: A selected feature is invalid, the sides overlap in area,
+            or the groups do not share one continuous, unbranched line.
+    """
+    group_areas = []
+    for group in basin_groups:
+        polygons = [
+            validate_geometry(geometries[feature_id])
+            for feature_id in sorted(set(map(str, group)))
+        ]
+        if any(
+            not isinstance(polygon, (Polygon, MultiPolygon)) for polygon in polygons
+        ):
+            raise ValueError('basin groups require Polygon or MultiPolygon features')
+        # Dissolving each side removes edges between basins in the same group.
+        group_areas.append(union_all(polygons))
+    first, second = group_areas
+    shared = first.intersection(second)
+    if shared.area > 0:
+        raise ValueError('basin groups must not overlap in area')
+    edge = line_merge(shared)
+    if not isinstance(edge, LineString):
+        raise ValueError('basin groups must share one continuous, unbranched line')
+    return edge
 
 
 def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:
@@ -364,10 +420,11 @@ class Sources:
         """
         lines: dict[str, LineString] = {}
         vector_selections_by_dataset: defaultdict[
-            tuple[Path, str | None, str | None, str], dict[str, VectorLine]
+            tuple[Path, str | None, str | None, str],
+            dict[str, VectorLine | SharedBasinEdge],
         ] = defaultdict(dict)
         for name, selection in selections.items():
-            if 'source_feature_id' in selection:
+            if 'source_feature_id' in selection or 'basin_groups' in selection:
                 dataset = (
                     self.files[selection['source']],
                     selection.get('member'),
@@ -380,19 +437,29 @@ class Sources:
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset
+            feature_ids: set[str | int] = set()
+            for selection in named_vectors.values():
+                if 'basin_groups' in selection:
+                    for group in selection['basin_groups']:
+                        feature_ids.update(group)
+                else:
+                    feature_ids.add(selection['source_feature_id'])
             geometries = read_provider_geometries(
                 path,
                 id_field=id_field,
-                source_feature_ids=(
-                    selector['source_feature_id'] for selector in named_vectors.values()
-                ),
+                source_feature_ids=feature_ids,
                 member=member,
                 layer=layer,
                 horizontal_only=True,
             )
             for name, selection in named_vectors.items():
-                geometry = geometries[str(selection['source_feature_id'])]
-                lines[name] = _select_vector_line(geometry, selection)
+                if 'basin_groups' in selection:
+                    lines[name] = _shared_basin_edge(
+                        geometries, selection['basin_groups']
+                    )
+                else:
+                    geometry = geometries[str(selection['source_feature_id'])]
+                    lines[name] = _select_vector_line(geometry, selection)
         return {name: lines[name] for name in selections}
 
     def _read_individual_line(
