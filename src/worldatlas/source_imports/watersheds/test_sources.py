@@ -217,6 +217,50 @@ class SourceGeometryTests(unittest.TestCase):
         )
         self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
 
+    def test_boundary_recipe_trims_the_selected_interior_ring(self):
+        path = self.root / 'water.geojson'
+        path.write_text(json.dumps({'type': 'MultiPolygon', 'coordinates': [
+            [[[9, 0], [10, 0], [10, 1], [9, 1], [9, 0]]],
+            [
+                [[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]],
+                [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
+                [[4, 2], [6, 2], [6, 4], [4, 4], [4, 2]],
+            ],
+        ]}))
+        selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
+                     'part': 1, 'interior_ring': 1}
+        geometry, _ = construct_boundary(
+            {'provider': path},
+            line_selections={'shore': selection},
+            sections=[{'line': 'shore', 'arc_through': (4., 3.)}],
+            joins=[],
+            start={'point': (5., 2.)},
+            end={'point': (5., 4.)},
+        )
+        self.assertEqual(geometry['coordinates'], [[5., 2.], [4., 2.], [4., 4.], [5., 4.]])
+        first_ring = read_line(Sources({'provider': path}), dict(selection, interior_ring=0))
+        self.assertEqual(list(first_ring.coords), [(1., 1.), (2., 1.), (2., 2.), (1., 2.), (1., 1.)])
+
+    def test_interior_ring_selector_rejects_invalid_indices_and_conflicts(self):
+        path = self.root / 'provider.geojson'
+        geometry = {'type': 'Polygon', 'coordinates': [
+            [[0, 0], [4, 0], [4, 4], [0, 4], [0, 0]],
+            [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
+        ]}
+        sources = Sources({'provider': path})
+        selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0}
+        path.write_text(json.dumps(geometry))
+        for update, error in [
+            ({'interior_ring': -1}, 'zero-based interior_ring'),
+            ({'interior_ring': 1}, 'zero-based interior_ring'),
+            ({'interior_ring': 0, 'exterior': True}, 'either exterior or interior_ring'),
+        ]:
+            with self.subTest(update=update), self.assertRaisesRegex(ValueError, error):
+                read_line(sources, dict(selection, **update))
+        path.write_text(json.dumps({'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}))
+        with self.assertRaisesRegex(ValueError, 'requires a polygon part'):
+            read_line(sources, dict(selection, interior_ring=0))
+
     def test_vector_selector_validates_only_the_selected_polygon_part(self):
         path = self.root / 'provider.geojson'
         self_crossing = [[0, 0], [2, 2], [0, 2], [2, 0], [0, 0]]

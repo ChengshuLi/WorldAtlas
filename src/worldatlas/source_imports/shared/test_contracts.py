@@ -305,6 +305,16 @@ class DatabaseContractTests(unittest.TestCase):
         contour['rasters'] = [{'source': 'raw', 'member': 'elevation.tif'}]
         self.check(method, arguments, False)
 
+    def test_watershed_interior_ring_requires_a_nonnegative_integer(self):
+        method = 'watershed_boundary'
+        line = {'source': 'raw', 'id_field': 'id', 'source_feature_id': 'water'}
+        for index, expected in [(0, True), (42, True), (-1, False), ('0', False)]:
+            with self.subTest(index=index):
+                arguments = dict(ARGUMENTS[method], lines={
+                    'shore': dict(line, interior_ring=index),
+                })
+                self.check(method, arguments, expected)
+
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
             ("osm_way_chain", dict(start_node_id=1), False),
