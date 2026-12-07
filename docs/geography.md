@@ -43,11 +43,11 @@ For island groups, use the geographic source to identify members and the physica
 
 Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Another worker must be able to reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
 
-1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. Use a label point derived from a published polygon when it falls inside the intended piece of the division. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction) · [Vector selections](../src/worldatlas/source_imports/vector/README.md#vector-selections)
 
 2. **Place boundary coordinates by hand only when necessary.** Reserve manual drawing for required stretches that available sources and reproducible calculations cannot supply. Choose hand-entered coordinates directly from the evidence, cite it, and explain each choice.
 
-   Use `interpreted_geometry` for label points, points that select connected land or water, and scope polygons. For a trace from a published figure, record the figure and page and use `geodesic_trace` to join the selected points. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
+   Use `interpreted_geometry` for hand-selected label points, points that select connected land or water, and scope polygons. For a trace from a published figure, record the figure and page and use `geodesic_trace` to join the selected points. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
 
 If production methods cannot express an operation, show what you tried and where else the capability would apply. Ask WorldAtlas Main to implement it before using it in a candidate.
 

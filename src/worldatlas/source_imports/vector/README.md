@@ -1,6 +1,6 @@
 # Selected vector features
 
-Import features whose geometry is already encoded in a Shapefile, GeoJSON, GeoPackage, or GeoParquet file. The importer saves each feature in `atlas.source_features` with its `id`, `geometry`, and `construction_id`. Geometry uses WGS84 `[longitude, latitude]` in degrees. Map building reads the stored geometry to check spatial relationships against the current grid.
+Import geometries from Shapefile, GeoJSON, GeoPackage, or GeoParquet, or derive a point inside a source polygon. The importer saves each feature in `atlas.source_features` with its `id`, `geometry`, and `construction_id`. Geometry uses WGS84 `[longitude, latitude]` in degrees. Map building reads the stored geometry to check spatial relationships against the current grid.
 
 ## Use
 
@@ -27,6 +27,8 @@ The construction arguments contain `source_id`, `id_field`, and `selections`. Se
 - Set `polygon_containing: [longitude, latitude]` to select one part using a point in the stored coordinate system. The point must be strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
 
 Polygons retain holes by default (`fill_holes: false`). Set `fill_holes: true` to keep only the exterior rings. If the selection also uses `polygon_containing`, the importer picks the part first. Geographic assignments can reference several imported polygons directly. Map building combines those areas when checking component membership.
+
+For a label point, set `"interior_point": {}` on a Polygon selection. For a MultiPolygon, use `"interior_point": {"part": 2}` to choose the third part in the provider's order. The importer validates the selected part and saves a point inside it using Shapely's `representative_point()`. The calculation respects holes, so leave out `fill_holes` and `polygon_containing` for these selections. Check that the point falls in the intended piece after the division boundaries are applied.
 
 ## Code and tests
 

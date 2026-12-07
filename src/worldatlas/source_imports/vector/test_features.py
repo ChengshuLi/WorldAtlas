@@ -1,6 +1,7 @@
 """Test vector selection, geometry checks, and CRS conversion."""
 
 import json
+from math import nextafter
 from pathlib import Path
 import tempfile
 import unittest
@@ -11,7 +12,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from osgeo import ogr, osr
 from pyproj import CRS
-from shapely.geometry import Point, Polygon
+from shapely.geometry import MultiPolygon, Point, Polygon, box
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
@@ -329,6 +330,49 @@ class VectorTests(unittest.TestCase):
         self.recipe["selections"][0]["fill_holes"] = True
         with self.assertRaisesRegex(ValueError, "fill_holes requires a polygon source"):
             read_features(self.path, **self.recipe)
+
+    def test_interior_point_selects_valid_part_and_respects_holes(self):
+        polygon = Polygon(box(0, 0, 10, 10).exterior.coords, [
+            box(1, 1, 4, 9).exterior.coords,
+        ])
+        multipart = MultiPolygon([box(20, 20, 25, 25), box(22, 22, 23, 23), polygon])
+        self.assertFalse(multipart.is_valid)
+        selection = self.recipe["selections"][0]
+        for source, options in ((polygon, {}), (multipart, {"part": 2})):
+            with self.subTest(options=options):
+                selection["interior_point"] = options
+                path = self.write_geoparquet(["a"], [source])
+                geometry = read_features(path, **self.recipe)[0]["geometry"]
+                self.assertEqual(geometry, {"type": "Point", "coordinates": [7.0, 5.0]})
+
+    def test_interior_point_rejects_invalid_polygon_selections(self):
+        polygon = box(0, 0, 10, 10)
+        invalid_polygon = Polygon([(20, 20), (22, 22), (20, 22), (22, 20)])
+        multipart = MultiPolygon([polygon, invalid_polygon])
+        selection = self.recipe["selections"][0]
+        for source, options, message in (
+            (multipart, {}, "zero-based vector part"),
+            (multipart, {"part": 2}, "zero-based vector part"),
+            (multipart, {"part": 1}, "valid geometry"),
+            (polygon, {"part": 0}, "multipart vector feature"),
+            (Point(0, 0), {}, "requires a polygon"),
+            (box(1, 0, nextafter(1, 2), 1), {}, "strictly inside"),
+        ):
+            with self.subTest(options=options, message=message):
+                selection["interior_point"] = options
+                path = self.write_geoparquet(["a"], [source])
+                with self.assertRaisesRegex(ValueError, message):
+                    read_features(path, **self.recipe)
+
+    def test_interior_point_requires_the_original_polygon(self):
+        selection = self.recipe["selections"][0]
+        selection["interior_point"] = {}
+        for name, value in (("polygon_containing", [1, 1]), ("fill_holes", True)):
+            with self.subTest(option=name):
+                selection[name] = value
+                with self.assertRaisesRegex(ValueError, "cannot be combined"):
+                    read_features(self.path, **self.recipe)
+                del selection[name]
 
     def test_polygon_selection_point_uses_wgs84_after_source_conversion(self):
         document = dict(

@@ -330,6 +330,24 @@ class DatabaseContractTests(unittest.TestCase):
                 })
                 self.check(method, arguments, expected)
 
+    def test_vector_interior_point_accepts_only_an_optional_polygon_part_index(self):
+        method = "selected_vector_features"
+        arguments = ARGUMENTS[method]
+        selection = arguments["selections"][0]
+        for point, expected in (
+            ({}, True),
+            ({"part": 0}, True),
+            ({"part": -1}, False),
+            ({"part": "0"}, False),
+            ({"coordinates": [1, 2]}, False),
+        ):
+            with self.subTest(point=point):
+                self.check(
+                    method,
+                    dict(arguments, selections=[dict(selection, interior_point=point)]),
+                    expected,
+                )
+
     def test_watershed_vertex_requires_a_line_and_a_nonnegative_index(self):
         method = 'watershed_boundary'
         for point, expected in [
