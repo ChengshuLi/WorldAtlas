@@ -106,6 +106,25 @@ class StorageTests(unittest.TestCase):
             1,
         )
 
+    def test_saved_vector_recipe_replays_a_polygon_label_point(self):
+        document = json.loads(self.raw)
+        document["features"][0]["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [4, 0], [4, 2], [0, 2], [0, 0]]],
+        }
+        self.raw = json.dumps(document).encode()
+        self.add_source("region", self.raw, "region.geojson")
+        self.recipe["source_id"] = "region"
+        self.recipe["selections"][0]["interior_point"] = {}
+        self.store()
+
+        for _ in range(2):
+            self.assertEqual(self.build()["feature_ids"], ["point-a"])
+            self.assertEqual(
+                self.rows(),
+                [("point-a", {"type": "Point", "coordinates": [2, 1]}, "__features")],
+            )
+
     def save(self, features):
         runtime = Runtime(
             connect=lambda: nullcontext(self.database),

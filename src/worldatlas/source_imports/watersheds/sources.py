@@ -21,7 +21,10 @@ from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
-from worldatlas.source_imports.vector.features import read_provider_geometries
+from worldatlas.source_imports.vector.features import (
+    read_provider_geometries,
+    select_vector_part,
+)
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
 from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
@@ -164,21 +167,7 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
     Raises:
         ValueError: The feature or part cannot be selected as one line.
     """
-    geometry_type = geometry['type']
-    if geometry_type in ('MultiLineString', 'MultiPolygon'):
-        # Provider part numbers refer to the original coordinate order.
-        # An invalid sibling should not invalidate the part we use.
-        parts = geometry['coordinates']
-        part = selection.get('part')
-        if part is None or not 0 <= part < len(parts):
-            raise ValueError('select a valid zero-based vector part')
-        geometry = {
-            'type': geometry_type.removeprefix('Multi'),
-            'coordinates': parts[part],
-        }
-    elif 'part' in selection:
-        raise ValueError('part selects a component of a multipart vector feature')
-    shape = validate_geometry(geometry)
+    shape = validate_geometry(select_vector_part(geometry, selection.get('part')))
     exterior = selection.get('exterior', False)
     interior_ring = selection.get('interior_ring')
     if exterior or interior_ring is not None:

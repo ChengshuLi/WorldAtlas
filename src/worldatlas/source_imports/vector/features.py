@@ -4,13 +4,15 @@ import json
 import time
 from collections.abc import Iterable, Set
 from pathlib import Path
-from typing import Any, NotRequired
+from typing import Annotated, Any, NotRequired
 from zipfile import ZipFile
 
 from osgeo import gdal, ogr, osr
+from pydantic import Field
 from shapely import from_wkb, to_geojson, union_all
 from shapely.geometry import MultiPolygon, Polygon, mapping
 from shapely.geometry.base import BaseGeometry
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Polygon as GeoJSONPolygon
 from worldatlas.geodesy.geojson import validate_geometry
@@ -29,11 +31,18 @@ from worldatlas.source_imports.shared.storage import (
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
 
 
+class PolygonInteriorPoint(TypedDict, closed=True):
+    """Derive a point from one polygon, with a part index for multipart sources."""
+
+    part: NotRequired[Annotated[int, Field(ge=0)]]
+
+
 class VectorSelection(FeatureIdentity):
-    """Select one provider geometry and optionally refine its polygon."""
+    """Select a provider geometry and optionally refine it or derive a point."""
 
     polygon_containing: NotRequired[tuple[float, float]]
     fill_holes: NotRequired[bool]
+    interior_point: NotRequired[PolygonInteriorPoint]
 
 
 def native_geojson_geometry(
@@ -60,6 +69,61 @@ def native_geojson_geometry(
         with ZipFile(path) as archive:
             return json.loads(archive.read(archive_member(archive, member)))
     return read_json(path)
+
+
+def select_vector_part(geometry: dict[str, Any], part: int | None) -> dict[str, Any]:
+    """Select a polygon or line part in the original provider order.
+
+    Args:
+        geometry: Provider GeoJSON, before geometric validation.
+        part: Zero-based index for a multipart feature, otherwise None.
+
+    Returns:
+        One geometry in the provider's original coordinates.
+
+    Raises:
+        ValueError: A multipart feature needs a valid part index, or a part was
+            supplied for a single geometry.
+    """
+    geometry_type = geometry["type"]
+    if geometry_type in ("MultiLineString", "MultiPolygon"):
+        # Validate only the selected part so an invalid sibling cannot block it.
+        parts = geometry["coordinates"]
+        if part is None or not 0 <= part < len(parts):
+            raise ValueError("select a valid zero-based vector part")
+        return {
+            "type": geometry_type.removeprefix("Multi"),
+            "coordinates": parts[part],
+        }
+    if part is not None:
+        raise ValueError("part selects a component of a multipart vector feature")
+    return geometry
+
+
+def _polygon_interior_point(
+    geometry: dict[str, Any], part_index: int | None
+) -> dict[str, Any]:
+    """Compute a point strictly inside the selected source polygon.
+
+    Args:
+        geometry: Provider GeoJSON in WGS84.
+        part_index: Zero-based polygon part for a multipart source.
+
+    Returns:
+        WGS84 Point geometry with longitude and latitude in degrees.
+
+    Raises:
+        ValueError: The selection is invalid, the polygon is invalid, or no
+            interior point can be represented.
+    """
+    part = select_vector_part(geometry, part_index)
+    polygon = validate_geometry(part)
+    if not isinstance(polygon, Polygon):
+        raise ValueError("interior_point requires a polygon source")
+    point = polygon.representative_point()
+    if not polygon.contains(point):
+        raise ValueError("cannot represent a point strictly inside the source polygon")
+    return {"type": "Point", "coordinates": [point.x, point.y]}
 
 
 def polygon_containing(
@@ -295,25 +359,33 @@ def read_features(
     result = []
     for selection in selections:
         value = geometries[str(selection["source_feature_id"])]
-        shape = validate_geometry(value)
-        # Test containment against the original holes before filling any of them.
-        if "polygon_containing" in selection:
-            value, shape = polygon_containing(
-                value, shape, selection["polygon_containing"]
+        if "interior_point" in selection:
+            if "polygon_containing" in selection or selection.get("fill_holes", False):
+                raise ValueError(
+                    "interior_point cannot be combined with polygon_containing or fill_holes"
+                )
+            value = _polygon_interior_point(
+                value, selection["interior_point"].get("part")
             )
-        if selection.get("fill_holes", False):
-            if isinstance(shape, Polygon):
-                polygons = [shape]
-            elif isinstance(shape, MultiPolygon):
-                polygons = list(shape.geoms)
-            else:
-                raise ValueError("fill_holes requires a polygon source")
-            # Build from exterior rings only. A union also merges parts that
-            # overlap once their holes are filled.
-            value = json.loads(
-                to_geojson(union_all([Polygon(p.exterior) for p in polygons]))
-            )
-            validate_geometry(value)
+        else:
+            shape = validate_geometry(value)
+            # Test containment against the original holes before filling any of them.
+            if "polygon_containing" in selection:
+                value, shape = polygon_containing(
+                    value, shape, selection["polygon_containing"]
+                )
+            if selection.get("fill_holes", False):
+                if isinstance(shape, Polygon):
+                    polygons = [shape]
+                elif isinstance(shape, MultiPolygon):
+                    polygons = list(shape.geoms)
+                else:
+                    raise ValueError("fill_holes requires a polygon source")
+                # A union merges parts that overlap once their holes are filled.
+                value = json.loads(
+                    to_geojson(union_all([Polygon(p.exterior) for p in polygons]))
+                )
+                validate_geometry(value)
         result.append(
             {
                 "feature_id": selection["feature_id"],
