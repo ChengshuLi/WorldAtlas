@@ -330,6 +330,18 @@ class DatabaseContractTests(unittest.TestCase):
                 })
                 self.check(method, arguments, expected)
 
+    def test_watershed_vertex_requires_a_line_and_a_nonnegative_index(self):
+        method = 'watershed_boundary'
+        for point, expected in [
+            ({'line': 'ridge', 'vertex': 0}, True),
+            ({'line': 'ridge', 'vertex': -1}, False),
+            ({'line': 'ridge', 'vertex': '0'}, False),
+            ({'line': ' ', 'vertex': 0}, False),
+            ({'vertex': 0}, False),
+        ]:
+            with self.subTest(point=point):
+                self.check(method, dict(ARGUMENTS[method], start=point), expected)
+
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
             ("osm_way_chain", dict(start_node_id=1), False),
