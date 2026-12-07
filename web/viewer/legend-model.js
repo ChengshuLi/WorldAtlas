@@ -22,7 +22,8 @@ export function makeModeDisplay(mode, config) {
     palette.set(id, physical_class === "water" ? config.water_rgb
       : group?.color ?? config.unbuilt_land_rgb);
   });
-  return { items: [...groups.values()], categoriesByCode, palette, unbuiltCells };
+  const items = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
+  return { items, categoriesByCode, palette, unbuiltCells };
 }
 
 export function matchingLegendItems(items, query = "") {

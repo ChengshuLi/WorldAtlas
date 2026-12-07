@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cellValue, validateGrid, wrapColumn } from "../viewer/grid-data.js";
 import { gridTextureWidth, renderPixels } from "../viewer/grid-renderer.js";
-import { activeCategoryCodes } from "../viewer/legend-model.js";
+import { activeCategoryCodes, makeModeDisplay } from "../viewer/legend-model.js";
 
 const meta = {
   width: 4,
@@ -12,6 +12,33 @@ const meta = {
 };
 const rows = Uint32Array.of(0, 2, 4);
 const runs = Uint32Array.of(2, 1, 4, 17, 1, 2, 4, 18);
+
+test("the legend sorts by name and keeps each entry's map codes and colors", () => {
+  const mode = {
+    legend: [
+      { id: 2, name: "Asia", color: [255, 180, 80], count: 2 },
+      { id: 10, name: "Arctic Ocean", color: null, count: 1 },
+    ],
+    entity_ids_in_map_code_order: [2, 2, 10],
+    unbuilt_cells: 0,
+  };
+  const config = {
+    categories: [
+      { id: 3, physical_class: "land" },
+      { id: 4, physical_class: "water" },
+      { id: 16, physical_class: "water" },
+    ],
+    water_rgb: [60, 98, 120],
+  };
+
+  const { items, palette } = makeModeDisplay(mode, config);
+  assert.deepEqual(items.map(({ name, codes }) => [name, codes]), [
+    ["Arctic Ocean", [16]],
+    ["Asia", [3, 4]],
+  ]);
+  assert.deepEqual(palette.get(3), mode.legend[0].color);
+  assert.deepEqual(palette.get(16), config.water_rgb);
+});
 
 test("native runs pick the correct cell on each side of a run boundary and the dateline", () => {
   validateGrid(meta, rows, runs);
