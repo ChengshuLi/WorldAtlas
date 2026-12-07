@@ -188,11 +188,10 @@ def _polygon_ring_arc(
     first, last = vertices
     if first == last or min(vertices) < 0 or max(vertices) >= len(ring) - 1:
         raise ValueError('arc_vertices requires two distinct zero-based ring vertices')
+    # Skip the repeated closing coordinate when the arc wraps through vertex zero.
     coordinates = (
         ring[first : last + 1] if first < last else ring[first:-1] + ring[: last + 1]
     )
-    # Validate the line we use. An unrelated crossing in the source ring can
-    # make the polygon invalid without affecting this part of its outline.
     line = cast(
         LineString,
         validate_geometry({'type': 'LineString', 'coordinates': coordinates}),
@@ -212,7 +211,8 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
             provider order, excluding its exterior.
 
     Returns:
-        The selected line in WGS84 degrees, closed when taken from a polygon ring.
+        The selected line in WGS84 degrees. Whole polygon rings are closed,
+        and selected arcs are open.
 
     Raises:
         ValueError: The feature or part cannot be selected as one line.
@@ -225,7 +225,10 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
     if 'arc_vertices' in selection:
         if not exterior and interior_ring is None:
             raise ValueError('arc_vertices requires exterior or interior_ring')
+        # Validate the extracted line. A crossing elsewhere in the polygon can
+        # leave this arc intact.
         return _polygon_ring_arc(geometry, interior_ring, selection['arc_vertices'])
+    # Whole-ring selection still requires a valid polygon.
     shape = validate_geometry(geometry)
     if exterior or interior_ring is not None:
         if not isinstance(shape, Polygon):
