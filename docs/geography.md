@@ -43,7 +43,7 @@ For island groups, use the geographic source to identify members and the physica
 
 Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Another worker must be able to reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
 
-1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. When a published polygon identifies a region, derive its label point with `selected_vector_features`. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction) · [Vector selections](../src/worldatlas/source_imports/vector/README.md#vector-selections)
+1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. Use a label point derived from a published polygon when it falls inside the intended piece of the division. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction) · [Vector selections](../src/worldatlas/source_imports/vector/README.md#vector-selections)
 
 2. **Place boundary coordinates by hand only when necessary.** Reserve manual drawing for required stretches that available sources and reproducible calculations cannot supply. Choose hand-entered coordinates directly from the evidence, cite it, and explain each choice.
 
