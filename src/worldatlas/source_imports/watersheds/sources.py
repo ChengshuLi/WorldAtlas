@@ -62,12 +62,15 @@ class VectorSelection(FileSelection):
 
 
 class VectorLine(VectorSelection, closed=True):
-    """Pick a line or polygon ring by its provider feature ID."""
+    """Pick a line, a polygon ring, or a ring arc by provider feature ID."""
 
     source_feature_id: NonEmptyText | int
     part: NotRequired[Annotated[int, Field(ge=0)]]
     exterior: NotRequired[bool]
     interior_ring: NotRequired[Annotated[int, Field(ge=0)]]
+    arc_vertices: NotRequired[
+        tuple[Annotated[int, Field(ge=0)], Annotated[int, Field(ge=0)]]
+    ]
 
 
 BasinIds = Annotated[list[NonEmptyText | int], Field(min_length=1)]
@@ -152,12 +155,59 @@ class IntersectionPoint(TypedDict, closed=True):
 type SourcePoint = CoordinatePoint | OsmNodePoint | LineVertexPoint | IntersectionPoint
 
 
+def _polygon_ring_arc(
+    geometry: dict[str, Any], interior_ring: int | None, vertices: tuple[int, int]
+) -> LineString:
+    """Read a polygon's original vertices as an open line in provider order.
+
+    Args:
+        geometry: WGS84 provider geometry after selecting any multipart component.
+        interior_ring: Zero-based hole index, or None for the exterior.
+        vertices: Inclusive zero-based start and end indices. A decreasing pair
+            wraps through vertex zero. The repeated closing vertex has no index.
+
+    Returns:
+        A simple open line in longitude and latitude degrees.
+
+    Raises:
+        ValueError: The selected geometry, ring, indices, or arc are invalid.
+    """
+    if geometry['type'] != 'Polygon':
+        raise ValueError('selecting a ring requires a polygon part')
+    rings = geometry['coordinates']
+    if not rings:
+        raise ValueError('arc_vertices requires a closed polygon ring')
+    ring_index = 0
+    if interior_ring is not None:
+        if not 0 <= interior_ring < len(rings) - 1:
+            raise ValueError('select a valid zero-based interior_ring')
+        ring_index = interior_ring + 1
+    ring = rings[ring_index]
+    if len(ring) < 4 or ring[0] != ring[-1]:
+        raise ValueError('arc_vertices requires a closed polygon ring')
+    first, last = vertices
+    if first == last or min(vertices) < 0 or max(vertices) >= len(ring) - 1:
+        raise ValueError('arc_vertices requires two distinct zero-based ring vertices')
+    coordinates = (
+        ring[first : last + 1] if first < last else ring[first:-1] + ring[: last + 1]
+    )
+    # Validate the line we use. An unrelated crossing in the source ring can
+    # make the polygon invalid without affecting this part of its outline.
+    line = cast(
+        LineString,
+        validate_geometry({'type': 'LineString', 'coordinates': coordinates}),
+    )
+    if line.is_closed or not line.is_simple:
+        raise ValueError('the selected polygon arc must be a simple open line')
+    return line
+
+
 def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> LineString:
-    """Extract the selected line or polygon ring from a provider geometry.
+    """Extract the selected line, ring, or ring arc from a provider geometry.
 
     Args:
         geometry: Original provider geometry in WGS84.
-        selection: Settings for choosing a multipart component or polygon ring.
+        selection: Settings for choosing a multipart component, ring or arc.
             Interior rings are numbered from zero in the selected polygon's
             provider order, excluding its exterior.
 
@@ -167,16 +217,21 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
     Raises:
         ValueError: The feature or part cannot be selected as one line.
     """
-    shape = validate_geometry(select_vector_part(geometry, selection.get('part')))
+    geometry = select_vector_part(geometry, selection.get('part'))
     exterior = selection.get('exterior', False)
     interior_ring = selection.get('interior_ring')
+    if exterior and interior_ring is not None:
+        raise ValueError('select either exterior or interior_ring')
+    if 'arc_vertices' in selection:
+        if not exterior and interior_ring is None:
+            raise ValueError('arc_vertices requires exterior or interior_ring')
+        return _polygon_ring_arc(geometry, interior_ring, selection['arc_vertices'])
+    shape = validate_geometry(geometry)
     if exterior or interior_ring is not None:
         if not isinstance(shape, Polygon):
             raise ValueError('selecting a ring requires a polygon part')
         if interior_ring is None:
             return LineString(shape.exterior.coords)
-        if exterior:
-            raise ValueError('select either exterior or interior_ring')
         if not 0 <= interior_ring < len(shape.interiors):
             raise ValueError('select a valid zero-based interior_ring')
         return LineString(shape.interiors[interior_ring].coords)
