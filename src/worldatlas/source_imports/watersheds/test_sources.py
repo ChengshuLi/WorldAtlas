@@ -74,6 +74,41 @@ class SourceGeometryTests(unittest.TestCase):
             read_line(sources, dict(selection, member='../source.geojson'))
         self.assertEqual(list(self.root.iterdir()), [archive])
 
+    def test_boundary_endpoints_read_vertices_from_a_section_and_a_reference_ring(self):
+        path = self.root / 'published.geojson'
+        geometries = [
+            {'type': 'LineString', 'coordinates': [[0, 0], [1, 0], [2, 0], [3, 0]]},
+            {'type': 'Polygon', 'coordinates': [[[2.5, 0], [3, 1], [2, 1], [2.5, 0]]]},
+        ]
+        path.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {}, 'geometry': geometry}
+            for geometry in geometries
+        ]}))
+        geometry, _ = construct_boundary(
+            {'provider': path},
+            line_selections={
+                'ridge': {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0},
+                'reference': {'source': 'provider', 'id_field': '@fid',
+                              'source_feature_id': 1, 'exterior': True},
+            },
+            sections=[{'line': 'ridge'}],
+            joins=[],
+            start={'line': 'ridge', 'vertex': 1},
+            end={'line': 'reference', 'vertex': 0},
+        )
+        self.assertEqual(geometry['coordinates'], [[1., 0.], [2., 0.], [2.5, 0.]])
+
+    def test_line_vertex_rejects_missing_lines_and_invalid_indices(self):
+        sources = Sources({})
+        lines = {'ridge': LineString([(0, 0), (1, 1)])}
+        for point, message in [
+            ({'line': 'unknown', 'vertex': 0}, "unknown line 'unknown'"),
+            ({'line': 'ridge', 'vertex': -1}, 'vertex -1 is out of range'),
+            ({'line': 'ridge', 'vertex': 2}, 'vertex 2 is out of range'),
+        ]:
+            with self.subTest(point=point), self.assertRaisesRegex(ValueError, message):
+                sources.resolve_recipe_point(point, lines)
+
     def test_network_reads_the_selected_pbf_or_xml_member_of_an_archive(self):
         archive = self.root / 'provider.zip'
         pbf = self.root / 'way.osm.pbf'

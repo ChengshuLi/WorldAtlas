@@ -31,13 +31,15 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 - `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions and supply known stream destinations.
 - `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
 - `joins`: geographic anchors for choosing actual intersections between sections.
-- `start` and `end`: the geographic points where the boundary begins and ends. Select coordinates, an OSM node, an intersection, or a divide corner.
+- `start` and `end`: the geographic points where the boundary begins and ends. Select coordinates, an OSM node, a named line vertex, an intersection, or a divide corner.
 
 When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
 
 For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. As with [selected vector features](../vector/README.md), use `@fid` for a native feature ID and specify `member` for a dataset inside a ZIP or `layer` for a named layer. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature.
 
 Set `exterior: true` to follow the outside ring of the selected polygon. To follow one hole, set `interior_ring` instead. For example, `"interior_ring": 0` selects the first hole in provider order. The exterior is excluded from that count. For a multipolygon, the ring index applies to the polygon selected by `part`.
+
+Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
 
 Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.
 

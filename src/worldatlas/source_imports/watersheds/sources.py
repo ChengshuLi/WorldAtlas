@@ -132,6 +132,13 @@ class OsmNodePoint(TypedDict, closed=True):
     node: NonEmptyText | int
 
 
+class LineVertexPoint(TypedDict, closed=True):
+    """Select a vertex by its zero-based index on a named line."""
+
+    line: NonEmptyText
+    vertex: Annotated[int, Field(ge=0)]
+
+
 class IntersectionPoint(TypedDict, closed=True):
     """Select the meeting point of two lines closest to a known location."""
 
@@ -139,7 +146,7 @@ class IntersectionPoint(TypedDict, closed=True):
     near: Position
 
 
-type SourcePoint = CoordinatePoint | OsmNodePoint | IntersectionPoint
+type SourcePoint = CoordinatePoint | OsmNodePoint | LineVertexPoint | IntersectionPoint
 
 
 def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> LineString:
@@ -368,20 +375,31 @@ class Sources:
         """Find the longitude and latitude of a point named in the recipe.
 
         Args:
-            specification: Coordinates such as ``{"point": [51.5, 46.8]}``,
-                an OSM point such as ``{"source": "river", "node": 42}``, or
-                two line names in ``intersection`` and a coordinate pair in ``near``.
-            lines: The drawn lines by recipe name, used for intersections.
+            specification: Literal coordinates, an OSM node, a named line and
+                zero-based vertex index, or an intersection of two lines.
+            lines: Resolved lines by recipe name, before boundary clipping.
 
         Returns:
             The selected longitude and latitude in degrees.
 
         Raises:
-            ValueError: The selection is unsupported, the PBF point is missing,
-                duplicated, or invalid, or the selected lines never meet.
+            ValueError: The selection is unsupported, a PBF point is missing,
+                duplicated, or invalid, a vertex reference is invalid, or the
+                selected lines never meet.
         """
         if 'point' in specification:
             longitude, latitude = specification['point']
+            return longitude, latitude
+        if 'vertex' in specification:
+            name = specification['line']
+            line = lines.get(name)
+            if line is None:
+                raise ValueError(f'unknown line {name!r} for vertex selection')
+            coordinates = line.coords
+            vertex = specification['vertex']
+            if not 0 <= vertex < len(coordinates):
+                raise ValueError(f'vertex {vertex} is out of range for line {name!r}')
+            longitude, latitude = coordinates[vertex]
             return longitude, latitude
         if 'node' in specification:
             source, node = specification['source'], str(specification['node'])
