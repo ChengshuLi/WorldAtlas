@@ -39,6 +39,8 @@ For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feat
 
 Set `exterior: true` to follow the outside ring of the selected polygon. To follow one hole, set `interior_ring` instead. For example, `"interior_ring": 0` selects the first hole in provider order. The exterior is excluded from that count. For a multipolygon, the ring index applies to the polygon selected by `part`.
 
+Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4 as a line. Indices are zero-based and inclusive. If the first index is higher, the selection wraps through vertex 0. The repeated closing coordinate has no separate index. The importer checks that the extracted arc is a simple open line, even if the original polygon crosses itself elsewhere. Whole-ring selections still require a valid polygon. Use the arc as a normal source line in `sections`.
+
 Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
 
 Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.

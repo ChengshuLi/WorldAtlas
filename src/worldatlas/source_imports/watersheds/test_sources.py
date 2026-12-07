@@ -13,7 +13,11 @@ from shapely.geometry import LineString, MultiPolygon, Point, box, mapping
 
 from worldatlas.source_imports.vector.features import read_provider_geometries
 from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
-from worldatlas.source_imports.watersheds.sources import SourceLine, Sources
+from worldatlas.source_imports.watersheds.sources import (
+    SourceLine,
+    Sources,
+    _select_vector_line,
+)
 
 
 def read_line(sources: Sources, selection: SourceLine) -> LineString:
@@ -251,6 +255,77 @@ class SourceGeometryTests(unittest.TestCase):
             end={'point': (1., 2.)},
         )
         self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
+
+    def test_boundary_joins_published_arc_from_a_self_intersecting_polygon(self):
+        path = self.root / 'provider.geojson'
+        ring = [[0, 0], [4, 0], [4, 4], [0, 4], [4, 1], [0, 1], [0, 0]]
+        geometries = {
+            'polygon': {'type': 'Polygon', 'coordinates': [ring]},
+            'entry': {'type': 'LineString', 'coordinates': [[-1, 0], [0, 0]]},
+            'exit': {'type': 'LineString', 'coordinates': [[4, 4], [5, 4]]},
+        }
+        path.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {'id': name}, 'geometry': geometry}
+            for name, geometry in geometries.items()
+        ]}))
+        lines = {
+            name: {'source': 'provider', 'id_field': 'id', 'source_feature_id': name}
+            for name in geometries
+        }
+        lines['polygon']['exterior'] = True
+        with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
+            read_line(Sources({'provider': path}), lines['polygon'])
+        lines['polygon']['arc_vertices'] = (0, 2)
+        geometry, report = construct_boundary(
+            {'provider': path},
+            line_selections=lines,
+            sections=[{'line': 'entry'}, {'line': 'polygon'}, {'line': 'exit'}],
+            joins=[{'near': (0., 0.)}, {'near': (4., 4.)}],
+            start={'line': 'entry', 'vertex': 0},
+            end={'line': 'exit', 'vertex': 1},
+        )
+        self.assertEqual(report['joins'], [[0., 0.], [4., 4.]])
+        self.assertEqual(geometry['coordinates'], [[-1, 0], *ring[:3], [5, 4]])
+        with self.assertRaisesRegex(ValueError, 'simple open line'):
+            read_line(Sources({'provider': path}), dict(lines['polygon'], arc_vertices=(1, 4)))
+
+    def test_published_arc_wraps_through_vertex_zero_of_a_selected_hole(self):
+        path = self.root / 'provider.geojson'
+        path.write_text(json.dumps({'type': 'MultiPolygon', 'coordinates': [
+            [[[20, 20], [21, 20], [21, 21], [20, 20]]],
+            [
+                [[0, 0], [8, 8], [0, 8], [8, 0], [0, 0]],
+                [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
+            ],
+        ]}))
+        selection = {
+            'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
+            'part': 1, 'interior_ring': 0, 'arc_vertices': (3, 1),
+        }
+        sources = Sources({'provider': path})
+        self.assertEqual(list(read_line(sources, selection).coords), [(1, 2), (1, 1), (2, 1)])
+        for index in (-1, 1):
+            with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'zero-based interior_ring'):
+                read_line(sources, dict(selection, interior_ring=index))
+
+    def test_published_arc_requires_a_ring_and_distinct_vertex_indices(self):
+        ring = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+        polygon = {'type': 'Polygon', 'coordinates': [ring]}
+        selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0}
+        with self.assertRaisesRegex(ValueError, 'requires exterior or interior_ring'):
+            _select_vector_line(polygon, dict(selection, arc_vertices=(0, 2)))
+        selection['exterior'] = True
+        for indices in ((0, 0), (-1, 2), (0, 4)):
+            with self.subTest(indices=indices), self.assertRaisesRegex(ValueError, 'distinct zero-based'):
+                _select_vector_line(polygon, dict(selection, arc_vertices=indices))
+        for rings in ([], [ring[:3]], [ring[:-1]]):
+            with self.subTest(rings=rings), self.assertRaisesRegex(ValueError, 'closed polygon ring'):
+                _select_vector_line(dict(polygon, coordinates=rings), dict(selection, arc_vertices=(0, 2)))
+        with self.assertRaisesRegex(ValueError, 'requires a polygon part'):
+            _select_vector_line({'type': 'LineString', 'coordinates': ring}, dict(selection, arc_vertices=(0, 2)))
+        ring_with_loop = [*ring[:2], ring[2], ring[0], ring[3], ring[0]]
+        with self.assertRaisesRegex(ValueError, 'simple open line'):
+            _select_vector_line(dict(polygon, coordinates=[ring_with_loop]), dict(selection, arc_vertices=(0, 3)))
 
     def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):
         path = self.root / 'basins.geojson'

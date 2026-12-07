@@ -330,6 +330,22 @@ class DatabaseContractTests(unittest.TestCase):
                 })
                 self.check(method, arguments, expected)
 
+    def test_watershed_arc_vertices_requires_two_nonnegative_integers(self):
+        method = "watershed_boundary"
+        line = dict(source="raw", id_field="id", source_feature_id="area", exterior=True)
+        for vertices, expected in (
+            ([0, 2], True),
+            ([2, 0], True),
+            ([0], False),
+            ([0, 1, 2], False),
+            ([-1, 2], False),
+            ([0, "2"], False),
+        ):
+            with self.subTest(vertices=vertices):
+                self.check(method, dict(ARGUMENTS[method], lines={
+                    "rim": dict(line, arc_vertices=vertices),
+                }), expected)
+
     def test_vector_interior_point_accepts_only_an_optional_polygon_part_index(self):
         method = "selected_vector_features"
         arguments = ARGUMENTS[method]
