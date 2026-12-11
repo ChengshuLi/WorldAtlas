@@ -7,10 +7,10 @@ import threading
 import time
 import uuid
 from collections.abc import Generator, Iterable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Self, TypedDict
+from typing import Any, Literal, Protocol, Self, TypedDict
 
 from worldatlas.map_build.execution.control import emit_progress
 from worldatlas.map_build.execution.journal import (
@@ -19,11 +19,29 @@ from worldatlas.map_build.execution.journal import (
     journal_anchor,
     read_journal_for_resume,
 )
-from worldatlas.shared.files import write_bytes_atomic
+from worldatlas.shared.files import JSONValue, write_bytes_atomic
 
 TIMING_LOG = "timing-events.jsonl"
 
 type TimingKind = Literal["processing", "download", "wall"]
+
+
+class CheckpointTiming(Protocol):
+    """Record and seal the timing of checkpointed work."""
+
+    def event(self, value: dict[str, JSONValue]) -> None:
+        """Append an event to the active build attempt."""
+        ...
+
+    def anchor(self) -> JournalAnchor:
+        """Identify a verified prefix of the timing journal."""
+        ...
+
+    def measure(
+        self, stage_name: str, work_name: str, *, timing_kind: TimingKind = "processing"
+    ) -> AbstractContextManager[None]:
+        """Record a checkpoint's start and completion."""
+        ...
 
 
 class InterruptedInterval(TypedDict):

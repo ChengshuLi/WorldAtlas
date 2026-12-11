@@ -408,7 +408,7 @@ class Pipeline:
             if (division / "report.json").is_file():
                 reusable_division = division
         operation = HierarchyDivision(
-            self.selection["geography"],
+            self.selection["geography"]["entities"],
             self.grid,
             physical,
             self.out / "division",

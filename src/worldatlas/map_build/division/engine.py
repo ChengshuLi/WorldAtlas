@@ -46,10 +46,10 @@ from worldatlas.map_build.execution.control import (
     run_independent_tasks,
 )
 from worldatlas.map_build.execution.runtime import Checkpoints
-from worldatlas.map_build.execution.timing import Timing
+from worldatlas.map_build.execution.timing import CheckpointTiming
 from worldatlas.map_build.inputs.selection_types import (
     EligibleClass,
-    GeographicSelection,
+    GeographicEntity,
     PhysicalClass,
     RuleOperation,
 )
@@ -313,18 +313,18 @@ class ParentDivision:
 
     def __init__(
         self,
-        geography: GeographicSelection,
+        entities: Sequence[GeographicEntity],
         parent_id: int,
         grid: Grid,
         full_physical_grid_directory: Path | str,
         calculation_directory: Path | str,
         *,
-        available_division_workers: threading.BoundedSemaphore,
+        division_workers: int,
         compiled: CompiledDivision,
         shared_reuse_inputs: DivisionReuseInputs,
         saved_rule_group_receipts: Mapping[str, RuleGroupReceipt],
         checkpoints: Checkpoints,
-        timing: Timing,
+        timing: CheckpointTiming,
         get_physical_shore_geometry: Callable[[], ShoreGeometry],
         empty_ownership_directory: Path,
         temporary_directory: Path,
@@ -334,13 +334,13 @@ class ParentDivision:
         """Prepare the grids and rule state for dividing one parent.
 
         Args:
-            geography: Saved geographic selection, including the entity hierarchy.
+            entities: Saved geographic entities and their parents.
             parent_id: ID of the entity whose cells will be divided.
             grid: Shared map dimensions and cell coordinates.
             full_physical_grid_directory: Land and water row files for the whole map.
             calculation_directory: Where this parent saves rule claims and group grids, such
                 as ``division/parent-2/calculation`` within a build.
-            available_division_workers: Shared slots this parent can borrow for rules.
+            division_workers: Maximum number of independent rules to run together.
             compiled: Direct children by ID and the rules that assign cells to them.
             shared_reuse_inputs: Physical grid, membership and child information
                 that every group must match to reuse saved work.
@@ -373,7 +373,7 @@ class ParentDivision:
                 for child_id, child in self.children_by_id.items()
             }
         )
-        self.available_division_workers = available_division_workers
+        self.division_workers = division_workers
         self.calculation_directory = Path(calculation_directory)
         self.calculation_directory.mkdir(exist_ok=True)
         self.full_physical_grid_directory = Path(full_physical_grid_directory)
@@ -401,9 +401,7 @@ class ParentDivision:
         try:
             if membership_directory is None:
                 parent_entity = next(
-                    entity
-                    for entity in geography["entities"]
-                    if entity["id"] == parent_id
+                    entity for entity in entities if entity["id"] == parent_id
                 )
                 if parent_entity["parent_id"] is not None:
                     raise ValueError(
@@ -764,16 +762,7 @@ class ParentDivision:
             )
 
         tasks = [partial(prepare_claim, rule) for rule in rules]
-        # The parent already holds one slot. Borrow only idle slots, so
-        # siblings never wait for one another while expanding their rule groups.
-        with ExitStack() as borrowed_workers:
-            rule_workers = 1
-            while rule_workers < len(tasks) and self.available_division_workers.acquire(
-                blocking=False
-            ):
-                borrowed_workers.callback(self.available_division_workers.release)
-                rule_workers += 1
-            return dict(run_independent_tasks(tasks, rule_workers))
+        return dict(run_independent_tasks(tasks, self.division_workers))
 
     def merge_group_claims(
         self, name: str, snapshot: Path, claim_receipts: Mapping[str, OwnershipReceipt]

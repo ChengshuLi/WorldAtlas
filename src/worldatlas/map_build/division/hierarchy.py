@@ -4,8 +4,9 @@ import hashlib
 import shutil
 import threading
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from typing import NotRequired, TypedDict
@@ -36,9 +37,10 @@ from worldatlas.map_build.execution.control import (
     check_cancelled,
     run_independent_tasks,
 )
+from worldatlas.map_build.execution.process_work import run_in_process
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins
-from worldatlas.map_build.execution.timing import Timing
-from worldatlas.map_build.inputs.selection_types import GeographicSelection
+from worldatlas.map_build.execution.timing import CheckpointTiming
+from worldatlas.map_build.inputs.selection_types import GeographicEntity
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -318,7 +320,7 @@ class HierarchyDivision:
 
     def __init__(
         self,
-        geography: GeographicSelection,
+        entities: Sequence[GeographicEntity],
         grid: Grid,
         physical: Path | str,
         directory: Path | str,
@@ -326,13 +328,14 @@ class HierarchyDivision:
         division_workers: int,
         compiled_divisions: dict[int, CompiledDivision],
         checkpoints: Checkpoints,
-        timing: Timing,
+        timing: CheckpointTiming,
         reuse: Path | str | None = None,
+        empty_ownership: Path | None = None,
     ) -> None:
         """Prepare the hierarchy, work directory, and optional reuse settings.
 
         Args:
-            geography: Frozen geographic rules, entities and features.
+            entities: Frozen geographic entities and their parents.
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
@@ -341,12 +344,12 @@ class HierarchyDivision:
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.
             reuse: Directory containing earlier division results.
+            empty_ownership: Starting grid already prepared by the build process.
         """
-        self.geography, self.grid, self.physical = geography, grid, Path(physical)
+        self.entities, self.grid, self.physical = entities, grid, Path(physical)
         self.division_directory = Path(directory)
         self.division_directory.mkdir(exist_ok=True)
         self.division_workers = division_workers
-        self.available_division_workers = threading.BoundedSemaphore(division_workers)
         self.checkpoints = checkpoints
         self.timing = timing
         self.files = checkpoints.files
@@ -356,8 +359,7 @@ class HierarchyDivision:
         )
         self._physical_shore_geometry = None
         self._physical_shore_lock = threading.Lock()
-        self._empty_ownership_directory: Path | None = None
-        self._empty_ownership_lock = threading.Lock()
+        self._empty_ownership_directory = empty_ownership
 
     def get_physical_shore_geometry(self) -> ShoreGeometry:
         """Find the whole map's land cells that share an edge with water.
@@ -382,18 +384,16 @@ class HierarchyDivision:
         Returns:
             Directory containing the compact, empty starting ownership grid.
         """
-        # Several parents may need this checkpoint at the same time.
-        with self._empty_ownership_lock:
-            if self._empty_ownership_directory is None:
-                directory = self.division_directory / "empty"
-                self.run_checkpointed_task(
-                    "empty-ownership",
-                    partial(write_layer, directory, self.grid, ()),
-                    [],
-                    [directory],
-                )
-                self._empty_ownership_directory = directory
-            return self._empty_ownership_directory
+        if self._empty_ownership_directory is None:
+            directory = self.division_directory / "empty"
+            self.run_checkpointed_task(
+                "empty-ownership",
+                partial(write_layer, directory, self.grid, ()),
+                [],
+                [directory],
+            )
+            self._empty_ownership_directory = directory
+        return self._empty_ownership_directory
 
     def get_or_build_parent_mask(
         self,
@@ -550,12 +550,12 @@ class HierarchyDivision:
                 "sha256": definition_sha256,
             }
             parent_division = ParentDivision(
-                self.geography,
+                self.entities,
                 parent_id,
                 self.grid,
                 self.physical,
                 parent_division_directory / "calculation",
-                available_division_workers=self.available_division_workers,
+                division_workers=self.division_workers,
                 compiled=compiled_division,
                 shared_reuse_inputs=shared_reuse_inputs,
                 saved_rule_group_receipts=saved_rule_group_receipts,
@@ -649,7 +649,7 @@ class HierarchyDivision:
             output and reuse details.
         """
         parent_receipts: dict[str, ParentDivisionReceipt] = {}
-        entities_by_id = {entity["id"]: entity for entity in self.geography["entities"]}
+        entities_by_id = {entity["id"]: entity for entity in self.entities}
         depth_by_parent: dict[int, int] = {}
         parents_by_depth: defaultdict[int, list[tuple[int, int | None]]] = defaultdict(
             list
@@ -661,35 +661,44 @@ class HierarchyDivision:
             depth_by_parent[parent_id] = depth
             parents_by_depth[depth].append((parent_id, ancestor_id))
 
-        def divide_parent(
-            parent_id: int, ancestor_receipt: ParentDivisionReceipt | None
-        ) -> ParentDivisionReceipt:
-            """Divide a ready parent using one worker slot.
-
-            Args:
-                parent_id: Parent whose cells will be divided.
-                ancestor_receipt: Finished ancestor grid, or None for World.
-
-            Returns:
-                Verified receipt for the completed parent division.
-            """
-            with self.available_division_workers:
-                check_cancelled()
-                return self.divide_or_reuse_parent(
-                    parent_id, self.compiled_divisions[parent_id], ancestor_receipt
-                )
-
         for parents in parents_by_depth.values():
             # Every ancestor at this level already has a stable receipt.
-            tasks = [
-                partial(
-                    divide_parent,
+            inputs = [
+                (
                     parent_id,
+                    self.compiled_divisions[parent_id],
                     None if ancestor_id is None else parent_receipts[str(ancestor_id)],
                 )
                 for parent_id, ancestor_id in parents
             ]
-            results = run_independent_tasks(tasks, self.division_workers)
+            if self.division_workers == 1 or len(inputs) == 1:
+                results = [self.divide_or_reuse_parent(*request) for request in inputs]
+            else:
+                # Prepare the one checkpoint shared by otherwise independent parents.
+                empty = self.empty_ownership_directory
+                tasks = [
+                    partial(
+                        run_in_process,
+                        ParentDivisionTask(
+                            entities=self.entities,
+                            grid=self.grid,
+                            physical=self.physical,
+                            division_directory=self.division_directory,
+                            checkpoint_root=self.checkpoints.root,
+                            attempt=self.checkpoints.build_attempt_id,
+                            empty_ownership=empty,
+                            parent_id=parent_id,
+                            division=division,
+                            ancestor=ancestor,
+                            previous=self.previous_run_parent_receipts.get(
+                                str(parent_id)
+                            ),
+                        ).run,
+                        self.timing,
+                    )
+                    for parent_id, division, ancestor in inputs
+                ]
+                results = run_independent_tasks(tasks, self.division_workers)
             parent_receipts.update(
                 (str(parent_id), receipt)
                 for (parent_id, _), receipt in zip(parents, results, strict=True)
@@ -706,3 +715,46 @@ class HierarchyDivision:
                 },
             )
         return division_report
+
+
+@dataclass(frozen=True, slots=True)
+class ParentDivisionTask:
+    """Pass one parent's saved inputs and output paths to its interpreter."""
+
+    entities: Sequence[GeographicEntity]
+    grid: Grid
+    physical: Path
+    division_directory: Path
+    checkpoint_root: Path
+    attempt: str
+    empty_ownership: Path
+    parent_id: int
+    division: CompiledDivision
+    ancestor: ParentDivisionReceipt | None
+    previous: ParentDivisionReceipt | None
+
+    def run(self, timing: CheckpointTiming) -> ParentDivisionReceipt:
+        """Produce a parent receipt using the build's checkpoint and journal paths.
+
+        Args:
+            timing: Recorder supplied by the process that manages this build.
+
+        Returns:
+            The verified ownership receipt for this parent.
+        """
+        hierarchy = HierarchyDivision(
+            self.entities,
+            self.grid,
+            self.physical,
+            self.division_directory,
+            division_workers=1,
+            compiled_divisions={self.parent_id: self.division},
+            checkpoints=Checkpoints(self.checkpoint_root, self.attempt),
+            timing=timing,
+            empty_ownership=self.empty_ownership,
+        )
+        if self.previous is not None:
+            hierarchy.previous_run_parent_receipts[str(self.parent_id)] = self.previous
+        return hierarchy.divide_or_reuse_parent(
+            self.parent_id, self.division, self.ancestor
+        )

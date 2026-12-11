@@ -33,6 +33,7 @@ from worldatlas.map_build.division.engine import (
     water_phase_rule_groups,
 )
 from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
+from worldatlas.map_build.execution.process_work import run_in_process
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
@@ -106,7 +107,7 @@ class HierarchyTests(unittest.TestCase):
             file_checksums=SimpleNamespace(row_streams=lambda _: []),
             membership_directory=None,
             calculation_directory=Path("."),
-            available_division_workers=threading.BoundedSemaphore(0),
+            division_workers=1,
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -134,7 +135,7 @@ class HierarchyTests(unittest.TestCase):
             file_checksums=SimpleNamespace(row_streams=lambda _: []),
             membership_directory=None,
             calculation_directory=Path("."),
-            available_division_workers=threading.BoundedSemaphore(1),
+            division_workers=2,
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -145,7 +146,6 @@ class HierarchyTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "invalid geography"),
         ):
             ParentDivision.prepare_group_claims(context, rules, None, {}, {})
-        self.assertTrue(context.available_division_workers.acquire(blocking=False))
 
     def test_coastal_rule_leaves_water_for_later_rules_when_no_shore_can_own_it(self):
         grid = Grid(24, 12, 15)
@@ -186,7 +186,7 @@ class HierarchyTests(unittest.TestCase):
                 ((y, [(0, 12, 17), (12, 24, 1)]) for y in range(grid.height)),
             )
             built = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 root / "physical",
                 root / "division",
@@ -201,7 +201,7 @@ class HierarchyTests(unittest.TestCase):
 
             geography["rules"][1]["coastal_band_metres"] = 0
             smaller_band = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 root / "physical",
                 root / "smaller-band",
@@ -221,7 +221,7 @@ class HierarchyTests(unittest.TestCase):
                 ((y, [(0, grid.width, 17)]) for y in range(grid.height)),
             )
             all_land = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 root / "all-land",
                 root / "all-land-division",
@@ -238,7 +238,7 @@ class HierarchyTests(unittest.TestCase):
             geography["rule_targets"].pop()
             with self.assertRaisesRegex(ValueError, "no eligible reference shores"):
                 HierarchyDivision(
-                    geography,
+                    geography["entities"],
                     grid,
                     root / "physical",
                     root / "unbounded",
@@ -276,7 +276,7 @@ class HierarchyTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(ValueError, "unassigned geographic cell 1,0"):
                 HierarchyDivision(
-                    geo,
+                    geo["entities"],
                     grid,
                     root / "physical",
                     root / "division",
@@ -329,7 +329,7 @@ class HierarchyTests(unittest.TestCase):
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
             first = HierarchyDivision(
-                geo,
+                geo["entities"],
                 grid,
                 root / "physical",
                 root / "first",
@@ -341,7 +341,7 @@ class HierarchyTests(unittest.TestCase):
                 dict(rule_id="water", feature_id="reference", role="connected_to")
             )
             second = HierarchyDivision(
-                geo,
+                geo["entities"],
                 grid,
                 root / "physical",
                 root / "second",
@@ -380,7 +380,7 @@ class HierarchyTests(unittest.TestCase):
                 )
             geo["rules"][0]["unassigned_only"] = True
             third = HierarchyDivision(
-                geo,
+                geo["entities"],
                 grid,
                 root / "physical",
                 root / "third",
@@ -397,7 +397,7 @@ class HierarchyTests(unittest.TestCase):
             # the unchanged water group, so its old output cannot be reused.
             geo["rule_targets"][0]["entity_id"] = 102
             fourth = HierarchyDivision(
-                geo,
+                geo["entities"],
                 grid,
                 root / "physical",
                 root / "fourth",
@@ -418,7 +418,7 @@ class HierarchyTests(unittest.TestCase):
             geo["rule_targets"][-1]["entity_id"] = 808
             with self.assertRaisesRegex(ValueError, "ownership conflict"):
                 HierarchyDivision(
-                    geo,
+                    geo["entities"],
                     grid,
                     root / "physical",
                     root / "conflict",
@@ -437,7 +437,7 @@ class HierarchyTests(unittest.TestCase):
             claim_report.write_bytes(claim_report.read_bytes() + b"\n")
             with self.assertRaisesRegex(ValueError, "checkpoint/input hash mismatch"):
                 HierarchyDivision(
-                    geo,
+                    geo["entities"],
                     grid,
                     root / "physical",
                     root / "corrupt-claim",
@@ -532,7 +532,7 @@ class HierarchyTests(unittest.TestCase):
             )
             compiled = RuleIndex(geography).compile_divisions()
             serial = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 physical,
                 root / "serial",
@@ -541,7 +541,7 @@ class HierarchyTests(unittest.TestCase):
                 **self.checkpoint_arguments(root / "serial"),
             ).run()
             parallel_division = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 physical,
                 root / "parallel",
@@ -552,20 +552,46 @@ class HierarchyTests(unittest.TestCase):
             divide = parallel_division.divide_or_reuse_parent
             siblings = threading.Barrier(2)
 
-            def observe(parent, compiled_division, ancestor):
-                if parent in (101, 102):
-                    self.assertTrue((root / "parallel/parent-0/result.json").is_file())
-                    siblings.wait(timeout=5)
-                elif parent == 201:
+            def observe_process(operation, timing):
+                self.assertTrue((root / "parallel/parent-0/result.json").is_file())
+                siblings.wait(timeout=5)
+                return run_in_process(operation, timing)
+
+            def observe_parent(parent, compiled_division, ancestor):
+                if parent == 201:
                     for sibling in (101, 102):
                         receipt = root / f"parallel/parent-{sibling}/result.json"
                         self.assertTrue(receipt.is_file())
                 return divide(parent, compiled_division, ancestor)
 
-            with patch.object(
-                parallel_division, "divide_or_reuse_parent", side_effect=observe
+            with (
+                patch.object(
+                    parallel_division,
+                    "divide_or_reuse_parent",
+                    side_effect=observe_parent,
+                ),
+                patch(
+                    "worldatlas.map_build.division.hierarchy.run_in_process",
+                    side_effect=observe_process,
+                ),
             ):
                 parallel = parallel_division.run()
+            for receipt in parallel_division.checkpoints.verify_resume_journal():
+                parallel_division.checkpoints.verify_checkpoint_files(receipt)
+
+            reuse = HierarchyDivision(
+                geography["entities"],
+                grid,
+                physical,
+                root / "parallel-reuse",
+                division_workers=2,
+                compiled_divisions=compiled,
+                reuse=root / "parallel",
+                **self.checkpoint_arguments(root / "parallel-reuse"),
+            ).run()
+            self.assertTrue(
+                all(receipt["reused"] for receipt in reuse["parents"].values())
+            )
             self.assertEqual(list(parallel["parents"]), ["0", "101", "102", "201"])
             for name in ("rows.u32le", "runs.u32le"):
                 self.assertEqual(
@@ -642,12 +668,12 @@ class HierarchyTests(unittest.TestCase):
                 ValueError, "requires inherited parent membership"
             ):
                 ParentDivision(
-                    geography,
+                    geography["entities"],
                     101,
                     grid,
                     root / "physical",
                     root / "no-membership",
-                    available_division_workers=threading.BoundedSemaphore(0),
+                    division_workers=1,
                     compiled=RuleIndex(geography).compile(101),
                     shared_reuse_inputs={"land_owner_order": [303, 404]},
                     saved_rule_group_receipts={},
@@ -657,12 +683,12 @@ class HierarchyTests(unittest.TestCase):
                     **self.checkpoint_arguments(root / "no-membership"),
                 )
             parent = ParentDivision(
-                geography,
+                geography["entities"],
                 0,
                 grid,
                 root / "physical",
                 root / "parent",
-                available_division_workers=threading.BoundedSemaphore(0),
+                division_workers=1,
                 compiled=RuleIndex(geography).compile(0),
                 shared_reuse_inputs={"land_owner_order": [101]},
                 saved_rule_group_receipts={},
@@ -678,7 +704,7 @@ class HierarchyTests(unittest.TestCase):
             finally:
                 parent.close()
             build = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 root / "physical",
                 root / "division",
@@ -753,7 +779,7 @@ class HierarchyTests(unittest.TestCase):
                 "worldatlas.map_build.core.layers.write_run_rows", write_full_height
             ):
                 full_height = HierarchyDivision(
-                    geography,
+                    geography["entities"],
                     grid,
                     root / "physical",
                     root / "full-height",
@@ -787,7 +813,7 @@ class HierarchyTests(unittest.TestCase):
             # same exact cells. The child's previous assignment remains valid.
             geography["rules"][0]["unassigned_only"] = True
             changed_build = HierarchyDivision(
-                geography,
+                geography["entities"],
                 grid,
                 root / "physical",
                 root / "changed",
@@ -821,7 +847,7 @@ class HierarchyTests(unittest.TestCase):
             root = Path(temp)
             with self.assertRaisesRegex(ValueError, "no geographic division selected"):
                 HierarchyDivision(
-                    geography,
+                    geography["entities"],
                     Grid(24, 12, 15),
                     root / "physical",
                     root / "division",
@@ -904,7 +930,9 @@ class HierarchyTests(unittest.TestCase):
                     id=ident,
                     geometry=dict(
                         type="Polygon",
-                        coordinates=[[[west, 0], [east, 0], [east, 15], [west, 15], [west, 0]]],
+                        coordinates=[
+                            [[west, 0], [east, 0], [east, 15], [west, 15], [west, 0]]
+                        ],
                     ),
                 )
             )
@@ -930,13 +958,18 @@ class HierarchyTests(unittest.TestCase):
                     id=reference_id,
                     geometry=dict(
                         type="Point",
-                        coordinates=[float(grid.longitude(column)), float(grid.latitude(5))],
+                        coordinates=[
+                            float(grid.longitude(column)),
+                            float(grid.latitude(5)),
+                        ],
                     ),
                 )
             )
             geo["rule_features"].append(
                 dict(
-                    rule_id="remaining-land", feature_id=reference_id, role="distance_reference"
+                    rule_id="remaining-land",
+                    feature_id=reference_id,
+                    role="distance_reference",
                 )
             )
         geo["rules"].append(
@@ -976,7 +1009,7 @@ class HierarchyTests(unittest.TestCase):
 
             def build(directory, *, reuse=None):
                 return HierarchyDivision(
-                    geo,
+                    geo["entities"],
                     grid,
                     root / "physical",
                     directory,

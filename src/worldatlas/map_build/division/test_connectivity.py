@@ -4,7 +4,6 @@ import tempfile
 import unittest
 from contextlib import closing, contextmanager
 from pathlib import Path
-from threading import BoundedSemaphore
 
 import numpy as np
 
@@ -80,12 +79,12 @@ class ConnectedScopes(unittest.TestCase):
             closing(Timing(root / "timing-events.jsonl")) as timing,
             closing(
                 ParentDivision(
-                    geo,
+                    geo["entities"],
                     0,
                     grid,
                     root / "physical",
                     root / "calculation",
-                    available_division_workers=BoundedSemaphore(0),
+                    division_workers=1,
                     compiled=RuleIndex(geo).compile(0),
                     shared_reuse_inputs={"land_owner_order": [101, 807]},
                     saved_rule_group_receipts={},

@@ -26,7 +26,12 @@ from pyproj import datadir
 from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
 from worldatlas.map_build.execution.journal import JournalAnchor, verify_anchor
-from worldatlas.map_build.execution.timing import TIMING_LOG, Timing, TimingKind
+from worldatlas.map_build.execution.timing import (
+    TIMING_LOG,
+    CheckpointTiming,
+    Timing,
+    TimingKind,
+)
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -502,7 +507,7 @@ class Checkpoints:
         group: str,
         operation: Callable[[], Result],
         *,
-        timing: Timing,
+        timing: CheckpointTiming,
         inputs: Iterable[FilePin],
         outputs: Iterable[Path | str],
         timing_kind: TimingKind = "processing",
