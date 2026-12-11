@@ -6,9 +6,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from contextvars import copy_context
 from functools import cached_property, partial
 from pathlib import Path
 from typing import TypedDict, cast
@@ -43,7 +41,10 @@ from worldatlas.map_build.division.shores import (
     OwnedShoreRuns,
     ShoreGeometry,
 )
-from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
+from worldatlas.map_build.execution.control import (
+    check_cancelled,
+    run_independent_tasks,
+)
 from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.inputs.selection_types import (
@@ -318,7 +319,7 @@ class ParentDivision:
         full_physical_grid_directory: Path | str,
         calculation_directory: Path | str,
         *,
-        division_workers: int,
+        available_division_workers: threading.BoundedSemaphore,
         compiled: CompiledDivision,
         shared_reuse_inputs: DivisionReuseInputs,
         saved_rule_group_receipts: Mapping[str, RuleGroupReceipt],
@@ -339,7 +340,7 @@ class ParentDivision:
             full_physical_grid_directory: Land and water row files for the whole map.
             calculation_directory: Where this parent saves rule claims and group grids, such
                 as ``division/parent-2/calculation`` within a build.
-            division_workers: Maximum number of rules to run at once in a group.
+            available_division_workers: Shared slots this parent can borrow for rules.
             compiled: Direct children by ID and the rules that assign cells to them.
             shared_reuse_inputs: Physical grid, membership and child information
                 that every group must match to reuse saved work.
@@ -372,7 +373,7 @@ class ParentDivision:
                 for child_id, child in self.children_by_id.items()
             }
         )
-        self.division_workers = division_workers
+        self.available_division_workers = available_division_workers
         self.calculation_directory = Path(calculation_directory)
         self.calculation_directory.mkdir(exist_ok=True)
         self.full_physical_grid_directory = Path(full_physical_grid_directory)
@@ -713,90 +714,66 @@ class ParentDivision:
             compact_json_bytes(starting_inputs)
         ).hexdigest()
 
-        failure = None
-        failure_lock = threading.Lock()
-        with (
-            cancellation_context() as cancelled,
-            ThreadPoolExecutor(max_workers=self.division_workers) as executor,
-        ):
+        def prepare_claim(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
+            """Reuse or compute a single rule's claim layer.
 
-            def run(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
-                """Prepare one rule's claims and request cancellation if it fails.
+            Args:
+                rule: Rule to apply against the group's starting ownership.
 
-                Args:
-                    rule: Compiled geographic rule.
+            Returns:
+                Rule ID and its claim layer receipt.
+            """
+            rule_id = rule["id"]
+            rule_inputs = {
+                "starting_inputs_sha256": starting_inputs_sha256,
+                "rules": [rule],
+            }
+            rule_definition_sha256 = hashlib.sha256(
+                compact_json_bytes(rule_inputs)
+            ).hexdigest()
+            saved_claim = saved_claims.get(rule_id)
+            # Even if the group needs a new merge, reuse this rule's claims
+            # when its own definition and the group's starting state match.
+            if (
+                saved_claim is not None
+                and saved_claim["definition_sha256"] == rule_definition_sha256
+            ):
+                # Keep the earlier build's receipt intact. The merge
+                # will verify its files before reading the claims.
+                receipt = saved_claim.copy()
+                receipt["reused"] = True
+                return rule_id, receipt
 
-                Returns:
-                    Rule ID and the receipt for its claim layer.
-                """
-                nonlocal failure
-                check_cancelled()
-                rule_id = rule["id"]
-                try:
-                    rule_inputs = {
-                        "starting_inputs_sha256": starting_inputs_sha256,
-                        "rules": [rule],
-                    }
-                    rule_definition_sha256 = hashlib.sha256(
-                        compact_json_bytes(rule_inputs)
-                    ).hexdigest()
-                    saved_claim = saved_claims.get(rule_id)
-                    # Even if the group needs a new merge, reuse this rule's claims
-                    # when its own definition and the group's starting state match.
-                    if (
-                        saved_claim is not None
-                        and saved_claim["definition_sha256"] == rule_definition_sha256
-                    ):
-                        # Keep the earlier build's receipt intact. The merge
-                        # will verify its files before reading the claims.
-                        receipt = saved_claim.copy()
-                        receipt["reused"] = True
-                        return rule_id, receipt
+            # Resume may already have a completed checkpoint for this rule.
+            directory = rule_directory(self.calculation_directory, rule_id)
+            result = self.run_checkpointed_task(
+                directory.name,
+                partial(execute_rule, self, rule, snapshot, directory),
+                [directory],
+                inputs=inputs,
+            )
+            claim_directory = Path(result["directory"])
+            return rule_id, OwnershipReceipt(
+                directory=str(claim_directory),
+                definition_sha256=rule_definition_sha256,
+                outputs=[
+                    *self.file_checksums.row_streams(claim_directory),
+                    self.file_checksums.pin(claim_directory / "report.json"),
+                ],
+                reused=False,
+            )
 
-                    # Resume may already have a completed checkpoint for this rule.
-                    directory = rule_directory(self.calculation_directory, rule_id)
-                    result = self.run_checkpointed_task(
-                        directory.name,
-                        partial(execute_rule, self, rule, snapshot, directory),
-                        [directory],
-                        inputs=inputs,
-                    )
-                    claim_directory = Path(result["directory"])
-                    return rule_id, OwnershipReceipt(
-                        directory=str(claim_directory),
-                        definition_sha256=rule_definition_sha256,
-                        outputs=[
-                            *self.file_checksums.row_streams(claim_directory),
-                            self.file_checksums.pin(claim_directory / "report.json"),
-                        ],
-                        reused=False,
-                    )
-                except Exception as error:
-                    # Record the first failure before asking peers to stop.
-                    with failure_lock:
-                        if failure is None:
-                            failure = error
-                            cancelled.set()
-                    raise
-
-            # Each thread needs a copy of the context that holds the stop flag.
-            # Collect results in rule order so the merge receives a stable order.
-            futures = [executor.submit(copy_context().run, run, r) for r in rules]
-            try:
-                return dict(future.result() for future in futures)
-            except BaseException as error:
-                cancelled.set()
-                for future in futures:
-                    future.cancel()
-                # A peer can report cancellation before we read the failed rule's
-                # result. Use the recorded failure to explain why the group stopped.
-                if (
-                    isinstance(error, InterruptedError)
-                    and failure is not None
-                    and error is not failure
-                ):
-                    raise failure from None
-                raise
+        tasks = [partial(prepare_claim, rule) for rule in rules]
+        # The parent already holds one slot. Borrow only idle slots, so
+        # siblings never wait for one another while expanding their rule groups.
+        with ExitStack() as borrowed_workers:
+            rule_workers = 1
+            while rule_workers < len(tasks) and self.available_division_workers.acquire(
+                blocking=False
+            ):
+                borrowed_workers.callback(self.available_division_workers.release)
+                rule_workers += 1
+            return dict(run_independent_tasks(tasks, rule_workers))
 
     def merge_group_claims(
         self, name: str, snapshot: Path, claim_receipts: Mapping[str, OwnershipReceipt]

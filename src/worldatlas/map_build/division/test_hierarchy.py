@@ -106,7 +106,7 @@ class HierarchyTests(unittest.TestCase):
             file_checksums=SimpleNamespace(row_streams=lambda _: []),
             membership_directory=None,
             calculation_directory=Path("."),
-            division_workers=1,
+            available_division_workers=threading.BoundedSemaphore(0),
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -134,7 +134,7 @@ class HierarchyTests(unittest.TestCase):
             file_checksums=SimpleNamespace(row_streams=lambda _: []),
             membership_directory=None,
             calculation_directory=Path("."),
-            division_workers=2,
+            available_division_workers=threading.BoundedSemaphore(1),
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -145,6 +145,7 @@ class HierarchyTests(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "invalid geography"),
         ):
             ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+        self.assertTrue(context.available_division_workers.acquire(blocking=False))
 
     def test_coastal_rule_leaves_water_for_later_rules_when_no_shore_can_own_it(self):
         grid = Grid(24, 12, 15)
@@ -487,6 +488,91 @@ class HierarchyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     RuleIndex(geography).compile_divisions([0])
 
+    def test_siblings_run_together_before_the_next_depth_and_keep_the_same_grid(self):
+        grid = Grid(16, 8, 22.5)
+        geography = selection()["geography"]
+        assignments = (
+            (0, 101, "land"),
+            (0, 102, "water"),
+            (101, 201, "land"),
+            (102, 202, "water"),
+            (201, 301, "land"),
+        )
+        geography["entities"] += [
+            dict(id=child, parent_id=parent, physical_class=physical_class)
+            for parent, child, physical_class in assignments
+        ]
+        geography["category_bindings"] = [
+            dict(code=index, entity_id=child, physical_class=physical_class)
+            for index, (_, child, physical_class) in enumerate(assignments, start=1)
+        ]
+        for parent, child, physical_class in assignments:
+            rule_id = f"divide-{parent}-assign-{child}"
+            geography["rules"].append(
+                dict(
+                    id=rule_id,
+                    parent_id=parent,
+                    operation="assign_area",
+                    physical_class=physical_class,
+                    unit="cell",
+                    unassigned_only=False,
+                )
+            )
+            geography["rule_targets"].append(
+                dict(rule_id=rule_id, entity_id=child, label_point_id=None)
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            physical = root / "physical"
+            write_layer(
+                physical,
+                grid,
+                ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
+            )
+            compiled = RuleIndex(geography).compile_divisions()
+            serial = HierarchyDivision(
+                geography,
+                grid,
+                physical,
+                root / "serial",
+                division_workers=1,
+                compiled_divisions=compiled,
+                **self.checkpoint_arguments(root / "serial"),
+            ).run()
+            parallel_division = HierarchyDivision(
+                geography,
+                grid,
+                physical,
+                root / "parallel",
+                division_workers=2,
+                compiled_divisions=compiled,
+                **self.checkpoint_arguments(root / "parallel"),
+            )
+            divide = parallel_division.divide_or_reuse_parent
+            siblings = threading.Barrier(2)
+
+            def observe(parent, compiled_division, ancestor):
+                if parent in (101, 102):
+                    self.assertTrue((root / "parallel/parent-0/result.json").is_file())
+                    siblings.wait(timeout=5)
+                elif parent == 201:
+                    for sibling in (101, 102):
+                        receipt = root / f"parallel/parent-{sibling}/result.json"
+                        self.assertTrue(receipt.is_file())
+                return divide(parent, compiled_division, ancestor)
+
+            with patch.object(
+                parallel_division, "divide_or_reuse_parent", side_effect=observe
+            ):
+                parallel = parallel_division.run()
+            self.assertEqual(list(parallel["parents"]), ["0", "101", "102", "201"])
+            for name in ("rows.u32le", "runs.u32le"):
+                self.assertEqual(
+                    (Path(serial["directory"]) / name).read_bytes(),
+                    (Path(parallel["directory"]) / name).read_bytes(),
+                )
+
     def test_child_division_changes_only_its_parent_cells_and_can_resume(self):
         grid = Grid(24, 12, 15)
         geography = selection()["geography"]
@@ -561,7 +647,7 @@ class HierarchyTests(unittest.TestCase):
                     grid,
                     root / "physical",
                     root / "no-membership",
-                    division_workers=1,
+                    available_division_workers=threading.BoundedSemaphore(0),
                     compiled=RuleIndex(geography).compile(101),
                     shared_reuse_inputs={"land_owner_order": [303, 404]},
                     saved_rule_group_receipts={},
@@ -576,7 +662,7 @@ class HierarchyTests(unittest.TestCase):
                 grid,
                 root / "physical",
                 root / "parent",
-                division_workers=1,
+                available_division_workers=threading.BoundedSemaphore(0),
                 compiled=RuleIndex(geography).compile(0),
                 shared_reuse_inputs={"land_owner_order": [101]},
                 saved_rule_group_receipts={},

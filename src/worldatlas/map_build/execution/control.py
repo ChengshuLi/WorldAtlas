@@ -3,9 +3,10 @@
 import signal
 import sys
 import threading
-from collections.abc import Callable, Generator
-from contextlib import contextmanager
-from contextvars import ContextVar
+from collections.abc import Callable, Generator, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
+from contextlib import contextmanager, suppress
+from contextvars import ContextVar, copy_context
 from types import FrameType
 
 _stage_cancellation: ContextVar[threading.Event | None] = ContextVar(
@@ -81,3 +82,57 @@ def check_cancelled() -> None:
     cancelled = _stage_cancellation.get()
     if cancelled is not None and cancelled.is_set():
         raise InterruptedError('pipeline cancelled')
+
+
+def run_independent_tasks[Result](
+    tasks: Sequence[Callable[[], Result]], workers: int
+) -> list[Result]:
+    """Run independent tasks with shared cancellation and ordered results.
+
+    Args:
+        tasks: Operations that read stable inputs and write separate outputs.
+        workers: Maximum number of operations to execute at once.
+
+    Returns:
+        Results in the order of the supplied tasks.
+
+    Raises:
+        BaseException: A task failed or the build was interrupted.
+    """
+    with cancellation_context() as cancelled:
+
+        def run(task: Callable[[], Result]) -> Result:
+            """Run one operation and signal its peers if it fails.
+
+            Args:
+                task: Operation whose arguments are already supplied.
+
+            Returns:
+                The operation's result.
+            """
+            check_cancelled()
+            try:
+                return task()
+            except BaseException:
+                cancelled.set()
+                raise
+
+        if workers == 1 or len(tasks) <= 1:
+            return [run(task) for task in tasks]
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures: list[Future[Result]] = []
+            try:
+                for task in tasks:
+                    futures.append(executor.submit(copy_context().run, run, task))
+                # Read completed futures promptly so a slower sibling cannot hide
+                # the error that caused other tasks to report cancellation.
+                for future in as_completed(futures):
+                    with suppress(InterruptedError):
+                        future.result()
+                return [future.result() for future in futures]
+            except BaseException:
+                cancelled.set()
+                for future in futures:
+                    future.cancel()
+                raise
