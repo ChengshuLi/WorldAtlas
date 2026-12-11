@@ -138,7 +138,7 @@ def run_processes[Result](
                     message: WorkerMessage[Result] = connection.recv()
                 except EOFError:
                     raise RuntimeError(
-                        "division worker exited without a result"
+                        "worker process exited without a result"
                     ) from None
                 match message:
                     case ("start", stage, name, kind):

@@ -32,6 +32,7 @@ from worldatlas.shared import r2
 from worldatlas.shared.r2 import R2Client
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.map_build.physical import build as physical_build
+from worldatlas.map_build.physical import water as water_rasterizer
 from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import (
     json_bytes,
@@ -786,7 +787,7 @@ class Fixture(unittest.TestCase):
                 physical_build.land, "run", wraps=physical_build.land.run
             ) as land_run,
             patch.object(
-                physical_build.water, "run", wraps=physical_build.water.run
+                water_rasterizer, "run", wraps=water_rasterizer.run
             ) as water_run,
         ):
             physical = runner.physical()

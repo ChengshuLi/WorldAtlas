@@ -50,7 +50,7 @@ Before the first build task, setup saves the attempt's WorldAtlas code and setup
 | --- | --- |
 | [`runtime.py`](runtime.py) | Lock the run, record attempts, and save or verify checkpoint results. |
 | [`control.py`](control.py) | Share cancellation and progress output with workers. |
-| [`processes.py`](processes.py) | Run sibling divisions in separate processes, relay timing events, and stop workers on failure. |
+| [`processes.py`](processes.py) | Run sibling divisions and inland-water shards in separate processes, relay timing events, and stop workers on failure. |
 | [`timing.py`](timing.py) | Measure task intervals and summarize time by stage. |
 | [`journal.py`](journal.py) | Write timing records and verify the saved parts of the log. |
 | [`code_archive.py`](code_archive.py) | Capture and restore the code and setup files used by a build. |
