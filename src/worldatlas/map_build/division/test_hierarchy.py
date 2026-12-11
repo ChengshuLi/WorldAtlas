@@ -37,6 +37,7 @@ from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
     RunFilePins,
+    RunLock,
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
 from worldatlas.map_build.test_support import selection
@@ -98,6 +99,12 @@ class HierarchyTests(unittest.TestCase):
             checkpoints=Checkpoints(directory / "checkpoints", "test"),
             timing=timing,
         )
+
+    def hierarchy_arguments(self, directory):
+        arguments = self.checkpoint_arguments(directory)
+        run_lock = RunLock(directory / "run.lock")
+        self.addCleanup(run_lock.close)
+        return dict(arguments, run_lock=run_lock)
 
     def test_failed_rule_skips_queued_rules(self):
         calculate = Mock(side_effect=ValueError("invalid geography"))
@@ -204,7 +211,7 @@ class HierarchyTests(unittest.TestCase):
                 root / "division",
                 division_workers=1,
                 compiled_divisions=RuleIndex(geography).compile_divisions(),
-                **self.checkpoint_arguments(root / "division"),
+                **self.hierarchy_arguments(root / "division"),
             ).run()
             with open_grid(built["directory"], grid) as owners:
                 ends, ids = owners.row(0)
@@ -220,7 +227,7 @@ class HierarchyTests(unittest.TestCase):
                 division_workers=1,
                 compiled_divisions=RuleIndex(geography).compile_divisions(),
                 reuse=root / "division",
-                **self.checkpoint_arguments(root / "smaller-band"),
+                **self.hierarchy_arguments(root / "smaller-band"),
             ).run()
             groups = smaller_band["parents"]["0"]["groups"]
             self.assertTrue(groups["explicit"]["reused"])
@@ -239,7 +246,7 @@ class HierarchyTests(unittest.TestCase):
                 root / "all-land-division",
                 division_workers=1,
                 compiled_divisions=RuleIndex(geography).compile_divisions(),
-                **self.checkpoint_arguments(root / "all-land-division"),
+                **self.hierarchy_arguments(root / "all-land-division"),
             ).run()
             with open_grid(all_land["directory"], grid) as owners:
                 self.assertEqual(owners.row(0)[1].tolist(), [101])
@@ -256,7 +263,7 @@ class HierarchyTests(unittest.TestCase):
                     root / "unbounded",
                     division_workers=1,
                     compiled_divisions=RuleIndex(geography).compile_divisions(),
-                    **self.checkpoint_arguments(root / "unbounded"),
+                    **self.hierarchy_arguments(root / "unbounded"),
                 ).run()
 
     def test_finished_division_rejects_unassigned_parent_water(self):
@@ -294,7 +301,7 @@ class HierarchyTests(unittest.TestCase):
                     root / "division",
                     division_workers=1,
                     compiled_divisions=RuleIndex(geo).compile_divisions(),
-                    **self.checkpoint_arguments(root / "division"),
+                    **self.hierarchy_arguments(root / "division"),
                 ).run()
 
     def test_group_reuse_checks_rules_and_starting_ownership(self):
@@ -347,7 +354,7 @@ class HierarchyTests(unittest.TestCase):
                 root / "first",
                 division_workers=1,
                 compiled_divisions=RuleIndex(geo).compile_divisions(),
-                **self.checkpoint_arguments(root / "first"),
+                **self.hierarchy_arguments(root / "first"),
             ).run()
             geo["rule_features"].append(
                 dict(rule_id="water", feature_id="reference", role="connected_to")
@@ -360,7 +367,7 @@ class HierarchyTests(unittest.TestCase):
                 division_workers=1,
                 compiled_divisions=RuleIndex(geo).compile_divisions(),
                 reuse=root / "first",
-                **self.checkpoint_arguments(root / "second"),
+                **self.hierarchy_arguments(root / "second"),
             ).run()
             self.assertFalse(second["parents"]["0"]["reused"])
             second_groups = second["parents"]["0"]["groups"]
@@ -399,7 +406,7 @@ class HierarchyTests(unittest.TestCase):
                 division_workers=1,
                 compiled_divisions=RuleIndex(geo).compile_divisions(),
                 reuse=root / "second",
-                **self.checkpoint_arguments(root / "third"),
+                **self.hierarchy_arguments(root / "third"),
             ).run()
             third_groups = third["parents"]["0"]["groups"]
             self.assertFalse(third_groups["geographic-land-fill"]["reused"])
@@ -416,7 +423,7 @@ class HierarchyTests(unittest.TestCase):
                 division_workers=1,
                 compiled_divisions=RuleIndex(geo).compile_divisions(),
                 reuse=root / "third",
-                **self.checkpoint_arguments(root / "fourth"),
+                **self.hierarchy_arguments(root / "fourth"),
             ).run()
             fourth_water = fourth["parents"]["0"]["groups"]["geographic-water-fill"]
             self.assertFalse(fourth_water["reused"])
@@ -437,7 +444,7 @@ class HierarchyTests(unittest.TestCase):
                     division_workers=1,
                     compiled_divisions=RuleIndex(geo).compile_divisions(),
                     reuse=root / "fourth",
-                    **self.checkpoint_arguments(root / "conflict"),
+                    **self.hierarchy_arguments(root / "conflict"),
                 ).run()
             conflict_calculation = root / "conflict/parent-0/calculation"
             self.assertFalse(rule_directory(conflict_calculation, "water").exists())
@@ -456,7 +463,7 @@ class HierarchyTests(unittest.TestCase):
                     division_workers=1,
                     compiled_divisions=RuleIndex(geo).compile_divisions(),
                     reuse=root / "fourth",
-                    **self.checkpoint_arguments(root / "corrupt-claim"),
+                    **self.hierarchy_arguments(root / "corrupt-claim"),
                 ).run()
 
     def test_requested_parent_includes_ancestors_without_sibling_divisions(self):
@@ -535,11 +542,13 @@ class HierarchyTests(unittest.TestCase):
             serial = HierarchyDivision(
                 geography, grid, physical, root / "serial",
                 division_workers=1, compiled_divisions=compiled,
-                **self.checkpoint_arguments(root / "serial"),
+                **self.hierarchy_arguments(root / "serial"),
             ).run()
 
             run = root / "parallel"
             run.mkdir()
+            run_lock = RunLock(run / "run.lock")
+            self.addCleanup(run_lock.close)
             journal = run / "timing-events.jsonl"
             initial = Timing(journal, attempt="initial")
             self.addCleanup(initial.close)
@@ -565,6 +574,7 @@ class HierarchyTests(unittest.TestCase):
                     division_workers=2, compiled_divisions=compiled,
                     checkpoints=Checkpoints(checkpoint_dir, initial.attempt),
                     timing=initial,
+                    run_lock=run_lock,
                 ).run()
             initial.close()
             self.assertFalse((checkpoint_dir / second / "complete.json").exists())
@@ -579,6 +589,7 @@ class HierarchyTests(unittest.TestCase):
                 geography, grid, physical, run / "division",
                 division_workers=2, compiled_divisions=compiled,
                 checkpoints=checkpoints, timing=resumed,
+                run_lock=run_lock,
             ).run()
             self.assertEqual(list(parallel["parents"]), ["0", "101", "102", "201"])
             self.assertTrue(any(
@@ -707,7 +718,7 @@ class HierarchyTests(unittest.TestCase):
                 root / "division",
                 division_workers=1,
                 compiled_divisions=RuleIndex(geography).compile_divisions([101]),
-                **self.checkpoint_arguments(root / "division"),
+                **self.hierarchy_arguments(root / "division"),
             )
             self.assertIs(
                 build.get_physical_shore_geometry(), build.get_physical_shore_geometry()
@@ -782,7 +793,7 @@ class HierarchyTests(unittest.TestCase):
                     root / "full-height",
                     division_workers=1,
                     compiled_divisions=RuleIndex(geography).compile_divisions([101]),
-                    **self.checkpoint_arguments(root / "full-height"),
+                    **self.hierarchy_arguments(root / "full-height"),
                 ).run()
             for stream in ("rows.u32le", "runs.u32le"):
                 self.assertEqual(
@@ -817,7 +828,7 @@ class HierarchyTests(unittest.TestCase):
                 division_workers=1,
                 compiled_divisions=RuleIndex(geography).compile_divisions([101]),
                 reuse=root / "division",
-                **self.checkpoint_arguments(root / "changed"),
+                **self.hierarchy_arguments(root / "changed"),
             )
             changed = changed_build.run()
             self.assertFalse(changed["parents"]["0"]["reused"])
@@ -850,7 +861,7 @@ class HierarchyTests(unittest.TestCase):
                     root / "division",
                     division_workers=1,
                     compiled_divisions=RuleIndex(geography).compile_divisions(),
-                    **self.checkpoint_arguments(root / "division"),
+                    **self.hierarchy_arguments(root / "division"),
                 ).run()
 
     def test_reuse_ignores_display_and_notes_but_tracks_operative_rules(self):
@@ -1006,7 +1017,7 @@ class HierarchyTests(unittest.TestCase):
                     division_workers=1,
                     compiled_divisions=RuleIndex(geo).compile_divisions(),
                     reuse=reuse,
-                    **self.checkpoint_arguments(directory),
+                    **self.hierarchy_arguments(directory),
                 ).run()
 
             first = build(root / "first")

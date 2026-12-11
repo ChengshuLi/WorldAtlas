@@ -11,9 +11,9 @@ worldatlas-build-physical \
   RUN/physical-build-config.json /absolute/path/to/new-physical-output
 ```
 
-Press Ctrl+C to stop the standalone build. Its workers check for cancellation at safe points, just as they do in a full build. Use `--resume` after interruption. The builder verifies completed land, water shard, union and composition checkpoints. Partial outputs stay in place for inspection until the task is retried. The cache discards incomplete downloads.
+Press Ctrl+C to stop the standalone build. The coordinator stops parallel shard workers and keeps their completed checkpoints. Use `--resume` after interruption. The builder verifies completed land, water shard, union and composition checkpoints. Partial outputs stay in place for inspection until the task is retried. The coordinator removes incomplete parallel downloads after stopping the workers.
 
-The standalone command gets coastline and inland-water files through `SourceCache`. The saved configuration contains the R2 references and the cache location. A warm cache lets both builds reuse the files already on disk.
+The standalone command gets coastline and inland-water files through `SourceCache`. The saved configuration contains the R2 references and the cache location. A warm cache lets both builds reuse the files already on disk. With one worker slot or one shard, the builder processes shards in the main process. Otherwise it runs them in separate processes and collects masks in source order.
 
 ## How it works
 
@@ -42,6 +42,7 @@ R2 uses the normal boto3 credential chain, with credentials outside the code. Th
 | `sources.py` | Check source files and coordinate references; open selected polygons. |
 | `land.py` | Rasterize global coastline polygons. |
 | `water.py` | Read GeoParquet water records, apply the Overture subtype rules, and record the policy name in each report. |
+| `water_shards.py` | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
 | `water_batch.py` | Validate and rasterize ordinary batches through GDAL's Python API. |
 | `union.py` | Combine all water shards into one water mask. |
 | `composition.py` | Subtract inland water from land and write the physical grid. |

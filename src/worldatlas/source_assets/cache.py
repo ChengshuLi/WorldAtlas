@@ -133,6 +133,7 @@ class SourceCache:
         directory: Path,
         *,
         check_cancelled: Callable[[], None] = lambda: None,
+        pending_download_directory: Path | None = None,
         measure_download: Callable[[str], AbstractContextManager[None]] = (
             lambda _key: nullcontext()
         ),
@@ -142,10 +143,13 @@ class SourceCache:
         Args:
             directory: Root directory for cached files.
             check_cancelled: Callback that raises if a download should stop.
+            pending_download_directory: Optional directory on the cache filesystem
+                for incomplete files. It is created only on a cache miss.
             measure_download: Context to record a transfer while it is active.
         """
         self.directory = directory.resolve()
         self.client = r2.make_r2_client()
+        self._pending_download_directory = pending_download_directory
         self._check_cancelled = check_cancelled
         self._measure_download = measure_download
         self.downloads: list[Download] = []
@@ -233,9 +237,11 @@ class SourceCache:
         if path.exists():
             _check_file(path, digest, size)
         else:
-            path.parent.mkdir(parents=True, exist_ok=True)
+            pending_directory = self._pending_download_directory or path.parent
+            for directory in {path.parent, pending_directory}:
+                directory.mkdir(parents=True, exist_ok=True)
             output = NamedTemporaryFile(
-                dir=path.parent, prefix="download-", delete=False
+                dir=pending_directory, prefix="download-", delete=False
             )
             pending = Path(output.name)
             try:

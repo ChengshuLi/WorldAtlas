@@ -1,14 +1,15 @@
 from base64 import b64encode
-from functools import wraps
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial, wraps
 from contextlib import contextmanager
 import fcntl
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from unittest import mock
@@ -22,13 +23,16 @@ from worldatlas.shared.r2 import R2Client
 from worldatlas.map_build.execution import runtime
 from worldatlas.map_build.execution.code_archive import read_source, source_files
 from worldatlas.map_build.execution.runtime import RunFilePins
+from worldatlas.map_build.execution.test_processes import wait_for_file
 from worldatlas.map_build.physical import build as b
+from worldatlas.map_build.physical import water
+from worldatlas.map_build.physical.water_shards import rasterize_water_shard_in_process
 from worldatlas.map_build.test_support import cache_fixture_file, r2_file_pin
 from worldatlas.shared.files import pin_file, sha256_file, write_json
 
 
 LAND = b.land.run
-WATER = b.water.run
+WATER = water.run
 UNION = b.water_union.run
 COMPOSE = b.composition.run
 
@@ -47,11 +51,72 @@ def intercept_stages(effect):
 
     with (
         mock.patch.object(b.land, 'run', wrap_stage(LAND)),
-        mock.patch.object(b.water, 'run', wrap_stage(WATER)),
+        mock.patch.object(water, 'run', wrap_stage(WATER)),
         mock.patch.object(b.water_union, 'run', wrap_stage(UNION)),
         mock.patch.object(b.composition, 'run', wrap_stage(COMPOSE)),
     ):
         yield
+
+
+def fetch_overlapping_shards(raw, markers, *worker_args):
+    index = worker_args[0].index
+    other_index = 1 - index
+
+    def get_object(*, Bucket, Key):
+        assert Bucket == 'test-bucket'
+        (markers / f'download-{index}').touch()
+        wait_for_file(markers / f'download-{other_index}')
+        if index == 1:
+            wait_for_file(markers / 'raster-0')
+        payload = (raw / Key).read_bytes()
+        return dict(Body=io.BytesIO(payload), ContentLength=len(payload))
+
+    def observe_raster(*args, **kwargs):
+        assert args[0].read_bytes() == (raw / worker_args[0].source['r2_key']).read_bytes()
+        (markers / f'raster-{index}').touch()
+        wait_for_file(markers / f'raster-{other_index}')
+        return WATER(*args, **kwargs)
+
+    client = mock.Mock()
+    client.get_object.side_effect = get_object
+    with (
+        mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)),
+        mock.patch.object(water, 'run', observe_raster),
+    ):
+        return rasterize_water_shard_in_process(*worker_args)
+
+
+def pause_unfinished_shards(markers, uncached_source, *worker_args):
+    index = worker_args[0].index
+    if index == 1:
+        def pause_after_batch(*args, **kwargs):
+            def pause(_message):
+                (markers / 'raster-paused').touch()
+                signal.pause()
+
+            return WATER(*args, **kwargs, emit=pause)
+
+        with mock.patch.object(water, 'run', pause_after_batch):
+            return rasterize_water_shard_in_process(*worker_args)
+
+    if index == 2:
+        class PausedDownload(io.BytesIO):
+            def read(self, size=-1):
+                if self.tell():
+                    (markers / 'download-paused').touch()
+                    signal.pause()
+                return super().read(min(size, 4))
+
+        payload = uncached_source.read_bytes()
+        client = mock.Mock()
+        client.get_object.return_value = {
+            'Body': PausedDownload(payload),
+            'ContentLength': len(payload),
+        }
+        with mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)):
+            return rasterize_water_shard_in_process(*worker_args)
+
+    return rasterize_water_shard_in_process(*worker_args)
 
 
 class PipelineTests(unittest.TestCase):
@@ -226,8 +291,7 @@ class PipelineTests(unittest.TestCase):
     def test_actual_kill_preserves_units_and_marks_timing_incomplete(self):
         out = self.root / 'actual-kill'
         marker = self.root / 'waiting'
-        code = """from worldatlas.map_build.execution.runtime import RunFilePins
-from worldatlas.map_build.physical import build as b
+        code = """from worldatlas.map_build.physical import build as b
 import pathlib, sys, time
 original = b.water_union.run
 def stage(*args, **options):
@@ -376,7 +440,7 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertFalse(second_checkpoint.exists())
 
         previous_pin = RunFilePins.pin
-        rasterizer_path = Path(b.water.__file__).resolve()
+        rasterizer_path = Path(water.__file__).resolve()
 
         def pin_new_rasterizer(files, path):
             pin = previous_pin(files, path)
@@ -601,39 +665,11 @@ b.run(sys.argv[1], sys.argv[2])
 
         self.cfg['max_parallel_shards'] = 2
         self.config.write_text(json.dumps(self.cfg))
-        downloads_started = threading.Barrier(2)
-        rasterizations_started = threading.Barrier(2)
-        first_rasterization_started = threading.Event()
-
-        def get_object(*, Bucket, Key):
-            self.assertEqual(Bucket, 'test-bucket')
-            downloads_started.wait(timeout=10)
-            if Key == files[1]['r2_key']:
-                self.assertTrue(first_rasterization_started.wait(timeout=10))
-            data = payloads[Key]
-            return dict(Body=io.BytesIO(data), ContentLength=len(data))
-
-        def verify_rasterization_order(function, *args, **kwargs):
-            if function is WATER:
-                shard_index = int(Path(args[2]).name)
-                self.assertEqual(args[0].read_bytes(), payloads[files[shard_index]['r2_key']])
-                if shard_index == 0:
-                    first_rasterization_started.set()
-                rasterizations_started.wait(timeout=10)
-            return function(*args, **kwargs)
-
-        client = mock.Mock()
-        client.get_object.side_effect = get_object
         output = self.root / 'parallel'
-        with (
-            mock.patch.object(
-                r2, 'make_r2_client', return_value=R2Client(client)
-            ) as make_client,
-            intercept_stages(verify_rasterization_order),
-        ):
+        worker = partial(fetch_overlapping_shards, self.raw, self.root)
+        with mock.patch.object(b, 'rasterize_water_shard_in_process', worker):
             parallel = b.run(self.config, output)
-        make_client.assert_called_once_with()
-        client.close.assert_called_once_with()
+        self.assertFalse(list(self.cache.glob('.physical-downloads-*')))
         self.assertEqual(parallel['downloaded_shard_count'], 2)
         self.assertEqual(
             parallel['physical_output_sha256'], serial['physical_output_sha256']
@@ -824,50 +860,60 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertFalse((out / 'union').exists())
         self.assertFalse((out / 'report.json').exists())
 
-    def test_worker_failure_cancels_other_worker_between_batches_and_can_resume(self):
-        shard = self.raw / 'water.parquet'
-        table = pq.read_table(shard)
-        pq.write_table(pa.concat_tables([table] * 3), shard)
-        second = self.raw / 'second.parquet'
-        pq.write_table(table, second)
-        _, cached_second = self.set_water_sources(shard, second)
+    def test_interrupt_in_process_keeps_completed_shards_and_retries_unfinished(self):
+        first = self.raw / 'water.parquet'
+        table = pq.read_table(first)
+        files = [first]
+        for name in ('second', 'third'):
+            source = self.raw / f'{name}.parquet'
+            row = {**table.to_pylist()[0], 'id': name}
+            pq.write_table(
+                pa.Table.from_pylist([row]).replace_schema_metadata(table.schema.metadata),
+                source,
+            )
+            files.append(source)
+        _, _, uncached = self.set_water_sources(*files)
+        uncached.unlink()
         self.cfg['inland_water']['batch_size'] = 1
         self.cfg['max_parallel_shards'] = 2
         self.config.write_text(json.dumps(self.cfg))
         out = self.root / 'cancelled'
-        seen = []
-        first_batch = threading.Event()
+        completed = out / 'checkpoints/physical-shard-00000/complete.json'
+        worker = partial(pause_unfinished_shards, self.root, files[2])
 
         with b.control.cancellation_context() as cancelled:
-            def hold_at_first_batch(message, **_):
-                seen.append(json.loads(message)['rows'])
-                first_batch.set()
-                self.assertTrue(cancelled.wait(timeout=10))
+            def interrupt():
+                wait_for_file(self.root / 'raster-paused')
+                wait_for_file(self.root / 'download-paused')
+                self.assertTrue(completed.is_file())
+                cancelled.set()
 
-            def fail_second_worker(function, *args, **kwargs):
-                if function is WATER:
-                    if args[0] == cached_second:
-                        self.assertTrue(first_batch.wait(timeout=10))
-                        raise ValueError('second water worker failed')
-                    kwargs['emit'] = hold_at_first_batch
-                return function(*args, **kwargs)
-
-            with intercept_stages(fail_second_worker):
-                with self.assertRaisesRegex(ValueError, 'second water worker failed'):
+            with (
+                ThreadPoolExecutor(max_workers=1) as controller,
+                mock.patch.object(b, 'rasterize_water_shard_in_process', worker),
+            ):
+                interruption = controller.submit(interrupt)
+                with self.assertRaises(InterruptedError):
                     b.run(self.config, out)
+                interruption.result()
 
-        self.assertEqual(seen, [1])
-        self.assertTrue((out / 'land/report.json').is_file())
-        self.assertFalse((out / 'shards/00000/report.json').exists())
+        saved = completed.read_bytes()
+        self.assertTrue((out / 'shards/00001/water.tif').exists())
+        self.assertFalse((out / 'shards/00001/report.json').exists())
+        self.assertFalse((out / 'checkpoints/physical-shard-00001/complete.json').exists())
+        self.assertFalse((out / 'checkpoints/physical-shard-00002/complete.json').exists())
+        self.assertFalse(uncached.exists())
+        self.assertFalse(list(self.cache.glob('.physical-downloads-*')))
         self.assertFalse((out / 'union').exists())
-        b.run(self.config, out, resume=True)
-        uninterrupted = self.root / 'uninterrupted'
-        b.run(self.config, uninterrupted)
-        for name in ('rows.u32le', 'runs.u32le'):
-            self.assertEqual(
-                sha256_file(out / 'physical' / name),
-                sha256_file(uninterrupted / 'physical' / name),
-            )
+
+        cache_fixture_file(self.cache, files[2], self.cfg['inland_water']['files'][2])
+        resumed = b.run(self.config, out, resume=True)
+        uninterrupted = b.run(self.config, self.root / 'uninterrupted')
+        self.assertEqual(completed.read_bytes(), saved)
+        self.assertTrue((out / 'checkpoints/physical-shard-00001/complete.json').is_file())
+        self.assertTrue((out / 'checkpoints/physical-shard-00002/complete.json').is_file())
+        self.assertEqual(resumed['physical_output_sha256'], uninterrupted['physical_output_sha256'])
+        self.assertFalse(resumed['timing_complete'])
 
     def test_incomplete_water_cannot_publish_pipeline_report(self):
         shard = self.raw / 'water.parquet'
@@ -1038,7 +1084,7 @@ b.run(sys.argv[1], sys.argv[2])
             ('water', {'rasterizer': 'unknown'}, 'inland_water.rasterizer'),
             (
                 'water',
-                {'policy': {'method': b.water.INLAND_WATER_SUBTYPE_POLICY}},
+                {'policy': {'method': water.INLAND_WATER_SUBTYPE_POLICY}},
                 r'inland_water\.policy',
             ),
             ('water', {'native_method': 'old'}, 'native_method'),
@@ -1072,10 +1118,10 @@ b.run(sys.argv[1], sys.argv[2])
         for i, (section, changes, error) in enumerate(cases):
             out = self.root / f'invalid-{i}'
             with self.subTest(section=section, changes=changes):
-                water = dict(valid_water)
+                water_settings = dict(valid_water)
                 configuration = dict(self.cfg)
-                {'pipeline': configuration, 'water': water}[section].update(changes)
-                configuration['inland_water'] = water
+                {'pipeline': configuration, 'water': water_settings}[section].update(changes)
+                configuration['inland_water'] = water_settings
                 self.config.write_text(json.dumps(configuration))
                 with self.assertRaisesRegex(ValueError, error):
                     b.run(self.config, out)

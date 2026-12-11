@@ -12,9 +12,10 @@ import uuid
 from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
 from functools import partial
+from multiprocessing.reduction import DupFd
 from pathlib import Path
 from stat import S_ISREG
-from typing import NamedTuple, TypedDict, cast
+from typing import NamedTuple, Protocol, TypedDict, cast
 
 import numpy
 import pyarrow
@@ -328,8 +329,16 @@ class TaskReceipt(TaskAdmission):
     result: JSONValue
 
 
+class _WorkerLockDescriptor(Protocol):
+    """Carry a duplicate of the existing lock into a spawned worker."""
+
+    def detach(self) -> int:
+        """Return the inherited file descriptor and transfer ownership."""
+        ...
+
+
 class RunLock:
-    """Keep two processes from writing to the same build run."""
+    """Keep write access to a run with its coordinator and workers."""
 
     def __init__(self, path: Path | str) -> None:
         """Take an exclusive lock on the run's local lock file.
@@ -347,8 +356,26 @@ class RunLock:
             self.stream.close()
             raise ValueError("another pipeline runner still owns this run") from None
 
+    def __getstate__(self) -> _WorkerLockDescriptor:
+        """Pass the existing lock to a spawned worker.
+
+        Returns:
+            A duplicate descriptor for the same locked file description.
+        """
+        return DupFd(self.stream.fileno())
+
+    def __setstate__(self, descriptor: _WorkerLockDescriptor) -> None:
+        """Take ownership of the descriptor received by the worker.
+
+        Args:
+            descriptor: Duplicate sent by the build coordinator.
+        """
+        fd = descriptor.detach()
+        os.set_inheritable(fd, False)
+        self.stream = os.fdopen(fd, "a+b")
+
     def close(self) -> None:
-        """Close the lock file and release the lock."""
+        """Close this reference to the lock."""
         self.stream.close()
 
 
@@ -631,15 +658,17 @@ class RunAttempt(NamedTuple):
     directory: Path
     timing: Timing
     checkpoints: Checkpoints
+    run_lock: RunLock
     completed_checkpoints: list[TaskReceipt]
 
 
-def open_run_attempt(root: Path, *, resume: bool) -> RunAttempt:
+def open_run_attempt(root: Path, *, resume: bool, run_lock: RunLock) -> RunAttempt:
     """Verify the old journal and open it for a new attempt.
 
     Args:
         root: Run directory whose lock the caller holds.
         resume: Whether to verify and continue the earlier run.
+        run_lock: Held lock that the coordinator shares with its workers.
 
     Returns:
         The attempt directory, open timer, checkpoint store, and earlier
@@ -655,7 +684,9 @@ def open_run_attempt(root: Path, *, resume: bool) -> RunAttempt:
     attempt_directory = attempts / attempt_id
     attempt_directory.mkdir()
     timing = Timing.open_run(attempt_directory, resume=resume)
-    return RunAttempt(attempt_directory, timing, checkpoints, completed_checkpoints)
+    return RunAttempt(
+        attempt_directory, timing, checkpoints, run_lock, completed_checkpoints
+    )
 
 
 def save_attempt_code_snapshot(attempt_directory: Path) -> None:

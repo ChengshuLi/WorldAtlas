@@ -5,15 +5,14 @@ import argparse
 import json
 import shutil
 from collections.abc import Callable, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import closing
-from contextvars import copy_context
+from contextlib import closing, suppress
 from functools import partial
 from pathlib import Path
 from typing import TypedDict, cast
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution import control
+from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
     RunLock,
@@ -31,9 +30,14 @@ from worldatlas.map_build.inputs.configuration import (
     PhysicalConfiguration,
     land_dataset_index,
 )
-from worldatlas.map_build.physical import composition, land, water
+from worldatlas.map_build.physical import composition, land
 from worldatlas.map_build.physical import union as water_union
 from worldatlas.map_build.physical.sources import ShardMask
+from worldatlas.map_build.physical.water_shards import (
+    WaterShardJob,
+    rasterize_water_shard,
+    rasterize_water_shard_in_process,
+)
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -118,7 +122,7 @@ def run(
     prepare_run_directory(
         output, input_cache=Path(settings['source_directory']), resume=resume
     )
-    with closing(RunLock(output / 'run.lock')):
+    with closing(RunLock(output / 'run.lock')) as run_lock:
         request = pin_file_bytes(path, data)
         saved_request_path = output / 'run-request.json'
         # A rejected request should leave the existing attempt history intact.
@@ -126,7 +130,7 @@ def run(
             not saved_request_path.is_file() or read_json(saved_request_path) != request
         ):
             raise ValueError('saved stage request changed or is missing')
-        attempt = open_run_attempt(output, resume=resume)
+        attempt = open_run_attempt(output, resume=resume, run_lock=run_lock)
         timing = attempt.timing
         with closing(timing):
             with timing.stage('setup'):
@@ -144,6 +148,7 @@ def run(
                     output,
                     checkpoints=attempt.checkpoints,
                     timing=timing,
+                    run_lock=run_lock,
                 ).run()
             return {**report, **timing.summary()['physical']}
 
@@ -160,6 +165,7 @@ class PhysicalBuild:
         *,
         checkpoints: Checkpoints,
         timing: Timing,
+        run_lock: RunLock,
     ) -> None:
         """Keep the inputs and services shared by the physical tasks.
 
@@ -170,6 +176,7 @@ class PhysicalBuild:
             output: Directory for physical task outputs and reports.
             checkpoints: Shared task runner and checkpoint store.
             timing: Shared timer for rasterization and downloads.
+            run_lock: Held run lock that shard workers retain.
         """
         self.configuration = configuration
         self.grid = grid
@@ -179,6 +186,7 @@ class PhysicalBuild:
         self.checkpoints = checkpoints
         self.files = checkpoints.files
         self.timing = timing
+        self.run_lock = run_lock
         self.minimum_free_bytes = configuration.get('minimum_free_bytes', 2 * (1 << 30))
         self.water_workers = configuration.get('max_parallel_shards', 2)
         self.water_batch_size = configuration['inland_water'].get('batch_size', 8192)
@@ -231,13 +239,8 @@ class PhysicalBuild:
             land_mask = self._rasterize_land(
                 land_settings, coastline_sources, land_config, cache=cache
             )
-            water_download_start = len(cache.downloads)
-            shards = self._rasterize_water_shards(
+            shards, downloaded_shard_count = self._rasterize_water_shards(
                 water_config, water_sources, cache=cache
-            )
-            downloaded_shard_count = sum(
-                transfer.completed
-                for transfer in cache.downloads[water_download_start:]
             )
 
         union_config, water_mask = self._merge_water(water_config, shards)
@@ -340,96 +343,69 @@ class PhysicalBuild:
         water_sources: Sequence[R2ObjectPin],
         *,
         cache: SourceCache,
-    ) -> list[ShardMask]:
-        """Rasterize the water files in parallel and return masks in source order.
+    ) -> tuple[list[ShardMask], int]:
+        """Rasterize the water files and return verified masks in source order.
 
         Args:
             water_config: Path and checksum of the saved water settings.
             water_sources: R2 pins for all inland-water files.
-            cache: Shared cache for coastline and inland-water inputs.
+            cache: Shared cache, already open for coastline inputs.
 
         Returns:
-            Verified mask and report pins in the order of the input files.
+            Verified masks in source order and the number downloaded this attempt.
         """
-        rasterize_shard = partial(
-            self._rasterize_water_shard,
-            water_config=water_config,
-            cache=cache,
-        )
-        completed_shards: dict[int, tuple[ShardMask, tuple[str, ...]]] = {}
-        with (
-            control.cancellation_context() as cancelled,
-            ThreadPoolExecutor(
-                max_workers=min(self.water_workers, len(water_sources))
-            ) as pool,
-        ):
-            futures = {
-                pool.submit(copy_context().run, rasterize_shard, index, source): index
-                for index, source in enumerate(water_sources)
-            }
-            try:
-                for future in as_completed(futures):
-                    completed_shards[futures[future]] = future.result()
-            except BaseException:
-                cancelled.set()
-                for future in futures:
-                    future.cancel()
-                raise
-        if len({rasterizer for _, rasterizer in completed_shards.values()}) != 1:
-            raise ValueError('inconsistent water shard rasterizers or kernels')
-        return [completed_shards[index][0] for index in range(len(water_sources))]
-
-    def _rasterize_water_shard(
-        self,
-        index: int,
-        source: R2ObjectPin,
-        *,
-        water_config: FilePin,
-        cache: SourceCache,
-    ) -> tuple[ShardMask, tuple[str, ...]]:
-        """Run one water file through the cache, rasterizer and checkpoint store.
-
-        Args:
-            index: Zero-based position of the file in the source list.
-            source: Pinned inland-water GeoParquet file in R2.
-            water_config: Path and SHA-256 of the shared water settings.
-            cache: Open source cache shared by the raster workers.
-
-        Returns:
-            The verified mask and report pins, followed by the rasterizer identity.
-        """
-        control.check_cancelled()
-        directory = self.output / 'shards' / f'{index:05d}'
-        name = f'shard-{index:05d}'
-
-        def rasterize_shard() -> tuple[ShardMask, tuple[str, ...]]:
-            """Acquire the source and rasterize one complete water mask.
-
-            Returns:
-                The verified mask and report pins, and the rasterizer identity.
-            """
-            source_path = cache.acquire(source)
-            control.check_cancelled()
-            with self.timing.measure('physical', f'rasterize-{name}'):
-                return water.run(
-                    source_path,
-                    source['sha256'],
-                    directory,
-                    water_config['sha256'],
-                    self.grid,
-                    settings=self.configuration['inland_water'],
-                    minimum_free_bytes=self.minimum_free_bytes,
-                    files=self.files,
+        jobs = [
+            WaterShardJob(
+                index=index,
+                source=source,
+                directory=self.output / 'shards' / f'{index:05d}',
+                grid=self.grid,
+                request=self.request,
+                water_config=water_config,
+                settings=self.configuration['inland_water'],
+                minimum_free_bytes=self.minimum_free_bytes,
+            )
+            for index, source in enumerate(water_sources)
+        ]
+        if min(self.water_workers, len(jobs)) == 1:
+            results = [
+                rasterize_water_shard(
+                    job, checkpoints=self.checkpoints, timing=self.timing, cache=cache
                 )
-
-        receipt, rasterizer = self._run_task(
-            name,
-            rasterize_shard,
-            directory,
-            includes_downloads=True,
-            inputs=[water_config],
+                for job in jobs
+            ]
+        else:
+            # Keep incomplete transfers together so cleanup can remove them after
+            # stopping children. Only verified files reach the shared cache.
+            pending_downloads = (
+                cache.directory
+                / f'.physical-downloads-{self.checkpoints.build_attempt_id}'
+            )
+            try:
+                results = run_processes(
+                    [
+                        partial(
+                            rasterize_water_shard_in_process,
+                            job,
+                            cache.directory,
+                            pending_downloads,
+                            self.checkpoints.root,
+                            self.checkpoints.build_attempt_id,
+                        )
+                        for job in jobs
+                    ],
+                    self.water_workers,
+                    self.timing,
+                    run_lock=self.run_lock,
+                )
+            finally:
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(pending_downloads)
+        if len({result.rasterizer for result in results}) != 1:
+            raise ValueError('inconsistent water shard rasterizers or kernels')
+        return [result.mask for result in results], sum(
+            result.downloaded for result in results
         )
-        return receipt, tuple(rasterizer)
 
     def _merge_water(
         self, water_config: FilePin, shards: Sequence[ShardMask]

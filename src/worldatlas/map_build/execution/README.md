@@ -26,7 +26,7 @@ Unfinished tasks run again. Their partial outputs stay in place for inspection u
 
 ### Stopping and measuring work
 
-Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal for every parent.
+Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal. Child workers retain the same run lock if the coordinator is killed. A new attempt can acquire it after the workers exit.
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 
@@ -50,7 +50,7 @@ Before the first build task, setup saves the attempt's WorldAtlas code and setup
 | --- | --- |
 | [`runtime.py`](runtime.py) | Lock the run, record attempts, and save or verify checkpoint results. |
 | [`control.py`](control.py) | Share cancellation and progress output with workers. |
-| [`processes.py`](processes.py) | Run sibling divisions in separate processes, relay timing events, and stop workers on failure. |
+| [`processes.py`](processes.py) | Run sibling divisions and inland-water shards in separate processes, relay timing events, and stop workers on failure. |
 | [`timing.py`](timing.py) | Measure task intervals and summarize time by stage. |
 | [`journal.py`](journal.py) | Write timing records and verify the saved parts of the log. |
 | [`code_archive.py`](code_archive.py) | Capture and restore the code and setup files used by a build. |
