@@ -706,7 +706,8 @@ class HierarchyDivision:
         entities_by_id = {entity["id"]: entity for entity in self.geography["entities"]}
         depths: dict[int, int] = {}
         parents_by_depth: defaultdict[int, list[int]] = defaultdict(list)
-        # The compiler orders divisions by depth and then by entity ID.
+        # The compiler puts World first, then orders each deeper level by entity ID.
+        # Grouping by depth preserves that order.
         for parent_id in self.compiled_divisions:
             ancestor = entities_by_id[parent_id]["parent_id"]
             depth = 0 if ancestor is None else depths[ancestor] + 1
@@ -714,6 +715,7 @@ class HierarchyDivision:
             parents_by_depth[depth].append(parent_id)
 
         for parents in parents_by_depth.values():
+            # For each non-root parent, the previous level defines its cells.
             jobs = []
             for parent_id in parents:
                 ancestor = entities_by_id[parent_id]["parent_id"]
@@ -731,6 +733,9 @@ class HierarchyDivision:
                     )
                 )
             if self.division_workers == 1 or len(jobs) == 1:
+                # Run in the main process when there is only one parent or one
+                # worker slot. A lone parent can still run independent rules in
+                # threads when more than one worker slot is available.
                 receipts = [
                     divide_parent(
                         job,
@@ -743,6 +748,8 @@ class HierarchyDivision:
                     for job in jobs
                 ]
             else:
+                # Run independent parents in separate processes up to the worker
+                # limit. Each process runs its own parent's rules sequentially.
                 empty = self.empty_ownership_directory
                 receipts = run_processes(
                     [
@@ -758,6 +765,8 @@ class HierarchyDivision:
                     self.division_workers,
                     self.timing,
                 )
+            # The whole level has finished. Record receipts in entity ID order
+            # even when the workers finished in a different order.
             parent_receipts.update(
                 (str(job.parent_id), receipt)
                 for job, receipt in zip(jobs, receipts, strict=True)
