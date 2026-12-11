@@ -1,7 +1,7 @@
 """Run CPU tasks in child processes with one build-owned timing journal."""
 
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from multiprocessing import get_context
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
@@ -11,6 +11,7 @@ from typing import Literal, cast
 
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.journal import JournalAnchor
+from worldatlas.map_build.execution.runtime import RunLock
 from worldatlas.map_build.execution.timing import (
     TaskTiming,
     Timing,
@@ -66,10 +67,10 @@ class ProcessTiming:
 
 
 def _execute[Result](
-    operation: Callable[[TaskTiming], Result], connection: Connection
+    operation: Callable[[TaskTiming], Result], connection: Connection, run_lock: RunLock
 ) -> None:
-    """Execute one task and send its result or original error to the build."""
-    with connection:
+    """Execute one task while retaining the build lock for the worker."""
+    with closing(run_lock), connection:
         # The OS can launch the child before Process.start() returns to the parent.
         # Wait for the coordinator to confirm startup before touching build files.
         try:
@@ -93,7 +94,11 @@ def _execute[Result](
 
 
 def run_processes[Result](
-    operations: Sequence[Callable[[TaskTiming], Result]], limit: int, timing: Timing
+    operations: Sequence[Callable[[TaskTiming], Result]],
+    limit: int,
+    timing: Timing,
+    *,
+    run_lock: RunLock,
 ) -> list[Result]:
     """Run independent operations and serve their journal requests in the build.
 
@@ -101,6 +106,7 @@ def run_processes[Result](
         operations: Picklable tasks with separate outputs.
         limit: Positive number of child processes permitted to run together.
         timing: Recorder owned by the build process.
+        run_lock: Held run lock to keep until every writer has exited.
 
     Returns:
         Completed results in the order in which operations were supplied.
@@ -125,7 +131,9 @@ def run_processes[Result](
                 index, operation = job
                 controller, child = context.Pipe()
                 with child:
-                    process = context.Process(target=_execute, args=(operation, child))
+                    process = context.Process(
+                        target=_execute, args=(operation, child, run_lock)
+                    )
                     # Cleanup must know about the child before start can be interrupted.
                     active[controller] = (index, process)
                     process.start()

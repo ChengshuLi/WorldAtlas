@@ -122,7 +122,7 @@ def run(
     prepare_run_directory(
         output, input_cache=Path(settings['source_directory']), resume=resume
     )
-    with closing(RunLock(output / 'run.lock')):
+    with closing(RunLock(output / 'run.lock')) as run_lock:
         request = pin_file_bytes(path, data)
         saved_request_path = output / 'run-request.json'
         # A rejected request should leave the existing attempt history intact.
@@ -130,7 +130,7 @@ def run(
             not saved_request_path.is_file() or read_json(saved_request_path) != request
         ):
             raise ValueError('saved stage request changed or is missing')
-        attempt = open_run_attempt(output, resume=resume)
+        attempt = open_run_attempt(output, resume=resume, run_lock=run_lock)
         timing = attempt.timing
         with closing(timing):
             with timing.stage('setup'):
@@ -148,6 +148,7 @@ def run(
                     output,
                     checkpoints=attempt.checkpoints,
                     timing=timing,
+                    run_lock=run_lock,
                 ).run()
             return {**report, **timing.summary()['physical']}
 
@@ -164,6 +165,7 @@ class PhysicalBuild:
         *,
         checkpoints: Checkpoints,
         timing: Timing,
+        run_lock: RunLock,
     ) -> None:
         """Keep the inputs and services shared by the physical tasks.
 
@@ -174,6 +176,7 @@ class PhysicalBuild:
             output: Directory for physical task outputs and reports.
             checkpoints: Shared task runner and checkpoint store.
             timing: Shared timer for rasterization and downloads.
+            run_lock: Held run lock that shard workers retain.
         """
         self.configuration = configuration
         self.grid = grid
@@ -183,6 +186,7 @@ class PhysicalBuild:
         self.checkpoints = checkpoints
         self.files = checkpoints.files
         self.timing = timing
+        self.run_lock = run_lock
         self.minimum_free_bytes = configuration.get('minimum_free_bytes', 2 * (1 << 30))
         self.water_workers = configuration.get('max_parallel_shards', 2)
         self.water_batch_size = configuration['inland_water'].get('batch_size', 8192)
@@ -392,6 +396,7 @@ class PhysicalBuild:
                     ],
                     self.water_workers,
                     self.timing,
+                    run_lock=self.run_lock,
                 )
             finally:
                 with suppress(FileNotFoundError):

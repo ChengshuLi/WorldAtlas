@@ -26,7 +26,7 @@ Unfinished tasks run again. Their partial outputs stay in place for inspection u
 
 ### Stopping and measuring work
 
-Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal for every parent.
+Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal. Child workers retain the same run lock if the coordinator is killed. A new attempt can acquire it after the workers exit.
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 

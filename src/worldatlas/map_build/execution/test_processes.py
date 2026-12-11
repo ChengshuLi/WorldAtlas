@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from functools import partial
+from multiprocessing import get_context
 from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from time import monotonic, sleep
@@ -14,6 +15,7 @@ from unittest.mock import patch
 from worldatlas.map_build.execution.control import cancellation_context
 from worldatlas.map_build.execution.journal import verify_anchor
 from worldatlas.map_build.execution.processes import run_processes
+from worldatlas.map_build.execution.runtime import RunLock
 from worldatlas.map_build.execution.timing import Timing
 
 
@@ -64,11 +66,67 @@ def unpicklable_failure(timing):
     raise error
 
 
+def hold_run_until_released(directory, timing):
+    (directory / "worker-ready").touch()
+    wait_for_file(directory / "release-worker")
+    os._exit(0)
+
+
+def launch_locked_worker(directory):
+    with (
+        closing(RunLock(directory / "run.lock")) as run_lock,
+        closing(Timing(directory / "timing.jsonl")) as timing,
+    ):
+        run_processes(
+            [partial(hold_run_until_released, directory)],
+            1,
+            timing,
+            run_lock=run_lock,
+        )
+
+
 class ProcessTests(unittest.TestCase):
+    def test_worker_holds_run_lock_after_coordinator_is_killed(self):
+        with tempfile.TemporaryDirectory() as work:
+            directory = Path(work)
+            lock_path = directory / "run.lock"
+            coordinator = get_context("spawn").Process(
+                target=launch_locked_worker, args=(directory,)
+            )
+            coordinator.start()
+            ready = directory / "worker-ready"
+            release = directory / "release-worker"
+            try:
+                wait_for_file(ready)
+                coordinator.kill()
+                coordinator.join(timeout=5)
+                self.assertEqual(coordinator.exitcode, -signal.SIGKILL)
+                with self.assertRaisesRegex(ValueError, "another pipeline runner"):
+                    with closing(RunLock(lock_path)):
+                        self.fail("the next build acquired a lock while a worker could write")
+
+                release.touch()
+                deadline = monotonic() + 5
+                while True:
+                    try:
+                        with closing(RunLock(lock_path)):
+                            break
+                    except ValueError:
+                        if monotonic() >= deadline:
+                            raise
+                        sleep(0.01)
+            finally:
+                release.touch()
+                if coordinator.is_alive():
+                    coordinator.kill()
+                    coordinator.join(timeout=5)
+                coordinator.close()
+
     def test_jobs_overlap_restore_order_and_share_the_journal(self):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             folder = Path(work)
             completed = run_processes(
@@ -78,6 +136,7 @@ class ProcessTests(unittest.TestCase):
                 ],
                 2,
                 timing,
+                run_lock=run_lock,
             )
             self.assertEqual(
                 [result[0] for result in completed], ["first", "second", "third"]
@@ -100,6 +159,7 @@ class ProcessTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             folder = Path(work)
             ready = folder / "running"
@@ -115,6 +175,7 @@ class ProcessTests(unittest.TestCase):
                     ],
                     2,
                     timing,
+                    run_lock=run_lock,
                 )
             self.assertFalse((folder / "third").exists())
             events = {r.get("id"): r["event"] for r in timing.records}
@@ -133,31 +194,34 @@ class ProcessTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             with self.assertRaisesRegex(RuntimeError, "exited without a result"):
-                run_processes([exit_without_result], 1, timing)
+                run_processes([exit_without_result], 1, timing, run_lock=run_lock)
             with self.assertRaisesRegex(
                 RuntimeError, "ValueError: native failure"
             ) as error:
-                run_processes([unpicklable_failure], 1, timing)
+                run_processes([unpicklable_failure], 1, timing, run_lock=run_lock)
             self.assertIn("unpicklable_failure", error.exception.__notes__[0])
 
     def test_invalid_process_limit_and_unpicklable_input_fail_without_hanging(self):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             with self.assertRaisesRegex(ValueError, "positive"):
-                run_processes([exit_without_result], 0, timing)
+                run_processes([exit_without_result], 0, timing, run_lock=run_lock)
             with self.assertRaisesRegex(
                 (AttributeError, TypeError), "pickle|local object"
             ):
-                run_processes([lambda _: None], 1, timing)
+                run_processes([lambda _: None], 1, timing, run_lock=run_lock)
 
     def test_interrupt_during_worker_start_prevents_work_and_reaps_child(self):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             start = SpawnProcess.start
             started_pids = []
@@ -174,7 +238,7 @@ class ProcessTests(unittest.TestCase):
                 patch.object(SpawnProcess, "terminate"),
                 self.assertRaises(KeyboardInterrupt),
             ):
-                run_processes([partial(mark_work_started, work_started)], 1, timing)
+                run_processes([partial(mark_work_started, work_started)], 1, timing, run_lock=run_lock)
 
             self.assertFalse(work_started.exists())
             self.assertEqual(len(started_pids), 1)
@@ -185,6 +249,7 @@ class ProcessTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
         ):
             ready = Path(work) / "running"
 
@@ -200,7 +265,7 @@ class ProcessTests(unittest.TestCase):
                     patch.object(timing, "event", side_effect=stop),
                     self.assertRaises(InterruptedError),
                 ):
-                    run_processes([partial(pause_in_rule, ready)], 1, timing)
+                    run_processes([partial(pause_in_rule, ready)], 1, timing, run_lock=run_lock)
             self.assertEqual(
                 timing.summary()["division"]["interrupted_interval_details"][0]["id"],
                 "division/running-sibling",

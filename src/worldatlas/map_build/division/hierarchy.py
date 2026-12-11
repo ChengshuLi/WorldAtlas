@@ -35,7 +35,7 @@ from worldatlas.map_build.division.engine import (
 from worldatlas.map_build.division.shores import ShoreGeometry
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
-from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins
+from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
 from worldatlas.shared.files import (
@@ -559,6 +559,7 @@ class HierarchyDivision:
         compiled_divisions: dict[int, CompiledDivision],
         checkpoints: Checkpoints,
         timing: Timing,
+        run_lock: RunLock,
         reuse: Path | str | None = None,
     ) -> None:
         """Prepare the hierarchy, work directory, and optional reuse settings.
@@ -572,6 +573,7 @@ class HierarchyDivision:
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.
+            run_lock: Held run lock that parent division workers retain.
             reuse: Directory containing earlier division results.
         """
         self.geography, self.grid, self.physical = geography, grid, Path(physical)
@@ -580,6 +582,7 @@ class HierarchyDivision:
         self.division_workers = division_workers
         self.checkpoints = checkpoints
         self.timing = timing
+        self.run_lock = run_lock
         self.compiled_divisions = compiled_divisions
         self.previous_run_parent_receipts: dict[str, ParentDivisionReceipt] = (
             {} if reuse is None else read_parent_receipts(Path(reuse))
@@ -766,6 +769,7 @@ class HierarchyDivision:
                     ],
                     self.division_workers,
                     self.timing,
+                    run_lock=self.run_lock,
                 )
             # The whole level has finished. Record receipts in entity ID order
             # even when the workers finished in a different order.

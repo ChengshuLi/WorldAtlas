@@ -390,6 +390,7 @@ class Pipeline:
             self.out / "physical",
             checkpoints=self.attempt.checkpoints,
             timing=self.attempt.timing,
+            run_lock=self.attempt.run_lock,
         )
         return Path(operation.run()["directory"])
 
@@ -417,6 +418,7 @@ class Pipeline:
             reuse=reusable_division,
             checkpoints=self.attempt.checkpoints,
             timing=self.attempt.timing,
+            run_lock=self.attempt.run_lock,
         )
         return operation.run()
 
@@ -507,13 +509,15 @@ class Pipeline:
             Build report with pinned inputs and outputs and stage timings.
         """
         self._prepare_workspace()
-        with closing(RunLock(self.out / "run.lock")):
+        with closing(RunLock(self.out / "run.lock")) as run_lock:
             report_path = self.out / "report.json"
             if report_path.exists():
                 return self._read_verified_finished_report(report_path)
 
             config_bytes, saved_identity = self._read_build_request()
-            self.attempt = open_run_attempt(self.out, resume=self.resume)
+            self.attempt = open_run_attempt(
+                self.out, resume=self.resume, run_lock=run_lock
+            )
             with closing(self.attempt.timing):
                 return self._run_build(config_bytes, saved_identity)
 
