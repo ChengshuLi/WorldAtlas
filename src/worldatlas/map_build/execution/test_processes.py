@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from functools import partial
+from multiprocessing.context import SpawnProcess
 from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
@@ -148,6 +149,30 @@ class ProcessTests(unittest.TestCase):
                 (AttributeError, TypeError), "pickle|local object"
             ):
                 run_processes([lambda _: None], 1, timing)
+
+    def test_interrupt_during_worker_start_reaps_the_child(self):
+        with (
+            tempfile.TemporaryDirectory() as work,
+            closing(Timing(Path(work) / "timing.jsonl")) as timing,
+        ):
+            start = SpawnProcess.start
+            started_pids = []
+
+            def interrupt_after_start(process):
+                start(process)
+                started_pids.append(process.pid)
+                raise KeyboardInterrupt
+
+            with (
+                patch.object(SpawnProcess, "start", interrupt_after_start),
+                self.assertRaises(KeyboardInterrupt),
+            ):
+                operation = partial(pause_in_rule, Path(work) / "running")
+                run_processes([operation], 1, timing)
+
+            self.assertEqual(len(started_pids), 1)
+            with self.assertRaises(ProcessLookupError):
+                os.kill(started_pids[0], 0)
 
     def test_idle_wait_reports_cancellation(self):
         with (

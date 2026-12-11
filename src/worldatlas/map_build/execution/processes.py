@@ -111,6 +111,7 @@ def run_processes[Result](
     results: dict[int, Result] = {}
     # All workers stop together, so one set covers their unfinished intervals.
     open_worker_intervals: set[str] = set()
+    failed_worker: BaseProcess | None = None
     try:
         while len(results) < len(operations):
             check_cancelled()
@@ -119,12 +120,9 @@ def run_processes[Result](
                 controller, child = context.Pipe()
                 with child:
                     process = context.Process(target=_execute, args=(operation, child))
-                    try:
-                        process.start()
-                    except BaseException:
-                        controller.close()
-                        raise
-                active[controller] = (index, process)
+                    # Cleanup must know about the child before start can be interrupted.
+                    active[controller] = (index, process)
+                    process.start()
 
             for connection in cast(list[Connection], wait(active, timeout=0.1)):
                 index, process = active[connection]
@@ -146,20 +144,26 @@ def run_processes[Result](
                         timing.event(event)
                     case ("anchor",):
                         connection.send(timing.anchor())
+                    case ("error", error):
+                        failed_worker = process
+                        raise error
                     case _:
                         process.join()
                         del active[connection]
                         process.close()
                         connection.close()
-                        if message[0] == "error":
-                            raise message[1]
                         results[index] = message[1]
     finally:
-        for _, process in active.values():
-            process.terminate()
+        # A failed or interrupted start can leave a process without a PID.
+        started = [process for _, process in active.values() if process.pid is not None]
+        for process in started:
+            # The worker that reported the error has finished its task and can exit.
+            if process is not failed_worker:
+                process.terminate()
         timing.interrupt_intervals(open_worker_intervals)
-        for connection, (_, process) in active.items():
+        for process in started:
             process.join()
+        for connection, (_, process) in active.items():
             process.close()
             connection.close()
     return [results[index] for index in range(len(operations))]
