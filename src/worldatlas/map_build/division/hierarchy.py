@@ -1,4 +1,4 @@
-"""Apply the same parent division recursively, reusing verified unchanged outputs."""
+"""Divide parents by hierarchy level and reuse verified outputs."""
 
 import hashlib
 import shutil
@@ -321,8 +321,8 @@ class ParentJob:
     grid: Grid
     physical: Path
     directory: Path
-    ancestor: ParentDivisionReceipt | None
-    previous: ParentDivisionReceipt | None
+    ancestor_receipt: ParentDivisionReceipt | None
+    previous_run_receipt: ParentDivisionReceipt | None
 
 
 def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
@@ -341,7 +341,7 @@ def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
 
 def get_or_build_parent_mask(
     job: ParentJob,
-    ancestor: ParentDivisionReceipt,
+    ancestor_receipt: ParentDivisionReceipt,
     saved: ParentMembership | None,
     checkpoints: Checkpoints,
     timing: TaskTiming,
@@ -350,7 +350,7 @@ def get_or_build_parent_mask(
 
     Args:
         job: Parent and output directory to use.
-        ancestor: Completed subdivision that assigned the parent's cells.
+        ancestor_receipt: Completed subdivision that assigned the parent's cells.
         saved: Earlier membership mask and ancestor grid checksums, if available.
         checkpoints: Store for the verified mask.
         timing: Recorder for checkpoint events.
@@ -358,7 +358,7 @@ def get_or_build_parent_mask(
     Returns:
         Directory and file pins for the new or verified reused mask.
     """
-    ancestor_directory = Path(ancestor["directory"])
+    ancestor_directory = Path(ancestor_receipt["directory"])
     ancestor_grid_sha256 = [
         pin["sha256"] for pin in checkpoints.files.row_streams(ancestor_directory)
     ]
@@ -379,7 +379,7 @@ def get_or_build_parent_mask(
             assigned_rows(ancestor_directory / "report.json", job.parent_id),
         ),
         timing=timing,
-        inputs=ancestor["outputs"],
+        inputs=ancestor_receipt["outputs"],
         outputs=[directory],
     )
     return ParentMembership(
@@ -418,13 +418,13 @@ def divide_parent(
     current_receipt: ParentDivisionReceipt | None = (
         read_json(parent_receipt_path) if parent_receipt_path.exists() else None
     )
-    previous_parent_receipt = job.previous
+    previous_run_receipt = job.previous_run_receipt
     membership = None
-    if job.ancestor is not None:
-        saved_receipt = current_receipt or previous_parent_receipt
+    if job.ancestor_receipt is not None:
+        saved_receipt = current_receipt or previous_run_receipt
         membership = get_or_build_parent_mask(
             job,
-            job.ancestor,
+            job.ancestor_receipt,
             None if saved_receipt is None else saved_receipt.get("membership"),
             checkpoints,
             timing,
@@ -456,17 +456,17 @@ def divide_parent(
     # Reuse the whole parent division when its shared inputs and every rule
     # match. The saved grid already assigns this parent's cells to its children.
     if (
-        previous_parent_receipt is not None
-        and previous_parent_receipt["definition_sha256"] == definition_sha256
+        previous_run_receipt is not None
+        and previous_run_receipt["definition_sha256"] == definition_sha256
     ):
-        files.verify(previous_parent_receipt["outputs"])
-        parent_receipt = previous_parent_receipt.copy()
+        files.verify(previous_run_receipt["outputs"])
+        parent_receipt = previous_run_receipt.copy()
         parent_receipt["reused"] = True
     else:
         # Reuse any groups whose inputs still match. In a changed
         # group, reuse unchanged rule claims and merge them again.
         saved_rule_group_receipts = (
-            {} if previous_parent_receipt is None else previous_parent_receipt["groups"]
+            {} if previous_run_receipt is None else previous_run_receipt["groups"]
         )
         definition_pin: FilePin = {
             "path": str(definition_path.resolve()),
@@ -709,8 +709,8 @@ class HierarchyDivision:
         # The compiler puts World first, then orders each deeper level by entity ID.
         # Grouping by depth preserves that order.
         for parent_id in self.compiled_divisions:
-            ancestor = entities_by_id[parent_id]["parent_id"]
-            depth = 0 if ancestor is None else depths[ancestor] + 1
+            ancestor_id = entities_by_id[parent_id]["parent_id"]
+            depth = 0 if ancestor_id is None else depths[ancestor_id] + 1
             depths[parent_id] = depth
             parents_by_depth[depth].append(parent_id)
 
@@ -718,7 +718,7 @@ class HierarchyDivision:
             # For each non-root parent, the previous level defines its cells.
             jobs = []
             for parent_id in parents:
-                ancestor = entities_by_id[parent_id]["parent_id"]
+                ancestor_id = entities_by_id[parent_id]["parent_id"]
                 jobs.append(
                     ParentJob(
                         parent_id=parent_id,
@@ -726,10 +726,12 @@ class HierarchyDivision:
                         grid=self.grid,
                         physical=self.physical,
                         directory=self.division_directory / f"parent-{parent_id}",
-                        ancestor=None
-                        if ancestor is None
-                        else parent_receipts[str(ancestor)],
-                        previous=self.previous_run_parent_receipts.get(str(parent_id)),
+                        ancestor_receipt=None
+                        if ancestor_id is None
+                        else parent_receipts[str(ancestor_id)],
+                        previous_run_receipt=self.previous_run_parent_receipts.get(
+                            str(parent_id)
+                        ),
                     )
                 )
             if self.division_workers == 1 or len(jobs) == 1:
