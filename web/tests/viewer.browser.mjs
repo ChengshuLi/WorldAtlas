@@ -839,6 +839,49 @@ test("small pointer motion still picks a cell while dragging preserves the pick"
   }
 });
 
+test("copy shortcuts use the selected cell readout and preserve ordinary text copy", async () => {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
+  try {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin });
+    await loaded(page, `/${candidate}/index.html`, "v9.0");
+    await page.getByRole("button", { name: "Collapse legend" }).click();
+    const canvas = page.locator("#canvas");
+    const readout = page.locator("#selection");
+    const pasteboard = () => page.evaluate(() => navigator.clipboard.readText());
+    const expectCopied = (expected) => page.waitForFunction(
+      (text) => navigator.clipboard.readText().then((copied) => copied === text),
+      expected,
+    );
+
+    await page.evaluate(() => navigator.clipboard.writeText("previous clipboard contents"));
+    await canvas.focus();
+    await page.keyboard.press("Control+c");
+    assert.equal(await pasteboard(), "previous clipboard contents");
+
+    await canvas.click({ position: await pickPoint(page, 82, 20) });
+    const firstCell = await readout.textContent();
+    assert.equal(firstCell, "Cell 82, 20 · 28.50000°, 67.50000° · Asia (land)");
+    await page.keyboard.press("Control+c");
+    await expectCopied(firstCell);
+
+    await canvas.click({ position: await pickPoint(page, 74, 20) });
+    const secondCell = await readout.textContent();
+    assert.match(secondCell, /^Cell 74, 20 ·/);
+    await page.keyboard.press("Meta+c");
+    await expectCopied(secondCell);
+
+    await page.getByRole("button", { name: "Legend", exact: true }).click();
+    const search = page.getByRole("searchbox", { name: "Search continents" });
+    await search.fill("ordinary text");
+    await search.selectText();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+c" : "Control+c");
+    await expectCopied("ordinary text");
+    assert.equal(await readout.textContent(), secondCell);
+  } finally {
+    await page.close();
+  }
+});
+
 test("hovering one legend entry brightens it and keeps the other entry outlined", async () => {
   const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
   try {

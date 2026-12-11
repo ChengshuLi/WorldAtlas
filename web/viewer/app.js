@@ -12,6 +12,7 @@ const $ = (selector) => document.querySelector(selector);
 const map = $("#map");
 let canvas = $("#canvas");
 const status = $("#status");
+const selection = $("#selection");
 
 let meta, data, renderer;
 let terrain;
@@ -132,7 +133,6 @@ function cellAt(clientX, clientY) {
 
 function selectCell(cell) {
   selectedCell = cell;
-  const selection = $("#selection");
   if (cell) {
     const value = cellValue(data.rows, data.runs, cell.x, cell.y);
     const category = categoriesByCode.get(value);
@@ -316,16 +316,23 @@ function bindCanvasControls() {
     { passive: false },
   );
   canvas.addEventListener("keydown", (event) => {
-    if (
-      !data ||
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey
-    )
-      return;
+    if (!data || event.defaultPrevented || event.isComposing || event.altKey) return;
     const key = event.key.toLowerCase();
+    if (event.ctrlKey || event.metaKey) {
+      if (
+        key === "c" &&
+        !event.shiftKey &&
+        selectedCell &&
+        !document.getSelection()?.toString() &&
+        navigator.clipboard
+      ) {
+        event.preventDefault();
+        navigator.clipboard.writeText(selection.textContent).catch((error) => {
+          console.warn("Could not copy the selected map cell.", error);
+        });
+      }
+      return;
+    }
     if (key === "+" || key === "=") {
       event.preventDefault();
       zoom(2);
