@@ -30,7 +30,11 @@ type TimingOutcome = Literal["complete", "failed"]
 
 
 class TaskTiming(Protocol):
-    """Record timing for work that saves checkpoints."""
+    """Timing operations used by checkpointed work.
+
+    The main process records them directly. A child process sends the same
+    requests to the main process, which owns the journal.
+    """
 
     def event(self, value: dict[str, JSONValue]) -> None:
         """Write an event to the run journal."""

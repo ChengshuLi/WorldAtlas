@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from multiprocessing import get_context
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
-from pickle import PickleError, dumps
+from pickle import PickleError
 from traceback import format_exc
 from typing import Literal, cast
 
@@ -75,13 +75,14 @@ def _execute[Result](
             result = operation(ProcessTiming(connection))
         except BaseException as error:
             traceback = format_exc()
-            try:
-                # Some native library exceptions may not cross a process boundary.
-                dumps(error)
-            except (PickleError, TypeError, AttributeError):
-                error = RuntimeError(f"{type(error).__name__}: {error}")
             error.add_note(traceback)
-            connection.send(("error", error))
+            try:
+                connection.send(("error", error))
+            except (PickleError, TypeError, AttributeError):
+                # The pipe serializes the whole message before writing it.
+                fallback = RuntimeError(f"{type(error).__name__}: {error}")
+                fallback.add_note(traceback)
+                connection.send(("error", fallback))
         else:
             connection.send(("result", result))
 
