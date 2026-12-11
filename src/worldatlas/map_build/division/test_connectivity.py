@@ -79,7 +79,6 @@ class ConnectedScopes(unittest.TestCase):
             closing(Timing(root / "timing-events.jsonl")) as timing,
             closing(
                 ParentDivision(
-                    geo,
                     0,
                     grid,
                     root / "physical",

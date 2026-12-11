@@ -12,7 +12,7 @@ In a full map build, `--reuse-from` starts a separate run using an earlier physi
 
 ### Checkpoints and attempts
 
-A run lock lets one process at a time write to the run directory. Starting a build or resuming an interrupted one creates a build attempt. Within that attempt it can run many tasks, such as rasterizing a water shard or encoding the final grid.
+A run lock lets one build at a time use the run directory. That build's workers can write their own task outputs. Starting a build or resuming an interrupted one creates a build attempt. Within that attempt it can run many tasks, such as rasterizing a water shard or encoding the final grid.
 
 - `attempts/{BUILD_ATTEMPT_ID}/producer.json` records the code and runtime for one invocation of the builder.
 - `checkpoints/encode/attempt-{TASK_ATTEMPT_ID}/admitted.json` records the inputs and expected output paths for one try at encoding the map. If the task fails, this file stays beside the traceback in `error.log`.
@@ -26,7 +26,7 @@ Unfinished tasks run again. Their partial outputs stay in place for inspection u
 
 ### Stopping and measuring work
 
-Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule also requests cancellation for its group.
+Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal for every parent.
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 

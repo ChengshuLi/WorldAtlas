@@ -3,9 +3,11 @@
 import hashlib
 import shutil
 import threading
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import suppress
-from functools import cached_property, partial
+from dataclasses import dataclass
+from functools import cache, cached_property, partial
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -32,8 +34,9 @@ from worldatlas.map_build.division.engine import (
 )
 from worldatlas.map_build.division.shores import ShoreGeometry
 from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins
-from worldatlas.map_build.execution.timing import Timing
+from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
 from worldatlas.shared.files import (
     FilePin,
@@ -309,6 +312,239 @@ def assemble_ownership(
     return write_run_rows(directory, grid, combined_rows())
 
 
+@dataclass(frozen=True, slots=True)
+class ParentJob:
+    """Inputs and destination for one geographic division."""
+
+    parent_id: int
+    compiled: CompiledDivision
+    grid: Grid
+    physical: Path
+    directory: Path
+    ancestor: ParentDivisionReceipt | None
+    previous: ParentDivisionReceipt | None
+
+
+def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
+    """Read the physical shore cells before assigning ownership.
+
+    Args:
+        physical: Directory holding the physical land and water grid.
+        grid: Dimensions and position of that grid.
+
+    Returns:
+        Shore geometry shared by the rules that need it.
+    """
+    with open_grid(physical, grid) as rows:
+        return ShoreGeometry(rows)
+
+
+def get_or_build_parent_mask(
+    job: ParentJob,
+    ancestor: ParentDivisionReceipt,
+    saved: ParentMembership | None,
+    checkpoints: Checkpoints,
+    timing: TaskTiming,
+) -> ParentMembership:
+    """Get the mask for the cells the ancestor assigned to this parent.
+
+    Args:
+        job: Parent and output directory to use.
+        ancestor: Completed subdivision that assigned the parent's cells.
+        saved: Earlier membership mask and ancestor grid checksums, if available.
+        checkpoints: Store for the verified mask.
+        timing: Recorder for checkpoint events.
+
+    Returns:
+        Directory and file pins for the new or verified reused mask.
+    """
+    ancestor_directory = Path(ancestor["directory"])
+    ancestor_grid_sha256 = [
+        pin["sha256"] for pin in checkpoints.files.row_streams(ancestor_directory)
+    ]
+    if saved is not None and saved["ancestor_grid_sha256"] == ancestor_grid_sha256:
+        checkpoints.files.verify(saved["outputs"])
+        return saved
+
+    directory = job.directory / "membership"
+    checkpoints.run_function(
+        f"membership-{job.parent_id}",
+        "division",
+        partial(
+            write_parent_membership_mask,
+            job.grid,
+            ancestor_directory,
+            job.parent_id,
+            directory,
+            assigned_rows(ancestor_directory / "report.json", job.parent_id),
+        ),
+        timing=timing,
+        inputs=ancestor["outputs"],
+        outputs=[directory],
+    )
+    return ParentMembership(
+        directory=str(directory),
+        ancestor_grid_sha256=ancestor_grid_sha256,
+        outputs=checkpoints.files.row_streams(directory),
+    )
+
+
+def divide_parent(
+    job: ParentJob,
+    *,
+    checkpoints: Checkpoints,
+    timing: TaskTiming,
+    division_workers: int,
+    empty_ownership: Callable[[], Path],
+    physical_shores: Callable[[], ShoreGeometry],
+) -> ParentDivisionReceipt:
+    """Prepare one parent's membership and save its finished division receipt.
+
+    Args:
+        job: Inputs and output paths for one parent.
+        checkpoints: Checkpoint store for this build attempt.
+        timing: Recorder for checkpoint events.
+        division_workers: Maximum parallel rules inside this parent.
+        empty_ownership: Supplies the empty starting ownership grid.
+        physical_shores: Supplies the physical shore geometry on first use.
+
+    Returns:
+        Paths, checksums, and reuse details for this parent's completed grid.
+    """
+    files = checkpoints.files
+    job.directory.mkdir(exist_ok=True)
+    temporary_directory = job.directory / "temporary"
+    parent_receipt_path = job.directory / "result.json"
+    current_receipt: ParentDivisionReceipt | None = (
+        read_json(parent_receipt_path) if parent_receipt_path.exists() else None
+    )
+    previous_parent_receipt = job.previous
+    membership = None
+    if job.ancestor is not None:
+        saved_receipt = current_receipt or previous_parent_receipt
+        membership = get_or_build_parent_mask(
+            job,
+            job.ancestor,
+            None if saved_receipt is None else saved_receipt.get("membership"),
+            checkpoints,
+            timing,
+        )
+    membership_directory = None if membership is None else Path(membership["directory"])
+    shared_reuse_inputs, parent_definition = parent_division_reuse_inputs(
+        job.parent_id,
+        job.grid,
+        job.physical,
+        membership_directory,
+        compiled=job.compiled,
+        files=files,
+    )
+    definition_bytes = json_bytes(parent_definition)
+    definition_sha256 = hashlib.sha256(definition_bytes).hexdigest()
+    definition_path = job.directory / "definition.json"
+    if definition_path.exists():
+        if files.pin(definition_path)["sha256"] != definition_sha256:
+            raise ValueError("parent definition changed on resume")
+    else:
+        write_bytes_atomic(definition_path, definition_bytes)
+    # Keep the original reuse status when resuming this build.
+    if current_receipt is not None:
+        files.verify(current_receipt["outputs"])
+        with suppress(FileNotFoundError):
+            shutil.rmtree(temporary_directory)
+        return current_receipt
+
+    # Reuse the whole parent division when its shared inputs and every rule
+    # match. The saved grid already assigns this parent's cells to its children.
+    if (
+        previous_parent_receipt is not None
+        and previous_parent_receipt["definition_sha256"] == definition_sha256
+    ):
+        files.verify(previous_parent_receipt["outputs"])
+        parent_receipt = previous_parent_receipt.copy()
+        parent_receipt["reused"] = True
+    else:
+        # Reuse any groups whose inputs still match. In a changed
+        # group, reuse unchanged rule claims and merge them again.
+        saved_rule_group_receipts = (
+            {} if previous_parent_receipt is None else previous_parent_receipt["groups"]
+        )
+        definition_pin: FilePin = {
+            "path": str(definition_path.resolve()),
+            "sha256": definition_sha256,
+        }
+        parent_division = ParentDivision(
+            job.parent_id,
+            job.grid,
+            job.physical,
+            job.directory / "calculation",
+            division_workers=division_workers,
+            compiled=job.compiled,
+            shared_reuse_inputs=shared_reuse_inputs,
+            saved_rule_group_receipts=saved_rule_group_receipts,
+            get_physical_shore_geometry=physical_shores,
+            empty_ownership_directory=empty_ownership(),
+            temporary_directory=temporary_directory,
+            membership_directory=membership_directory,
+            checkpoints=checkpoints,
+            timing=timing,
+            input_pins=[definition_pin],
+        )
+        try:
+            parent_division.run_land_phase()
+            # The last group supplies the finished grid of direct child IDs.
+            # Its directory can point to a group reused from an earlier run.
+            ownership_directory = parent_division.run_water_phase()
+        finally:
+            parent_division.close()
+        # Pin the row index, run data, and layer report for reuse.
+        ownership_file_pins = [
+            *files.row_streams(ownership_directory),
+            files.pin(ownership_directory / "report.json"),
+        ]
+        parent_receipt = ParentDivisionReceipt(
+            directory=str(ownership_directory),
+            definition_sha256=definition_sha256,
+            reused=False,
+            # Each group records its merged grid and its claims by rule ID.
+            groups=parent_division.rule_group_receipts,
+            outputs=ownership_file_pins,
+        )
+    parent_receipt["membership"] = membership
+    write_json(parent_receipt_path, parent_receipt)
+    with suppress(FileNotFoundError):
+        shutil.rmtree(temporary_directory)
+    return parent_receipt
+
+
+def divide_parent_in_process(
+    job: ParentJob,
+    checkpoint_root: Path,
+    attempt_id: str,
+    empty_ownership: Path,
+    timing: TaskTiming,
+) -> ParentDivisionReceipt:
+    """Reopen the build inputs and divide one parent in a worker.
+
+    Args:
+        job: Inputs and destination for one parent.
+        checkpoint_root: Active build's checkpoint directory.
+        attempt_id: Active build attempt used by all checkpoints.
+        empty_ownership: Shared starting grid prepared by the coordinator.
+        timing: Connection to the build's journal.
+
+    Returns:
+        Verified receipt for the completed parent division.
+    """
+    return divide_parent(
+        job,
+        checkpoints=Checkpoints(checkpoint_root, attempt_id),
+        timing=timing,
+        division_workers=1,
+        empty_ownership=lambda: empty_ownership,
+        physical_shores=cache(partial(read_physical_shores, job.physical, job.grid)),
+    )
+
+
 class HierarchyDivision:
     """Divide each configured parent after its own owner is known."""
 
@@ -332,7 +568,7 @@ class HierarchyDivision:
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
-            division_workers: Maximum number of rules to run at once in a group.
+            division_workers: Limit on concurrent parents or rules within one parent.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.
@@ -344,7 +580,6 @@ class HierarchyDivision:
         self.division_workers = division_workers
         self.checkpoints = checkpoints
         self.timing = timing
-        self.files = checkpoints.files
         self.compiled_divisions = compiled_divisions
         self.previous_run_parent_receipts: dict[str, ParentDivisionReceipt] = (
             {} if reuse is None else read_parent_receipts(Path(reuse))
@@ -364,8 +599,9 @@ class HierarchyDivision:
         """
         with self._physical_shore_lock:
             if self._physical_shore_geometry is None:
-                with open_grid(self.physical, self.grid) as physical:
-                    self._physical_shore_geometry = ShoreGeometry(physical)
+                self._physical_shore_geometry = read_physical_shores(
+                    self.physical, self.grid
+                )
             return self._physical_shore_geometry
 
     @cached_property
@@ -383,52 +619,6 @@ class HierarchyDivision:
             [directory],
         )
         return directory
-
-    def get_or_build_parent_mask(
-        self,
-        parent_id: int,
-        parent_directory: Path,
-        ancestor: ParentDivisionReceipt,
-        saved: ParentMembership | None,
-    ) -> ParentMembership:
-        """Get the mask for the cells the ancestor assigned to this parent.
-
-        Args:
-            parent_id: Entity whose cells to select.
-            parent_directory: Current build's directory for this parent.
-            ancestor: Completed subdivision that assigned the parent's cells.
-            saved: Earlier membership mask and ancestor grid checksums, if available.
-
-        Returns:
-            Directory and file pins for the new or verified reused mask.
-        """
-        ancestor_directory = Path(ancestor["directory"])
-        ancestor_grid_sha256 = [
-            pin["sha256"] for pin in self.files.row_streams(ancestor_directory)
-        ]
-        if saved is not None and saved["ancestor_grid_sha256"] == ancestor_grid_sha256:
-            self.files.verify(saved["outputs"])
-            return saved
-
-        directory = parent_directory / "membership"
-        self.run_checkpointed_task(
-            f"membership-{parent_id}",
-            partial(
-                write_parent_membership_mask,
-                self.grid,
-                ancestor_directory,
-                parent_id,
-                directory,
-                assigned_rows(ancestor_directory / "report.json", parent_id),
-            ),
-            ancestor["outputs"],
-            [directory],
-        )
-        return ParentMembership(
-            directory=str(directory),
-            ancestor_grid_sha256=ancestor_grid_sha256,
-            outputs=self.files.row_streams(directory),
-        )
 
     def run_checkpointed_task[Result: JSONValue](
         self,
@@ -456,131 +646,6 @@ class HierarchyDivision:
             inputs=inputs,
             outputs=outputs,
         )
-
-    def divide_or_reuse_parent(
-        self,
-        parent_id: int,
-        compiled_division: CompiledDivision,
-        ancestor_receipt: ParentDivisionReceipt | None,
-    ) -> ParentDivisionReceipt:
-        """Prepare one parent's membership and save its finished division receipt.
-
-        Args:
-            parent_id: Entity whose cells will be assigned to its children.
-            compiled_division: The parent's children and compiled rules.
-            ancestor_receipt: Result that assigned cells to this parent. World
-                uses the whole grid and has no ancestor receipt.
-
-        Returns:
-            Paths, checksums, and reuse details for this parent's completed grid.
-        """
-        parent_division_directory = self.division_directory / f"parent-{parent_id}"
-        parent_division_directory.mkdir(exist_ok=True)
-        temporary_directory = parent_division_directory / "temporary"
-        parent_receipt_path = parent_division_directory / "result.json"
-        current_receipt: ParentDivisionReceipt | None = (
-            read_json(parent_receipt_path) if parent_receipt_path.exists() else None
-        )
-        previous_parent_receipt = self.previous_run_parent_receipts.get(str(parent_id))
-        membership = None
-        if ancestor_receipt is not None:
-            saved_receipt = current_receipt or previous_parent_receipt
-            membership = self.get_or_build_parent_mask(
-                parent_id,
-                parent_division_directory,
-                ancestor_receipt,
-                None if saved_receipt is None else saved_receipt.get("membership"),
-            )
-        membership_directory = (
-            None if membership is None else Path(membership["directory"])
-        )
-        shared_reuse_inputs, parent_definition = parent_division_reuse_inputs(
-            parent_id,
-            self.grid,
-            self.physical,
-            membership_directory,
-            compiled=compiled_division,
-            files=self.files,
-        )
-        definition_bytes = json_bytes(parent_definition)
-        definition_sha256 = hashlib.sha256(definition_bytes).hexdigest()
-        definition_path = parent_division_directory / "definition.json"
-        if definition_path.exists():
-            if self.files.pin(definition_path)["sha256"] != definition_sha256:
-                raise ValueError("parent definition changed on resume")
-        else:
-            write_bytes_atomic(definition_path, definition_bytes)
-        # Keep the original reuse status when resuming this build.
-        if current_receipt is not None:
-            self.files.verify(current_receipt["outputs"])
-            with suppress(FileNotFoundError):
-                shutil.rmtree(temporary_directory)
-            return current_receipt
-
-        # Reuse the whole parent division when its shared inputs and every rule
-        # match. The saved grid already assigns this parent's cells to its children.
-        if (
-            previous_parent_receipt is not None
-            and previous_parent_receipt["definition_sha256"] == definition_sha256
-        ):
-            self.files.verify(previous_parent_receipt["outputs"])
-            parent_receipt = previous_parent_receipt.copy()
-            parent_receipt["reused"] = True
-        else:
-            # Reuse any groups whose inputs still match. In a changed
-            # group, reuse unchanged rule claims and merge them again.
-            saved_rule_group_receipts = (
-                {}
-                if previous_parent_receipt is None
-                else previous_parent_receipt["groups"]
-            )
-            definition_pin: FilePin = {
-                "path": str(definition_path.resolve()),
-                "sha256": definition_sha256,
-            }
-            parent_division = ParentDivision(
-                self.geography,
-                parent_id,
-                self.grid,
-                self.physical,
-                parent_division_directory / "calculation",
-                division_workers=self.division_workers,
-                compiled=compiled_division,
-                shared_reuse_inputs=shared_reuse_inputs,
-                saved_rule_group_receipts=saved_rule_group_receipts,
-                get_physical_shore_geometry=self.get_physical_shore_geometry,
-                empty_ownership_directory=self.empty_ownership_directory,
-                temporary_directory=temporary_directory,
-                membership_directory=membership_directory,
-                checkpoints=self.checkpoints,
-                timing=self.timing,
-                input_pins=[definition_pin],
-            )
-            try:
-                parent_division.run_land_phase()
-                # The last group supplies the finished grid of direct child IDs.
-                # Its directory can point to a group reused from an earlier run.
-                ownership_directory = parent_division.run_water_phase()
-            finally:
-                parent_division.close()
-            # Pin the row index, run data, and layer report for reuse.
-            ownership_file_pins = [
-                *self.files.row_streams(ownership_directory),
-                self.files.pin(ownership_directory / "report.json"),
-            ]
-            parent_receipt = ParentDivisionReceipt(
-                directory=str(ownership_directory),
-                definition_sha256=definition_sha256,
-                reused=False,
-                # Each group records its merged grid and its claims by rule ID.
-                groups=parent_division.rule_group_receipts,
-                outputs=ownership_file_pins,
-            )
-        parent_receipt["membership"] = membership
-        write_json(parent_receipt_path, parent_receipt)
-        with suppress(FileNotFoundError):
-            shutil.rmtree(temporary_directory)
-        return parent_receipt
 
     def assemble_parent_results(
         self, parent_receipts: dict[str, ParentDivisionReceipt]
@@ -631,7 +696,7 @@ class HierarchyDivision:
         )
 
     def run(self) -> DivisionReport:
-        """Divide parents in order and combine the results into one ownership grid.
+        """Complete each hierarchy level before running its descendants.
 
         Returns:
             Division report with the final layer directory and each parent's
@@ -639,13 +704,63 @@ class HierarchyDivision:
         """
         parent_receipts: dict[str, ParentDivisionReceipt] = {}
         entities_by_id = {entity["id"]: entity for entity in self.geography["entities"]}
-        for parent_id, compiled_division in self.compiled_divisions.items():
-            ancestor_id = entities_by_id[parent_id]["parent_id"]
-            ancestor_receipt = (
-                None if ancestor_id is None else parent_receipts[str(ancestor_id)]
-            )
-            parent_receipts[str(parent_id)] = self.divide_or_reuse_parent(
-                parent_id, compiled_division, ancestor_receipt
+        depths: dict[int, int] = {}
+        parents_by_depth: defaultdict[int, list[int]] = defaultdict(list)
+        # The compiler orders divisions by depth and then by entity ID.
+        for parent_id in self.compiled_divisions:
+            ancestor = entities_by_id[parent_id]["parent_id"]
+            depth = 0 if ancestor is None else depths[ancestor] + 1
+            depths[parent_id] = depth
+            parents_by_depth[depth].append(parent_id)
+
+        for parents in parents_by_depth.values():
+            jobs = []
+            for parent_id in parents:
+                ancestor = entities_by_id[parent_id]["parent_id"]
+                jobs.append(
+                    ParentJob(
+                        parent_id=parent_id,
+                        compiled=self.compiled_divisions[parent_id],
+                        grid=self.grid,
+                        physical=self.physical,
+                        directory=self.division_directory / f"parent-{parent_id}",
+                        ancestor=None
+                        if ancestor is None
+                        else parent_receipts[str(ancestor)],
+                        previous=self.previous_run_parent_receipts.get(str(parent_id)),
+                    )
+                )
+            if self.division_workers == 1 or len(jobs) == 1:
+                receipts = [
+                    divide_parent(
+                        job,
+                        checkpoints=self.checkpoints,
+                        timing=self.timing,
+                        division_workers=self.division_workers,
+                        empty_ownership=lambda: self.empty_ownership_directory,
+                        physical_shores=self.get_physical_shore_geometry,
+                    )
+                    for job in jobs
+                ]
+            else:
+                empty = self.empty_ownership_directory
+                receipts = run_processes(
+                    [
+                        partial(
+                            divide_parent_in_process,
+                            job,
+                            self.checkpoints.root,
+                            self.checkpoints.build_attempt_id,
+                            empty,
+                        )
+                        for job in jobs
+                    ],
+                    self.division_workers,
+                    self.timing,
+                )
+            parent_receipts.update(
+                (str(job.parent_id), receipt)
+                for job, receipt in zip(jobs, receipts, strict=True)
             )
 
         division_report = self.assemble_parent_results(parent_receipts)

@@ -7,10 +7,10 @@ import threading
 import time
 import uuid
 from collections.abc import Generator, Iterable
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Self, TypedDict
+from typing import Any, Literal, Protocol, Self, TypedDict
 
 from worldatlas.map_build.execution.control import emit_progress
 from worldatlas.map_build.execution.journal import (
@@ -19,11 +19,32 @@ from worldatlas.map_build.execution.journal import (
     journal_anchor,
     read_journal_for_resume,
 )
-from worldatlas.shared.files import write_bytes_atomic
+from worldatlas.shared.files import JSONValue, write_bytes_atomic
 
 TIMING_LOG = "timing-events.jsonl"
 
 type TimingKind = Literal["processing", "download", "wall"]
+
+
+type TimingOutcome = Literal["complete", "failed"]
+
+
+class TaskTiming(Protocol):
+    """Record timing for work that saves checkpoints."""
+
+    def event(self, value: dict[str, JSONValue]) -> None:
+        """Write an event to the run journal."""
+        ...
+
+    def anchor(self) -> JournalAnchor:
+        """Return the current verified journal prefix."""
+        ...
+
+    def measure(
+        self, stage_name: str, work_name: str, *, timing_kind: TimingKind = "processing"
+    ) -> AbstractContextManager[None]:
+        """Measure an operation until it finishes or raises."""
+        ...
 
 
 class InterruptedInterval(TypedDict):
@@ -293,6 +314,28 @@ class Timing:
         Yields:
             Control to the code being timed.
         """
+        token = self.start_interval(stage_name, work_name, timing_kind)
+        try:
+            yield
+        except BaseException:
+            self.finish_interval(token, "failed")
+            raise
+        else:
+            self.finish_interval(token, "complete")
+
+    def start_interval(
+        self, stage_name: str, work_name: str, timing_kind: TimingKind
+    ) -> str:
+        """Start measuring work and include it in future heartbeats.
+
+        Args:
+            stage_name: Stage that receives the elapsed time.
+            work_name: Unique work label within the stage.
+            timing_kind: How the interval counts toward elapsed processing time.
+
+        Returns:
+            Journal token that identifies this interval.
+        """
         token = uuid.uuid4().hex
         record = {
             "event": "start",
@@ -305,26 +348,20 @@ class Timing:
         with self.lock:
             self.event(record)
             self.active[token] = record
-        try:
-            yield
-        except BaseException:
-            self._finish(token, record, "failed")
-            raise
-        else:
-            self._finish(token, record, "complete")
+        return token
 
-    def _finish(self, token: str, record: dict[str, Any], event: str) -> None:
-        """Record an interval's end and remove it from active work.
+    def finish_interval(self, token: str, outcome: TimingOutcome) -> None:
+        """Record a known outcome and stop sending heartbeats.
 
         Args:
-            token: Unique interval ID.
-            record: Start-event fields that identify this work.
-            event: Outcome, either "complete" or "failed".
+            token: Identifier returned when the interval started.
+            outcome: Whether the work completed or raised an error.
         """
         with self.lock:
+            record = self.active[token]
             self.event(
                 {
-                    "event": event,
+                    "event": outcome,
                     "token": token,
                     "id": record["id"],
                     "group": record["group"],
@@ -332,7 +369,17 @@ class Timing:
                     "monotonic_seconds": time.monotonic(),
                 }
             )
-            self.active.pop(token, None)
+            del self.active[token]
+
+    def interrupt_intervals(self, tokens: Iterable[str]) -> None:
+        """Stop heartbeats for work whose exact end time is unknown.
+
+        Args:
+            tokens: Active intervals belonging to a stopped worker.
+        """
+        with self.lock:
+            for token in tokens:
+                self.active.pop(token, None)
 
     def anchor(self) -> JournalAnchor:
         """Hash the current timing log while writes are locked.

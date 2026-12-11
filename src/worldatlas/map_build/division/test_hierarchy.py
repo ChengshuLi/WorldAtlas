@@ -117,6 +117,19 @@ class HierarchyTests(unittest.TestCase):
             ParentDivision.prepare_group_claims(context, rules, None, {}, {})
         self.assertEqual(calculate.call_count, 1)
 
+    def test_parallel_rules_report_the_original_failure(self):
+        context = SimpleNamespace(
+            input_pins=[],
+            file_checksums=SimpleNamespace(row_streams=lambda _: []),
+            membership_directory=None,
+            calculation_directory=Path("."),
+            division_workers=2,
+            run_checkpointed_task=Mock(side_effect=ValueError("invalid geography")),
+        )
+        rules = [{"id": ident, "operation": "assign_area"} for ident in ("first", "second")]
+        with self.assertRaisesRegex(ValueError, "invalid geography"):
+            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+
     def test_failed_rule_preserves_cause_when_a_peer_stops(self):
         peer_started = threading.Event()
         cancelled = threading.Event()
@@ -487,6 +500,104 @@ class HierarchyTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     RuleIndex(geography).compile_divisions([0])
 
+    def test_parallel_resume_keeps_finished_rules_and_waits_for_ancestors(self):
+        grid = Grid(16, 8, 22.5)
+        geography = selection()["geography"]
+        assignments = (
+            ("land", 0, 101, "land"),
+            ("water", 0, 102, "water"),
+            ("first", 101, 201, "land"),
+            ("second", 101, 201, "land"),
+            ("ocean", 102, 202, "water"),
+            ("grandchild", 201, 301, "land"),
+        )
+        for name, parent, child, kind in assignments:
+            if name != "second":
+                geography["entities"].append(
+                    dict(id=child, parent_id=parent, physical_class=kind)
+                )
+            geography["rules"].append(dict(
+                id=name, parent_id=parent, operation="assign_area",
+                physical_class=kind, unit="cell", unassigned_only=False,
+            ))
+            geography["rule_targets"].append(
+                dict(rule_id=name, entity_id=child, label_point_id=None)
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            physical = root / "physical"
+            write_layer(
+                physical, grid,
+                ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
+            )
+            compiled = RuleIndex(geography).compile_divisions()
+            serial = HierarchyDivision(
+                geography, grid, physical, root / "serial",
+                division_workers=1, compiled_divisions=compiled,
+                **self.checkpoint_arguments(root / "serial"),
+            ).run()
+
+            run = root / "parallel"
+            run.mkdir()
+            journal = run / "timing-events.jsonl"
+            initial = Timing(journal, attempt="initial")
+            self.addCleanup(initial.close)
+            checkpoint_dir = run / "checkpoints"
+            first = f'parent-101-{rule_directory(Path("."), "first").name}'
+            second = f'parent-101-{rule_directory(Path("."), "second").name}'
+            begin = initial.start_interval
+
+            def interrupt_second_rule(stage, name, kind):
+                token = begin(stage, name, kind)
+                if name == second:
+                    self.assertTrue((checkpoint_dir / first / "complete.json").is_file())
+                    cancelled.set()
+                return token
+
+            with (
+                cancellation_context() as cancelled,
+                patch.object(initial, "start_interval", side_effect=interrupt_second_rule),
+                self.assertRaises(InterruptedError),
+            ):
+                HierarchyDivision(
+                    geography, grid, physical, run / "division",
+                    division_workers=2, compiled_divisions=compiled,
+                    checkpoints=Checkpoints(checkpoint_dir, initial.attempt),
+                    timing=initial,
+                ).run()
+            initial.close()
+            self.assertFalse((checkpoint_dir / second / "complete.json").exists())
+            self.assertFalse((run / "division/parent-201").exists())
+
+            checkpoints = Checkpoints(checkpoint_dir, "resume")
+            for saved in checkpoints.verify_resume_journal():
+                checkpoints.verify_checkpoint_files(saved)
+            resumed = Timing(journal, resume=True, attempt="resume")
+            self.addCleanup(resumed.close)
+            parallel = HierarchyDivision(
+                geography, grid, physical, run / "division",
+                division_workers=2, compiled_divisions=compiled,
+                checkpoints=checkpoints, timing=resumed,
+            ).run()
+            self.assertEqual(list(parallel["parents"]), ["0", "101", "102", "201"])
+            self.assertTrue(any(
+                event["event"] == "checkpoint-reused"
+                and event["id"] == f"division/{first}"
+                and event["completed_in_attempt"] == "initial"
+                for event in resumed.records
+            ))
+            self.assertTrue((checkpoint_dir / second / "complete.json").is_file())
+            interrupted = resumed.summary()["division"]["interrupted_interval_details"]
+            self.assertIn(f"division/{second}", [item["id"] for item in interrupted])
+            for saved in checkpoints.verify_resume_journal():
+                checkpoints.verify_checkpoint_files(saved)
+            for filename in ("rows.u32le", "runs.u32le"):
+                self.assertEqual(
+                    (Path(serial["directory"]) / filename).read_bytes(),
+                    (Path(parallel["directory"]) / filename).read_bytes(),
+                )
+
     def test_child_division_changes_only_its_parent_cells_and_can_resume(self):
         grid = Grid(24, 12, 15)
         geography = selection()["geography"]
@@ -556,7 +667,6 @@ class HierarchyTests(unittest.TestCase):
                 ValueError, "requires inherited parent membership"
             ):
                 ParentDivision(
-                    geography,
                     101,
                     grid,
                     root / "physical",
@@ -571,7 +681,6 @@ class HierarchyTests(unittest.TestCase):
                     **self.checkpoint_arguments(root / "no-membership"),
                 )
             parent = ParentDivision(
-                geography,
                 0,
                 grid,
                 root / "physical",

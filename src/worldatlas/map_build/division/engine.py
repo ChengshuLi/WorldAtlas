@@ -45,10 +45,9 @@ from worldatlas.map_build.division.shores import (
 )
 from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
 from worldatlas.map_build.execution.runtime import Checkpoints
-from worldatlas.map_build.execution.timing import Timing
+from worldatlas.map_build.execution.timing import TaskTiming
 from worldatlas.map_build.inputs.selection_types import (
     EligibleClass,
-    GeographicSelection,
     PhysicalClass,
     RuleOperation,
 )
@@ -312,7 +311,6 @@ class ParentDivision:
 
     def __init__(
         self,
-        geography: GeographicSelection,
         parent_id: int,
         grid: Grid,
         full_physical_grid_directory: Path | str,
@@ -323,7 +321,7 @@ class ParentDivision:
         shared_reuse_inputs: DivisionReuseInputs,
         saved_rule_group_receipts: Mapping[str, RuleGroupReceipt],
         checkpoints: Checkpoints,
-        timing: Timing,
+        timing: TaskTiming,
         get_physical_shore_geometry: Callable[[], ShoreGeometry],
         empty_ownership_directory: Path,
         temporary_directory: Path,
@@ -333,7 +331,6 @@ class ParentDivision:
         """Prepare the grids and rule state for dividing one parent.
 
         Args:
-            geography: Saved geographic selection, including the entity hierarchy.
             parent_id: ID of the entity whose cells will be divided.
             grid: Shared map dimensions and cell coordinates.
             full_physical_grid_directory: Land and water row files for the whole map.
@@ -399,12 +396,7 @@ class ParentDivision:
         self._shore_references_for_water = None
         try:
             if membership_directory is None:
-                parent_entity = next(
-                    entity
-                    for entity in geography["entities"]
-                    if entity["id"] == parent_id
-                )
-                if parent_entity["parent_id"] is not None:
+                if parent_id != 0:
                     raise ValueError(
                         "a non-root division requires inherited parent membership"
                     )
@@ -715,10 +707,7 @@ class ParentDivision:
 
         failure = None
         failure_lock = threading.Lock()
-        with (
-            cancellation_context() as cancelled,
-            ThreadPoolExecutor(max_workers=self.division_workers) as executor,
-        ):
+        with cancellation_context() as cancelled:
 
             def run(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
                 """Prepare one rule's claims and request cancellation if it fails.
@@ -779,24 +768,27 @@ class ParentDivision:
                             cancelled.set()
                     raise
 
-            # Each thread needs a copy of the context that holds the stop flag.
-            # Collect results in rule order so the merge receives a stable order.
-            futures = [executor.submit(copy_context().run, run, r) for r in rules]
-            try:
-                return dict(future.result() for future in futures)
-            except BaseException as error:
-                cancelled.set()
-                for future in futures:
-                    future.cancel()
-                # A peer can report cancellation before we read the failed rule's
-                # result. Use the recorded failure to explain why the group stopped.
-                if (
-                    isinstance(error, InterruptedError)
-                    and failure is not None
-                    and error is not failure
-                ):
-                    raise failure from None
-                raise
+            if self.division_workers == 1 or len(rules) <= 1:
+                return dict(map(run, rules))
+            with ThreadPoolExecutor(max_workers=self.division_workers) as executor:
+                # Each thread needs a copy of the context that holds the stop flag.
+                # Collect results in rule order so the merge receives a stable order.
+                futures = [executor.submit(copy_context().run, run, r) for r in rules]
+                try:
+                    return dict(future.result() for future in futures)
+                except BaseException as error:
+                    cancelled.set()
+                    for future in futures:
+                        future.cancel()
+                    # A peer can report cancellation before we read the failed rule's
+                    # result. Use the recorded failure to explain why the group stopped.
+                    if (
+                        isinstance(error, InterruptedError)
+                        and failure is not None
+                        and error is not failure
+                    ):
+                        raise failure from None
+                    raise
 
     def merge_group_claims(
         self, name: str, snapshot: Path, claim_receipts: Mapping[str, OwnershipReceipt]
