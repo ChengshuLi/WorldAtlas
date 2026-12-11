@@ -12,7 +12,7 @@ In a full map build, `--reuse-from` starts a separate run using an earlier physi
 
 ### Checkpoints and attempts
 
-A run lock lets one process at a time write to the run directory. Starting a build or resuming an interrupted one creates a build attempt. Within that attempt it can run many tasks, such as rasterizing a water shard or encoding the final grid.
+A run lock lets one build at a time use the run directory. That build's workers can write their own task outputs. Starting a build or resuming an interrupted one creates a build attempt. Within that attempt it can run many tasks, such as rasterizing a water shard or encoding the final grid.
 
 - `attempts/{BUILD_ATTEMPT_ID}/producer.json` records the code and runtime for one invocation of the builder.
 - `checkpoints/encode/attempt-{TASK_ATTEMPT_ID}/admitted.json` records the inputs and expected output paths for one try at encoding the map. If the task fails, this file stays beside the traceback in `error.log`.
@@ -26,7 +26,7 @@ Unfinished tasks run again. Their partial outputs stay in place for inspection u
 
 ### Stopping and measuring work
 
-Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule also requests cancellation for its group.
+Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can run cleanup. Queued work can be cancelled, and running workers check the request between batches. A failed division rule requests cancellation for its group. When several parents run in separate processes, the build stops sibling processes on failure and retains their verified rule checkpoints. The main build process writes the timing journal for every parent.
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 
@@ -50,8 +50,9 @@ Before the first build task, setup saves the attempt's WorldAtlas code and setup
 | --- | --- |
 | [`runtime.py`](runtime.py) | Lock the run, record attempts, and save or verify checkpoint results. |
 | [`control.py`](control.py) | Share cancellation and progress output with workers. |
+| [`processes.py`](processes.py) | Run sibling divisions in separate processes, relay timing events, and stop workers on failure. |
 | [`timing.py`](timing.py) | Measure task intervals and summarize time by stage. |
 | [`journal.py`](journal.py) | Write timing records and verify the saved parts of the log. |
 | [`code_archive.py`](code_archive.py) | Capture and restore the code and setup files used by a build. |
 
-Tests cover interrupted runs, changed files, timing across attempts, and code archive restoration. [Run the map-building tests](../README.md#run-the-tests)
+Tests cover interrupted runs, changed files, timing across attempts, and code archive restoration. They also cover worker overlap, result order, and cancellation. [Process tests](test_processes.py) [Run the map-building tests](../README.md#run-the-tests)
