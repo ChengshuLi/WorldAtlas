@@ -2,7 +2,6 @@
 
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass, field
 from multiprocessing import get_context
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
@@ -87,20 +86,6 @@ def _execute[Result](
             connection.send(("result", result))
 
 
-@dataclass
-class _Worker:
-    """Keep the process and its unfinished timing intervals together."""
-
-    index: int
-    process: BaseProcess
-    intervals: set[str] = field(default_factory=set)
-
-    def close(self, connection: Connection) -> None:
-        """Release the pipe and handle of a child that has already been reaped."""
-        self.process.close()
-        connection.close()
-
-
 def run_processes[Result](
     operations: Sequence[Callable[[TaskTiming], Result]], limit: int, timing: Timing
 ) -> list[Result]:
@@ -122,8 +107,10 @@ def run_processes[Result](
         raise ValueError("process limit must be positive")
     context = get_context("spawn")
     pending = iter(enumerate(operations))
-    active: dict[Connection, _Worker] = {}
+    active: dict[Connection, tuple[int, BaseProcess]] = {}
     results: dict[int, Result] = {}
+    # All workers stop together, so one set covers their unfinished intervals.
+    open_worker_intervals: set[str] = set()
     try:
         while len(results) < len(operations):
             check_cancelled()
@@ -137,10 +124,10 @@ def run_processes[Result](
                     except BaseException:
                         controller.close()
                         raise
-                active[controller] = _Worker(index, process)
+                active[controller] = (index, process)
 
             for connection in cast(list[Connection], wait(active, timeout=0.1)):
-                worker = active[connection]
+                index, process = active[connection]
                 try:
                     message: WorkerMessage[Result] = connection.recv()
                 except EOFError:
@@ -150,27 +137,29 @@ def run_processes[Result](
                 match message:
                     case ("start", stage, name, kind):
                         token = timing.start_interval(stage, name, kind)
-                        worker.intervals.add(token)
+                        open_worker_intervals.add(token)
                         connection.send(token)
                     case ("finish", token, outcome):
                         timing.finish_interval(token, outcome)
-                        worker.intervals.remove(token)
+                        open_worker_intervals.remove(token)
                     case ("event", event):
                         timing.event(event)
                     case ("anchor",):
                         connection.send(timing.anchor())
                     case _:
-                        worker.process.join()
+                        process.join()
                         del active[connection]
-                        worker.close(connection)
+                        process.close()
+                        connection.close()
                         if message[0] == "error":
                             raise message[1]
-                        results[worker.index] = message[1]
+                        results[index] = message[1]
     finally:
-        for worker in active.values():
-            worker.process.terminate()
-        for connection, worker in active.items():
-            timing.interrupt_intervals(worker.intervals)
-            worker.process.join()
-            worker.close(connection)
+        for _, process in active.values():
+            process.terminate()
+        timing.interrupt_intervals(open_worker_intervals)
+        for connection, (_, process) in active.items():
+            process.join()
+            process.close()
+            connection.close()
     return [results[index] for index in range(len(operations))]

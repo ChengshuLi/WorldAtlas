@@ -98,7 +98,10 @@ class ProcessTests(unittest.TestCase):
         ):
             folder = Path(work)
             ready = folder / "running"
-            with self.assertRaisesRegex(ValueError, "invalid region boundary"):
+            with (
+                timing.measure("division", "coordinator"),
+                self.assertRaisesRegex(ValueError, "invalid region boundary"),
+            ):
                 run_processes(
                     [
                         partial(pause_in_rule, ready),
@@ -111,6 +114,7 @@ class ProcessTests(unittest.TestCase):
             self.assertFalse((folder / "third").exists())
             events = {r.get("id"): r["event"] for r in timing.records}
             self.assertEqual(events["division/bad-rule"], "failed")
+            self.assertEqual(events["division/coordinator"], "complete")
             self.assertEqual(events["division/running-sibling"], "start")
             _, interrupted = timing.interval_details("division")
             self.assertEqual(
