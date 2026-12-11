@@ -70,6 +70,12 @@ def _execute[Result](
 ) -> None:
     """Execute one task and send its result or original error to the build."""
     with connection:
+        # The OS can launch the child before Process.start() returns to the parent.
+        # Wait for the coordinator to confirm startup before touching build files.
+        try:
+            connection.recv()
+        except EOFError:
+            return
         try:
             result = operation(ProcessTiming(connection))
         except BaseException as error:
@@ -123,6 +129,8 @@ def run_processes[Result](
                     # Cleanup must know about the child before start can be interrupted.
                     active[controller] = (index, process)
                     process.start()
+                    # Confirm startup so the child can begin work.
+                    controller.send(None)
 
             for connection in cast(list[Connection], wait(active, timeout=0.1)):
                 index, process = active[connection]
@@ -161,9 +169,10 @@ def run_processes[Result](
             if process is not failed_worker:
                 process.terminate()
         timing.interrupt_intervals(open_worker_intervals)
+        for connection in active:
+            connection.close()
         for process in started:
             process.join()
-        for connection, (_, process) in active.items():
+        for _, process in active.values():
             process.close()
-            connection.close()
     return [results[index] for index in range(len(operations))]

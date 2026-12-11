@@ -37,6 +37,10 @@ def finish_in_order(name, directory, timing):
     return name, os.getpid(), timing.anchor()
 
 
+def mark_work_started(path, timing):
+    path.touch()
+
+
 def pause_in_rule(ready, timing):
     with timing.measure("division", "running-sibling"):
         timing.event({"event": "test-running", "pid": os.getpid()})
@@ -150,7 +154,7 @@ class ProcessTests(unittest.TestCase):
             ):
                 run_processes([lambda _: None], 1, timing)
 
-    def test_interrupt_during_worker_start_reaps_the_child(self):
+    def test_interrupt_during_worker_start_prevents_work_and_reaps_child(self):
         with (
             tempfile.TemporaryDirectory() as work,
             closing(Timing(Path(work) / "timing.jsonl")) as timing,
@@ -163,13 +167,16 @@ class ProcessTests(unittest.TestCase):
                 started_pids.append(process.pid)
                 raise KeyboardInterrupt
 
+            work_started = Path(work) / "work-started"
             with (
                 patch.object(SpawnProcess, "start", interrupt_after_start),
+                # Exercise pipe closure on its own, without killing the child first.
+                patch.object(SpawnProcess, "terminate"),
                 self.assertRaises(KeyboardInterrupt),
             ):
-                operation = partial(pause_in_rule, Path(work) / "running")
-                run_processes([operation], 1, timing)
+                run_processes([partial(mark_work_started, work_started)], 1, timing)
 
+            self.assertFalse(work_started.exists())
             self.assertEqual(len(started_pids), 1)
             with self.assertRaises(ProcessLookupError):
                 os.kill(started_pids[0], 0)
