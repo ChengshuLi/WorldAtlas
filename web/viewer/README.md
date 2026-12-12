@@ -8,6 +8,8 @@ Open the [published map](https://worldatlas.chengshu-li-web.workers.dev/) or a n
 
 Selecting entries keeps their fills at full brightness and dims the other colors. A white outline surrounds the combined selected land and water, with no line between adjacent selected entities. Hovering another legend entry temporarily brightens it while preserving the selection outline.
 
+Click a map cell and press **Ctrl+C** or **Command+C** to copy its full readout from the bottom of the viewer.
+
 On a touchscreen, tap to inspect a cell, drag with one finger to pan, and pinch with two fingers to zoom around their midpoint.
 
 Some numbered previews offer an on/off **Terrain** toggle. The viewer loads the Copernicus world overview when you turn terrain on. Highlights and shadows show relief while flat areas keep their map colors. As you zoom, the viewer loads regional images, native 90 m tiles, and native 30 m tiles for the visible area. Cell selection and assignment counts use the same map grid.
