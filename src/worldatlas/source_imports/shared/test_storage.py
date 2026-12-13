@@ -71,7 +71,7 @@ class StorageTests(unittest.TestCase):
         return run_import(
             lambda: nullcontext(self.database),
             "__features",
-            work_dir=self.work,
+            cache_dir=self.work,
         )
 
     def rows(self):
@@ -175,5 +175,5 @@ class StorageTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "feature ID already belongs to another construction"):
             run_import(lambda: nullcontext(self.database), "__other",
-                       work_dir=self.work)
+                       cache_dir=self.work)
         self.assertEqual(self.rows(), before)

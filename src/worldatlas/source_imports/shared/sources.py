@@ -119,8 +119,8 @@ def acquire_sources(
         ValueError: Required download settings are missing, a source is
             missing from Neon, or a file fails verification.
     """
-    if runtime.work_dir is None:
-        raise ValueError('this method requires --work-dir for the source cache')
+    if runtime.cache_dir is None:
+        raise ValueError('this method requires --cache-dir for downloaded input files')
 
     started = time.monotonic()
     with runtime.connect() as database:
@@ -129,7 +129,7 @@ def acquire_sources(
         timing['catalog_seconds'] = time.monotonic() - started
 
     started = time.monotonic()
-    with closing(SourceCache(runtime.work_dir)) as cache:
+    with closing(SourceCache(runtime.cache_dir)) as cache:
         paths = [cache.acquire(sources[source_id]) for source_id in requests]
     if timing is not None and cache.downloads:
         intervals = [(transfer.started, transfer.ended) for transfer in cache.downloads]

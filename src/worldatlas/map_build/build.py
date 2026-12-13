@@ -142,7 +142,7 @@ class Pipeline:
         config: Path | str,
         output: Path | str,
         *,
-        work_dir: Path | str,
+        cache_dir: Path | str,
         resume: bool = False,
         selection: Path | str | None = None,
         divide: list[int] | None = None,
@@ -153,9 +153,9 @@ class Pipeline:
 
         Args:
             config: Path to the JSON build settings.
-            output: Directory inside the workspace for this build's results.
+            output: Directory for this build's results.
+            cache_dir: Directory holding downloaded input files.
             resume: Continue a run that already has an identity file.
-            work_dir: Workspace holding the shared inputs cache and run directories.
             selection: Frozen geographic selection JSON file. Otherwise read the
                 working selection.
             divide: Parent entity IDs to divide, including their necessary
@@ -179,7 +179,7 @@ class Pipeline:
                 "--reuse-from, and --recompute-division."
             )
         self.out = Path(output)
-        self.root = Path(work_dir)
+        self.cache_dir = Path(cache_dir)
         self._config_path = Path(config)
         self._selection_path = selection
         self._requested_parent_ids = divide
@@ -243,7 +243,7 @@ class Pipeline:
             self.requested_parents,
         )
         self.physical_config = physical_configuration(
-            self.cfg, self.selection["raw_sources"], self.grid, self.root / "inputs"
+            self.cfg, self.selection["raw_sources"], self.grid, self.cache_dir
         )
         self.physical_reuse = (
             physical_reference(self.reuse_from, self.physical_config)
@@ -254,20 +254,15 @@ class Pipeline:
 
         self._save_or_check_run_inputs(saved_identity, config_bytes)
 
-    def _prepare_workspace(self) -> None:
-        """Resolve the workspace and require a usable run directory within it.
+    def _prepare_output(self) -> None:
+        """Resolve both paths and prepare the run directory.
 
         Raises:
-            ValueError: The workspace or run directory is invalid for this mode.
+            ValueError: The run directory overlaps the cache or is invalid for this mode.
         """
-        self.root = self.root.resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        self.cache_dir = self.cache_dir.resolve()
         self.out = self.out.resolve()
-        if not self.out.is_relative_to(self.root):
-            raise ValueError("output must be inside --work-dir")
-        prepare_run_directory(
-            self.out, input_cache=self.root / "inputs", resume=self.resume
-        )
+        prepare_run_directory(self.out, input_cache=self.cache_dir, resume=self.resume)
 
     def _resolve_run_options(self, saved_identity: RunIdentity | None) -> None:
         """Apply the requested options or restore them from an interrupted run.
@@ -508,7 +503,7 @@ class Pipeline:
         Returns:
             Build report with pinned inputs and outputs and stage timings.
         """
-        self._prepare_workspace()
+        self._prepare_output()
         with closing(RunLock(self.out / "run.lock")) as run_lock:
             report_path = self.out / "report.json"
             if report_path.exists():
@@ -638,13 +633,13 @@ def main() -> None:
     p.add_argument(
         "output",
         type=Path,
-        help="run directory inside the workspace; must exist only when resuming",
+        help="run directory, separate from the cache; must exist only when resuming",
     )
     p.add_argument(
-        "--work-dir",
+        "--cache-dir",
         type=Path,
         required=True,
-        help="workspace holding the shared inputs cache and run directories",
+        help="directory holding downloaded input files",
     )
     p.add_argument(
         "--resume",
@@ -692,7 +687,7 @@ def main() -> None:
         a.config,
         a.output,
         resume=a.resume,
-        work_dir=a.work_dir,
+        cache_dir=a.cache_dir,
         reuse_from=a.reuse_from,
         recompute_division=a.recompute_division,
         divide=a.divide,

@@ -48,7 +48,7 @@ class ExecutorResumeTests(unittest.TestCase):
 
     def runner(self, resume=False):
         return pipeline.Pipeline(
-            self.config, self.out, work_dir=self.root,
+            self.config, self.out, cache_dir=self.root / "inputs",
             resume=resume, selection=None if resume else self.saved_selection,
         )
 

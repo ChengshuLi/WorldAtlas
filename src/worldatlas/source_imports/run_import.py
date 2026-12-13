@@ -1,7 +1,7 @@
 """Run a saved construction through its registered source importer.
 
 Set ``NEON_DATABASE_URL`` and run ``worldatlas-import --recipe ID``.
-For methods that read raw files, also supply ``--work-dir``.
+For methods that read raw files, also supply ``--cache-dir``.
 """
 
 import argparse
@@ -71,7 +71,7 @@ def run_import(
     connect: Callable[[], psycopg.Connection],
     recipe_id: str,
     *,
-    work_dir: Path | None = None,
+    cache_dir: Path | None = None,
 ) -> FeatureResult | LineResult | WatershedResult:
     """Run a construction validated when it was saved in Neon.
 
@@ -81,7 +81,7 @@ def run_import(
     Args:
         connect: Callable that opens a PostgreSQL connection.
         recipe_id: Construction ID to read from Neon.
-        work_dir: Local cache directory, required when reading raw files.
+        cache_dir: Directory holding downloaded input files, required for raw imports.
 
     Returns:
         The result reported by the selected importer.
@@ -103,7 +103,7 @@ def run_import(
             recipe_id=recipe_id,
             method=method,
             arguments=arguments,
-            work_dir=work_dir,
+            cache_dir=cache_dir,
         ),
         **arguments,
     )
@@ -117,7 +117,7 @@ def main() -> None:
         "--recipe", metavar="ID", required=True, help="construction ID in Neon"
     )
     parser.add_argument(
-        "--work-dir", type=Path, help="local cache for raw source files"
+        "--cache-dir", type=Path, help="directory holding downloaded input files"
     )
     args = parser.parse_args()
     try:
@@ -125,5 +125,5 @@ def main() -> None:
     except ValueError as exc:
         parser.error(str(exc))
     connect = partial(connect_neon, url=url)
-    result = run_import(connect, args.recipe, work_dir=args.work_dir)
+    result = run_import(connect, args.recipe, cache_dir=args.cache_dir)
     print(json.dumps(result))

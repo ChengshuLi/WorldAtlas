@@ -149,7 +149,7 @@ class ImportTests(unittest.TestCase):
                     "worldatlas-import",
                     "--recipe",
                     "iho-recipe",
-                    "--work-dir",
+                    "--cache-dir",
                     work,
                 ]
                 output = StringIO()

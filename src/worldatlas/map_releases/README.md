@@ -47,13 +47,14 @@ python -m pip install --no-deps .
 **3. Run map building to recalculate the cells.** The builder uses the saved selection, including the geographic records and coordinates captured from Neon. It fetches the pinned raw coastline and inland-water inputs from R2 as needed. After the build finishes, check the map streams against the release manifest's `decoded_sha256` values or run [`worldatlas-compare`](../map_build/README.md#compare-a-finished-build) to see which assignments changed.
 
 ```bash
+mkdir -p /absolute/path/to/worldatlas-work/replay
 worldatlas-build /absolute/path/to/restored-inputs/configuration.json \
   /absolute/path/to/worldatlas-work/replay/run \
-  --work-dir /absolute/path/to/worldatlas-work/replay \
+  --cache-dir /absolute/path/to/worldatlas-work/replay/inputs \
   --selection /absolute/path/to/restored-inputs/selection.json
 ```
 
-Check the `divide` field in the restored `run.json`. If it lists parent IDs, add one `--divide` argument for each ID when you rebuild. For example, `[0, 12]` means add `--divide 0 --divide 12`. If the field is null or absent, use the command as shown.
+Check the archived builder’s `--help` for its cache option. Older versions take `--work-dir /absolute/path/to/worldatlas-work/replay` and use the `inputs/` directory under it. Check the `divide` field in the restored `run.json`. If it lists parent IDs, add one `--divide` argument for each ID when you rebuild. For example, `[0, 12]` means add `--divide 0 --divide 12`.
 
 If replay fails because a pinned R2 key is missing, manually look up the source in Neon's `atlas.source_assets` table. Use the current key in the restored inputs only if the byte count and SHA-256 match the archive.
 

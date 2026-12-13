@@ -526,7 +526,7 @@ class StorageTests(unittest.TestCase):
         return run_import(
             lambda: nullcontext(self.db),
             "watershed",
-            work_dir=self.directory / "cache",
+            cache_dir=self.directory,
         )
 
     def row(self):

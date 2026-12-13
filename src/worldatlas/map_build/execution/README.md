@@ -30,7 +30,7 @@ Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can 
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 
-Both commands check that the input cache and output directories are separate before preparing the output and taking its lock. The full build gets the cache path from `--work-dir`. The standalone physical command reads its local configuration first to find that path.
+Both commands check that the input cache and output directories are separate before preparing the output and taking its lock. The full build gets the cache path from `--cache-dir`. The standalone physical command reads its local configuration first to find that path.
 
 Before opening a resume attempt, both commands check that the configuration matches the original request and verify the portions of the timing log recorded by task checkpoints. In the timed `setup` stage, both commands save a source snapshot and verify the files from completed checkpoints. The full build saves its snapshot before reading the geographic selection, which can require a Neon query.
 

@@ -48,7 +48,7 @@ Run the [pipeline](src/worldatlas/map_build/README.md) from the repository root.
 mkdir -p /absolute/path/to/worldatlas-work/runs
 worldatlas-build src/worldatlas/map_build/config.json \
   /absolute/path/to/worldatlas-work/runs/preview \
-  --work-dir /absolute/path/to/worldatlas-work
+  --cache-dir /absolute/path/to/worldatlas-work/inputs
 ```
 
 The pipeline freezes working geographic decisions and exact source records from Neon. The pipeline downloads the raw bytes from R2 and builds the physical grid, then assigns land and water categories. The final grid has 131,072 columns and 54,613 rows. The pipeline guide covers credentials, the GDAL and PROJ versions for exact reproduction, and stage timings.

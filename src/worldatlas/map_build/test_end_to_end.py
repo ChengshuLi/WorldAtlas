@@ -155,7 +155,7 @@ class EndToEndTests(unittest.TestCase):
                     run_import(
                         lambda: psycopg.connect(url),
                         "__e2e_import",
-                        work_dir=root / "inputs",
+                        cache_dir=inputs,
                     )
                 with psycopg.connect(url) as db:
                     for ident, entity in (("first", 81), ("second", 42)):
@@ -233,8 +233,8 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(coastal_rule.pop("coastal_band_metres"), 22224)
                 incomplete_selection = write_json(raw / "without-band.json", without_band)
                 with self.assertRaisesRegex(ValueError, "coastal_band_metres is required"):
-                    Pipeline(cfg, root / "invalid", work_dir=root, selection=incomplete_selection).run()
-                runner = Pipeline(cfg, root / "run", work_dir=root, selection=selected)
+                    Pipeline(cfg, root / "invalid", cache_dir=inputs, selection=incomplete_selection).run()
+                runner = Pipeline(cfg, root / "run", cache_dir=inputs, selection=selected)
                 rasterize_water = physical_water.run
 
                 def interrupt_rasterization(*args, **kwargs):
@@ -254,7 +254,7 @@ class EndToEndTests(unittest.TestCase):
                     (checkpoint_dir / "physical-shard-00000/complete.json").exists()
                 )
 
-                runner = Pipeline(cfg, root / "run", work_dir=root, resume=True)
+                runner = Pipeline(cfg, root / "run", cache_dir=inputs, resume=True)
                 execute_rule = engine.execute_rule
                 started_rules = []
 
@@ -288,7 +288,7 @@ class EndToEndTests(unittest.TestCase):
                         selection_inputs.RuleIndex, "compile", autospec=True, side_effect=compile_rule
                     ) as compile_parent,
                 ):
-                    runner = Pipeline(cfg, root / "run", work_dir=root, resume=True)
+                    runner = Pipeline(cfg, root / "run", cache_dir=inputs, resume=True)
                     report = runner.run()
                 self.assertEqual(
                     [
@@ -342,8 +342,8 @@ class EndToEndTests(unittest.TestCase):
                         "worldatlas.map_build.build",
                         str(cfg),
                         str(root / "run"),
-                        "--work-dir",
-                        str(root),
+                        "--cache-dir",
+                        str(inputs),
                         "--resume",
                     ],
                     check=True,
@@ -355,18 +355,18 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(set((root / "run/attempts").iterdir()), attempts)
                 other_config = write_json(raw / "other-config.json", read_json(cfg))
                 with self.assertRaisesRegex(ValueError, "original build configuration"):
-                    Pipeline(other_config, root / "run", work_dir=root, resume=True).run()
+                    Pipeline(other_config, root / "run", cache_dir=inputs, resume=True).run()
                 final_runs = Path(report["final"]["runs"]["path"])
                 saved_runs = final_runs.read_bytes()
                 final_runs.write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "hash mismatch"):
-                    Pipeline(cfg, root / "run", work_dir=root, resume=True).run()
+                    Pipeline(cfg, root / "run", cache_dir=inputs, resume=True).run()
                 final_runs.write_bytes(saved_runs)
                 finished_prefix = original_journal[:report["timing_anchor"]["bytes"]]
                 truncated_prefix = finished_prefix.rsplit(b"\n", 2)[0] + b"\n"
                 journal.write_bytes(truncated_prefix)
                 with self.assertRaisesRegex(ValueError, "timing journal lost"):
-                    Pipeline(cfg, root / "run", work_dir=root, resume=True).run()
+                    Pipeline(cfg, root / "run", cache_dir=inputs, resume=True).run()
                 self.assertEqual(journal.read_bytes(), truncated_prefix)
                 journal.write_bytes(original_journal)
                 saved_modes = read_json(root / "run/map-modes.json")
@@ -382,7 +382,7 @@ class EndToEndTests(unittest.TestCase):
                     })
                 self.assertNotIn("color_rgb", frozen["geography"]["entities"][0])
                 with patch.dict(os.environ, {"NEON_DATABASE_URL": url}):
-                    live = Pipeline(cfg, root / "live", work_dir=root, reuse_from=root / "run")
+                    live = Pipeline(cfg, root / "live", cache_dir=inputs, reuse_from=root / "run")
                     with patch("worldatlas.map_build.build.save_generated_colors",
                                side_effect=OSError("fixture database unavailable")):
                         with self.assertRaisesRegex(OSError, "fixture database unavailable"):
@@ -390,7 +390,7 @@ class EndToEndTests(unittest.TestCase):
                     receipt = live.out / "checkpoints/color-map/complete.json"
                     original_receipt = receipt.read_bytes()
                     self.assertFalse((live.out / "report.json").exists())
-                    completed = Pipeline(cfg, live.out, work_dir=root, resume=True).run()
+                    completed = Pipeline(cfg, live.out, cache_dir=inputs, resume=True).run()
                     self.assertEqual(receipt.read_bytes(), original_receipt)
                 self.assertEqual(completed["map_modes"]["sha256"], report["map_modes"]["sha256"])
                 with psycopg.connect(url) as db:
@@ -398,7 +398,7 @@ class EndToEndTests(unittest.TestCase):
                 reused = Pipeline(
                     cfg,
                     root / "reused",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=root / "run",
                 )
@@ -424,7 +424,7 @@ class EndToEndTests(unittest.TestCase):
                 edited_selection = write_json(raw / "water-edit.json", water_edit)
                 water_edit_run = root / "water-edit"
                 edited = Pipeline(
-                    cfg, water_edit_run, work_dir=root, selection=edited_selection,
+                    cfg, water_edit_run, cache_dir=inputs, selection=edited_selection,
                     reuse_from=root / "run",
                 ).run()
                 edited_groups = read_parent_receipts(water_edit_run / "division")["0"]["groups"]
@@ -462,7 +462,7 @@ class EndToEndTests(unittest.TestCase):
                                  wraps=display_modes.assign_land_colors) as color,
                 ):
                     finer_run = root / "finer"
-                    Pipeline(cfg, finer_run, work_dir=root, selection=finer_selection,
+                    Pipeline(cfg, finer_run, cache_dir=inputs, selection=finer_selection,
                              reuse_from=root / "run").run()
                 scan.assert_called_once()
                 color.assert_called_once()
@@ -496,7 +496,7 @@ class EndToEndTests(unittest.TestCase):
                 )
                 region_file = write_json(raw / "region.json", region_selection)
                 region_run = root / "regions"
-                Pipeline(cfg, region_run, work_dir=root, selection=region_file,
+                Pipeline(cfg, region_run, cache_dir=inputs, selection=region_file,
                          reuse_from=finer_run).run()
                 region_parents = read_parent_receipts(region_run / "division")
                 for parent_id, earlier_run in (("0", root / "run"), ("81", finer_run)):
@@ -518,7 +518,7 @@ class EndToEndTests(unittest.TestCase):
                 with patch.object(display_modes, "assign_land_colors",
                                   wraps=display_modes.assign_land_colors) as color:
                     changed_rule_run = root / "changed-rule"
-                    Pipeline(cfg, changed_rule_run, work_dir=root,
+                    Pipeline(cfg, changed_rule_run, cache_dir=inputs,
                              selection=changed_rule_selection, reuse_from=finer_run).run()
                 changed_divisions = read_parent_receipts(changed_rule_run / "division")
                 self.assertFalse(changed_divisions["0"]["reused"])
@@ -534,7 +534,7 @@ class EndToEndTests(unittest.TestCase):
                         target["entity_id"] = {81: 42, 42: 81}[target["entity_id"]]
                 moved_selection = write_json(raw / "moved-ancestor.json", moved)
                 moved_run = root / "moved-ancestor"
-                Pipeline(cfg, moved_run, work_dir=root, selection=moved_selection,
+                Pipeline(cfg, moved_run, cache_dir=inputs, selection=moved_selection,
                          reuse_from=changed_rule_run).run()
                 moved_report = read_parent_receipts(moved_run / "division")
                 self.assertFalse(moved_report["81"]["reused"])
@@ -545,7 +545,7 @@ class EndToEndTests(unittest.TestCase):
                     patch.object(display_modes, "scan_color_neighbors",
                                  wraps=display_modes.scan_color_neighbors) as scan,
                 ):
-                    Pipeline(cfg, root / "new-coloring-policy", work_dir=root,
+                    Pipeline(cfg, root / "new-coloring-policy", cache_dir=inputs,
                              selection=selected, reuse_from=root / "run").run()
                 scan.assert_called_once()
 
@@ -561,7 +561,7 @@ class EndToEndTests(unittest.TestCase):
                 result = Pipeline(
                     cfg,
                     root / "reuse-standalone",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=standalone,
                 ).run()
@@ -572,14 +572,14 @@ class EndToEndTests(unittest.TestCase):
                 interrupted = Pipeline(
                     cfg,
                     root / "continued",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     divide=[0],
                     reuse_from=root / "reused",
                 )
                 with open_prepared_pipeline(interrupted):
                     pass
-                resumed = Pipeline(cfg, root / "continued", work_dir=root, resume=True)
+                resumed = Pipeline(cfg, root / "continued", cache_dir=inputs, resume=True)
                 resumed_report = resumed.run()
                 self.assertEqual(resumed.requested_parents, [0])
                 self.assertEqual(resumed.reuse_from, (root / "reused").resolve())
@@ -603,7 +603,7 @@ class EndToEndTests(unittest.TestCase):
                         ),
                     ):
                         Pipeline(
-                            cfg, root / "continued", work_dir=root, resume=True, **flags
+                            cfg, root / "continued", cache_dir=inputs, resume=True, **flags
                         ).run()
 
                 reference = Path(report["final"]["rows"]["path"]).parent
@@ -637,7 +637,7 @@ class EndToEndTests(unittest.TestCase):
                 physical_only = Pipeline(
                     cfg,
                     root / "physical-only",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=root / "reused",
                     recompute_division=True,
@@ -645,7 +645,7 @@ class EndToEndTests(unittest.TestCase):
                 with open_prepared_pipeline(physical_only):
                     pass
                 resumed = Pipeline(
-                    cfg, root / "physical-only", work_dir=root, resume=True
+                    cfg, root / "physical-only", cache_dir=inputs, resume=True
                 )
                 result = resumed.run()
                 self.assertTrue(resumed.recompute_division)
@@ -676,7 +676,7 @@ class EndToEndTests(unittest.TestCase):
                 changed = Pipeline(
                     cfg,
                     root / "changed-config",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=root / "run",
                 )
@@ -701,7 +701,7 @@ class EndToEndTests(unittest.TestCase):
                 changed_snapshot = Pipeline(
                     cfg,
                     root / "changed-snapshot",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=root / "run",
                 )
@@ -724,7 +724,7 @@ class EndToEndTests(unittest.TestCase):
                 unknown_stage = Pipeline(
                     cfg,
                     root / "unknown-stage",
-                    work_dir=root,
+                    cache_dir=inputs,
                     selection=selected,
                     reuse_from=root / "run",
                 )

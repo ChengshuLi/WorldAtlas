@@ -253,7 +253,7 @@ class OsmFeatureTests(unittest.TestCase):
             )
             with patch("boto3.client", return_value=storage):
                 result = run_import(
-                    lambda: nullcontext(database), recipe_id, work_dir=self.path.parent,
+                    lambda: nullcontext(database), recipe_id, cache_dir=self.path.parent,
                 )
             self.assertEqual(result["feature_ids"], [feature_id])
             self.assertEqual(Path(result["source"]).read_bytes(), raw)

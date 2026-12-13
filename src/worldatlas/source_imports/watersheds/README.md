@@ -9,7 +9,7 @@ Use the shared [project environment](../../../../environment.yml) for Python, GD
 ```bash
 worldatlas-import \
   --recipe CONSTRUCTION_ID \
-  --work-dir /absolute/path/to/worldatlas-work/inputs
+  --cache-dir /absolute/path/to/worldatlas-work/inputs
 ```
 
 The command reads `atlas.construction_records` and looks up each source ID in `atlas.source_assets`. It verifies each input file against the cataloged size and SHA-256.

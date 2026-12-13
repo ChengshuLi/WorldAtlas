@@ -24,7 +24,7 @@ Use the cataloged key when opening any existing source. Published release archiv
 
 Whole files are kept at `inputs/<sha256>/<filename>`. ZIP members are kept at `inputs/zip-members/<archive-sha256>/<member-path>`. Members from the same archive retain their relative paths so GDAL can find Shapefile companions. A cache instance checks the size and SHA-256 the first time it uses each file. Downloads and extractions become visible at their final paths after verification. Failed transfers leave no completed cache file.
 
-Source imports and the map builder use the same disk cache when the import's `--work-dir` is the build workspace's `inputs/` directory. This includes the inland-water files, so a new physical build can reuse them without downloading them again.
+Pass the same `--cache-dir` to source imports and map builds to share downloaded inputs. The project examples use `WorldAtlas-work/inputs`. A physical build can also reuse the inland-water files cached there.
 
 ## Code and tests
 
