@@ -10,7 +10,7 @@ Follow the [project setup instructions](../../../README.md#pipeline-code) to ins
 
 ```bash
 worldatlas-import --recipe CONSTRUCTION_ID \
-  --work-dir /absolute/path/to/worldatlas-work/inputs
+  --cache-dir /absolute/path/to/worldatlas-work/inputs
 ```
 
 Figure traces and explicitly stored geometry use coordinates from the construction record. For these methods, `--recipe` is the only flag needed.
@@ -28,7 +28,7 @@ SELECT method, basis, arguments FROM atlas.construction_records WHERE id = 'CONS
 
 Edit the recipe and rerun the same construction ID to update working geometry. A construction can produce several features. Each feature is saved under its own ID and links back to the construction. Outputs omitted from an edited recipe stay in Neon until explicitly removed. Neon updates the raw-source links when the construction arguments change. A failed import leaves the previous geometry intact. At save time, the importer checks that the recipe still matches the one it used and rejects any feature ID already linked to another construction.
 
-The command prints a JSON result identifying the saved features. `--work-dir` is the local raw-file cache, shared with the map builder. Both commands check the catalog's byte sizes and checksums before reusing downloads.
+The command prints a JSON result identifying the saved features. `--cache-dir` is the exact directory for downloaded files. Pass the same directory to source imports and map builds to share cached inputs. Both commands check the catalog's byte sizes and checksums before reusing downloads.
 
 Every construction cites cataloged raw sources. Figure traces and explicitly stored geometry use coordinates from the construction record. Other methods read the cataloged files. Grouping existing features belongs to geographic assignments in map building.
 

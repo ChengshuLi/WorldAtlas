@@ -35,14 +35,22 @@ class SourceAcquisitionTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             patch('boto3.client', return_value=storage),
         ):
+            cache_dir = Path(directory).resolve() / 'downloads'
             runtime = Runtime(
                 connect=lambda: nullcontext(database),
                 recipe_id='test',
                 method='watershed_boundary',
                 arguments={},
-                work_dir=Path(directory),
+                cache_dir=cache_dir,
             )
             paths = acquire_sources(runtime, ['second', 'first'])
+            self.assertEqual(
+                paths,
+                [
+                    cache_dir / hashlib.sha256(payloads[key]).hexdigest() / key
+                    for key in ('second', 'first')
+                ],
+            )
             self.assertEqual(
                 [path.read_bytes() for path in paths],
                 [payloads['second'], payloads['first']],

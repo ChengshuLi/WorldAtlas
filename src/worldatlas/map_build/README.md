@@ -11,17 +11,17 @@ mkdir -p /absolute/path/to/worldatlas-work/runs
 worldatlas-build \
   src/worldatlas/map_build/config.json \
   /absolute/path/to/worldatlas-work/runs/preview \
-  --work-dir /absolute/path/to/worldatlas-work
+  --cache-dir /absolute/path/to/worldatlas-work/inputs
 ```
 
-Supply `--work-dir` and an output directory for every build. The builder creates the work directory if needed and shares its `inputs/` cache across runs. Choose a new output directory inside the workspace and outside `inputs/` for a fresh run. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
+Supply the run directory and `--cache-dir` for every build. The run directory holds the build outputs, and the cache holds downloaded inputs that builds and source imports can share. Keep the two directories separate. For a fresh build, choose a new run directory whose parent exists. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
 
 | Option | When to use it |
 | --- | --- |
 | `--divide PARENT_ID` | Optional. By default, divide every parent with rules in the saved selection. Supply a parent entity ID to run only its division and the ancestor divisions it needs. For example, `--divide 0` divides World into continents. Repeat the option to select several parents. |
 | `--reuse-from PREVIOUS_RUN` | Use an earlier physical grid when its grid and physical input settings match. The builder verifies the row-run files and their report. It also reuses complete divisions, merged rule groups, or individual rule claims whose inputs match. |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
-| `--resume` | Continue an interrupted build using its saved selection and options. Pass the original config, output directory, and `--work-dir`. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
+| `--resume` | Continue an interrupted build using its saved selection and options. Pass the original config, run directory, and `--cache-dir`. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
 | `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. The build saves its colors locally and skips updating Neon. To rebuild a release, use its restored configuration, selection and captured code. |
 
 To run a restored copy of the builder directly, use `python -m worldatlas.map_build.build` from the archive’s `src` directory in its recorded environment. [Restore a release for rebuilding](../map_releases/README.md#restore-inputs)
@@ -53,7 +53,7 @@ Every raw file has an R2 reference. A catalog reference gets its location, size 
 
 All physical stages use the same `Grid`. The builder saves its dimensions and source pins in `physical-build-config.json` so the [standalone physical command](physical/README.md#use) can repeat that part of the build. `physical_controls.minimum_free_bytes` sets one disk reserve for the physical stages.
 
-Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads under the workspace’s `inputs/` directory for future builds.
+Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads in `--cache-dir` for future builds.
 
 `physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent at a level, it limits independent rules inside that parent.
 

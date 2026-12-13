@@ -99,7 +99,7 @@ class DatabaseTests(unittest.TestCase):
         return run_import(
             lambda: nullcontext(self.database),
             recipe_id,
-            work_dir=self.directory,
+            cache_dir=self.directory,
         )
 
     def boundary(self, feature_id="border"):

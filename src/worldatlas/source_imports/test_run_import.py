@@ -68,7 +68,7 @@ class ImportSelectionTests(unittest.TestCase):
         """Supply stand-ins for the database connection and R2 cache options."""
         self.connect = lambda: nullcontext(object())
         self.make_client = self.enterContext(patch("boto3.client"))
-        self.options = dict(work_dir=Path("/test/cache"))
+        self.options = dict(cache_dir=Path("/test/cache"))
 
     def test_every_registered_signature_receives_arguments_and_separate_runtime(
         self,
@@ -94,7 +94,7 @@ class ImportSelectionTests(unittest.TestCase):
                 self.assertEqual(runtime.recipe_id, "arbitrary-record-name")
                 self.assertEqual(runtime.method, method)
                 self.assertEqual(runtime.arguments, ARGUMENTS[method])
-                self.assertEqual(runtime.work_dir, self.options["work_dir"])
+                self.assertEqual(runtime.cache_dir, self.options["cache_dir"])
 
     def test_trace_needs_no_storage_or_cache(self):
         def trace(runtime, **arguments):
@@ -109,7 +109,7 @@ class ImportSelectionTests(unittest.TestCase):
         ):
             runtime = run_import(self.connect, "trace")
         self.make_client.assert_not_called()
-        self.assertIsNone(runtime.work_dir)
+        self.assertIsNone(runtime.cache_dir)
 
     def test_unsupported_methods_stop_before_downloading(self):
         with (
@@ -148,6 +148,6 @@ class ImportSelectionTests(unittest.TestCase):
             "worldatlas.source_imports.run_import.read_recipe",
             return_value=("osm_way_chain", ARGUMENTS["osm_way_chain"]),
         ):
-            with self.assertRaisesRegex(ValueError, "requires --work-dir"):
+            with self.assertRaisesRegex(ValueError, "requires --cache-dir"):
                 run_import(self.connect, "record")
         self.make_client.assert_not_called()
