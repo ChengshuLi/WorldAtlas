@@ -6,6 +6,12 @@ WorldAtlas builds and publishes versioned maps from raw source data and editable
 
 ## Use
 
+### Plan a geographic division
+
+Start with the [geography guide](docs/geography.md). Before dividing a subcontinent into regions, compare plausible splits side by side. Recommend one and explain which distinctions to save for the next level.
+
+Follow the [assignment order](docs/geography.md#subdivision-recipe), then [check the map and cells](docs/geography.md#review-the-map-and-the-cells) before handing off a verified pass.
+
 ### Pipeline code
 
 The root [`environment.yml`](environment.yml) defines the shared Python environment, including GDAL and PostgreSQL. Installing the package provides `worldatlas-import`, `worldatlas-build`, `worldatlas-build-physical`, `worldatlas-compare` and `worldatlas-release`. Website dependencies are in [`package.json`](package.json).

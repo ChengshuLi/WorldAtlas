@@ -2,9 +2,11 @@
 
 ## Define the division
 
-Record the official parent build, physical land and water grid, and target level. Reuse those inputs across candidates. Review parent footprint changes separately.
+Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-Define coherent mainland regions at the scale of the division. Before choosing a source, name the regions on each side and the physical feature that separates them. Use drainage divides where they separate those regions. Base the division solely on geography and geology, independent of current or historical political ownership, administration, claims, and borders.
+**Pass 1 compares options.** Before tracing detailed boundaries, show a few plausible child counts on maps of the same parent. For each split, give short names, the main physical features and the tradeoff. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+
+For each shared boundary, name the two regions and the feature that separates them. Check the whole map for interlocking arms, narrow corridors and isolated pockets. Use a drainage divide only where the divide itself separates the regions.
 
 ## Default sources
 
@@ -27,59 +29,54 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 ## Choose and document the source
 
-Prefer the simplest construction that faithfully represents the geographic feature. Ground every segment and join in geographic evidence.
+1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the pinned file. If it exists on another branch, register the same ID and R2 object on yours. [Register a new raw source](../src/worldatlas/source_assets/README.md#register-a-raw-source) only if needed.
 
-1. **Reuse cataloged data.** Check Neon for a suitable feature or recipe, then check `atlas.source_assets` for the raw file. If the pin is on another branch, register it on yours and reuse the R2 object or cached copy. Download from the publisher and register the file if the catalog lacks it. [Raw source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source)
+2. **Prove each exception.** Start with the default source and edition. Use an alternative only when a comparison on the same stretch shows a substantially better geographic result. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
-2. **Start with the default source and edition.** Compare any alternative against the default on the same stretch or area. Use a different source or edition only when strong primary evidence shows a material gain in accuracy or authority, or supports filling a documented coverage gap. Limit the exception to the area the evidence supports and flag inconclusive stretches. For a geological or biogeographic separator with no global equivalent, use the study that defines it and check the trace on the physical grid.
-
-3. **Use as few sources and segments as the geography allows.** Look for one continuous boundary at the right scale. Compare complete alternatives before mixing sources or retaining part of an inherited line. Join at real intersections or shared endpoints. Explain the choice of line through any gradual transition.
-
-4. **Record where the line came from.** Number each stretch and classify it as original publisher geometry, geometry calculated by production code, or hand-placed geometry. Include lines sketched over terrain in the hand-placed total. Report each type's length and share, state the denominator, and verify that every join replays.
-
-For island groups, use the geographic source to identify members and the physical coastline to select whole islands. Independently verify that fringe members are included and nearby nonmembers are excluded.
+3. **Prefer a continuous boundary.** Compare complete routes before stitching fragments. Among equally sound routes, use the fewest sources and segments. Try a longer original arc or the shared edge of basin groups before joining individual edges. Explain the geographic convention through gradual transitions.
 
 ## Build with production methods
 
-Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Another worker must be able to reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
+Every boundary must replay from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
 
-1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. Use a label point derived from a published polygon when it falls inside the intended piece of the division. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction) · [Vector selections](../src/worldatlas/source_imports/vector/README.md#vector-selections)
+- **No hand-placed boundary coordinates.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
+- **Record provenance as you go.** Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-2. **Place boundary coordinates by hand only when necessary.** Reserve manual drawing for required stretches that available sources and reproducible calculations cannot supply. Choose hand-entered coordinates directly from the evidence, cite it, and explain each choice.
-
-   Use `interpreted_geometry` for hand-selected label points, points that select connected land or water, and scope polygons. For a trace from a published figure, record the figure and page and use `geodesic_trace` to join the selected points. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
-
-If production methods cannot express an operation, show what you tried and where else the capability would apply. Ask WorldAtlas Main to implement it before using it in a candidate.
+If a production method falls short, test existing selectors and other publisher formats first. Send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
 ## Subdivision recipe
 
-Keep this order and use the steps that fit the parent. [Division rules](../src/worldatlas/map_build/division/README.md)
+For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Import mainland boundaries.** Build the shared lines and save label points for the child regions.
-2. **Split the mainland.** Use `divide_area` with those lines and label points.
-3. **Assign key islands first (optional).** Use `assign_area` for whole islands that need a different owner than `nearest_land` would choose or whose shores should guide nearby island assignments. Show which assignments change and why.
-4. **Assign the remaining islands.** Use `nearest_land` to give each whole island to the child with the closest eligible reference shore. Use `distance_reference` points to select the islands from step 3 whose shores should guide the search.
-5. **Assign existing named sea basins first.** For a land-bearing subdivision, reuse the S-130 `scope_area` features linked to the World division’s `nearest_basin_water` rules. Add a basin rule wherever an existing basin covers eligible water. Only children with shores in the basin participate.
-6. **Assign the remaining water.** Use `nearest_water` for water still unassigned after the basin rules.
+1. **Divide the mainland and establish anchors.** Use `divide_area` with shared lines and [source-derived labels](../src/worldatlas/source_imports/vector/README.md#vector-selections) inside the intended pieces. Select the mainland and the fewest necessary major islands with `scope_component`.
+2. **Assign remaining islands with `nearest_land`.** Link the mainland and anchors as `distance_reference`. Each whole island goes to the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
+3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
+4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
 
-A landlocked province can use `divide_area` along a ridge and assign an enclosed lake explicitly if needed. An archipelago can use a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly.
+For an archipelago with no mainland cut, `assign_area` can establish whole-island anchors. For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. Check gaps, overlaps and connectivity across the longitude seam.
 
-Add `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN` to the standard `worldatlas-build` command. Use the parent entity ID and the path to its completed official run. [Build command and options](../src/worldatlas/map_build/README.md#use)
+Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
 
 ## Review the map and the cells
 
-Focus review cycles on mainland boundaries and explicit island assignments. Recheck water when land ownership changes because the shore owners can change too.
+**Look for patterns before fixing points.** Screen every boundary for coarse straight runs, sharp turns and misplaced crossings. Compare both sides with relief and the source line. Group findings by cause, preview alternatives on the same grid and build related corrections together. Fix the upstream line or reference set. Never patch individual cells.
 
-- **Review the whole division and difficult stretches.** Preview the whole division before a full build. On the finished grid, overlay the exact source lines and relief to inspect both sides of difficult stretches. Compare alternatives on the same grid and explain the choice.
-- **Diagnose detached pieces before editing.** Check dry-land connectivity at native resolution. Distinguish islands, river-separated floodplains, reservoir edges, and grid-corner contacts from actual boundary errors. Fix boundary errors in the line used by `divide_area`, then rebuild.
-- **Compare exact cells.** Verify full parent coverage, unchanged ownership outside the parent, and whole-island assignments. Compare with the previous candidate and report land and water changes separately. Check that every changed cell is in an expected area, especially at source switches and difficult joins.
+- **Mainland.** Find every piece disconnected from its child’s core by land, using shared cell edges. Test whether water assigned to that child reconnects it. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
+- **Islands.** Check every physical island for split ownership. Separately check group membership, fringe islands and nearby nonmembers against geographic sources. One mapped island can span several grid components. For suspect assignments, compare the competing reference shores and distances.
+- **Regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
 ## Division review checklist
 
-Lead with the numbered boundary map and decisions to review. Include the candidate ID, parent entity ID and build, and paths to the completed run and frozen input selection.
+Lead with a numbered map and your recommendation. Give each finding a stable ID and mark it **fixed**, **retained with evidence** or **unresolved**. Show a native-grid close-up and a wider view with the source and terrain. The local `analysis/tools/disconnected-component-review/` tool covers the largest land component. Check islands separately.
+
+For each reported issue, check the whole parent for similar cases. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it. Group material decisions for the reviewer and show how each option changes the map.
+
+Keep the supporting detail in a linked report.
 
 1. **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
 2. **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
 3. **Saved features.** List each Neon feature ID, geometry type, and purpose.
 4. **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
 5. **Results.** Give cell counts by child and physical class. Link the preview, grid comparison, and component checks. Report coverage and any conflicts.
+
+**Handoff.** Keep experiments separate from the latest verified pass. Give the pass number, parent ID, official base, completed run path and checksums for the frozen selection and map. Read back the worker’s Neon records, including source links, and verify they match the selection. Hand off when the checks pass and all material findings are resolved.
