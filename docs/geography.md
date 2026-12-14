@@ -2,11 +2,15 @@
 
 ## Define the division
 
-1. **Fix the scope.** Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
+Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-2. **Compare subdivision options.** In Pass 1, before tracing detailed boundaries, show a few plausible child counts on maps of the same parent. For each split, give short names, the main physical features and the tradeoff. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+Work through three phases. Each can take several passes. Number passes consecutively from 1 across all three.
 
-3. **Define each boundary.** Name the two regions on either side and the physical feature that separates them. Check the whole map for interlocking arms, narrow corridors and isolated pockets. Use a drainage divide only where the divide itself separates the regions.
+1. **Granularity exploration.** Compare a few plausible subdivisions side by side on maps of the same parent. Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+
+2. **Initial division.** Once the child count, names and geographic scope are settled, build the first complete land and water assignment. For each boundary, name the regions on either side and the physical feature separating them. Use a drainage divide only where the divide itself separates the regions.
+
+3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
 
 ## Default sources
 
@@ -41,7 +45,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 2. **Never place boundary coordinates by hand.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-3. **Record provenance as you go.** For each numbered stretch, record the job, source ID, edition, selectors, clips and joins. Mark each source as **Default** or **Exception** for [that job](#default-sources). Distinguish original geometry from calculated lines, including connectors. Record lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+3. **Record provenance as you go.** For each segment, record the job, source ID, edition, selectors, clips and joins. Mark each source as **Default** or **Exception** for [that job](#default-sources). Distinguish original geometry from calculated lines, including connectors. Record lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
 4. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
@@ -79,13 +83,16 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Report and hand off the division
 
-Title each pass update `<Parent> · Pass <N>`. Use these five headings in order in chat. Keep each explanation to one or two sentences. Write a separate report only if requested.
+Title each chat update `<Parent> · Pass <N>` and use the five headings below. Keep explanations to one or two sentences. Write a separate report only if requested.
 
-1. **Visual comparison.** Inspect the maps yourself before showing them in chat. In Pass 1, show subdivision options side by side. For every geographic change, show before and after side by side at the same scale and extent. Keep ownership colors consistent, overlay terrain and source boundaries, and highlight what changed. Add a wider view when needed. If the map is unchanged, say so.
+1. **Visual comparison.** Inspect the maps yourself before showing them in chat. Show the options side by side during exploration and the complete ownership map with numbered boundary groups and explicit island anchors for the initial division. For every refinement, show before and after side by side at the same scale and extent, or say the map is unchanged. Keep ownership colors consistent, overlay terrain and source boundaries, and highlight changes. Add close-ups or wider views as needed.
 
 2. **Changes.** Point to the physical feature on the map and explain why the proposed division fits it better. Note any tradeoff.
 
-3. **Sources.** After Pass 1, list only new or changed sources and exceptions. If none changed, say “Unchanged.” Mark each listed source as **Default** or **Exception** for its job and explain why each exception improves on the default.
+3. **Sources.** Show the full tables for the initial division. During refinement, show only changes or say “Unchanged.” Mark each source as **Default** or **Exception** for its job and justify each exception below its table.
+   - **Boundaries.** Within each boundary, group consecutive segments that share a source, edition and job. Number the groups consecutively across the division. Match each map number to one row with the segment range, source, edition, status and total length in km. Start a new group when a source resumes after a gap.
+   - **Island anchors.** List every explicit anchor island, its assigned child, source, status and why it is needed. For `nearest_land`, give only the number of components assigned automatically.
+   - **Water.** List each named basin, its source and status, then state how the remaining water was assigned.
 
 4. **Verification.** Give separate land and water cell changes, connectivity results, regressions and unresolved issues. Say which checks have yet to run.
 
