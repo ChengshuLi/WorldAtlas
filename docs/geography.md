@@ -31,7 +31,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the pinned file. If it exists on another branch, register the same ID and R2 object on yours. [Register a new raw source](../src/worldatlas/source_assets/README.md#register-a-raw-source) only if needed.
 
-2. **Prove each exception.** Start with the default source and edition. Use an alternative only when a comparison on the same stretch shows a substantially better geographic result. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
+2. **Prove each exception.** Start with the default source and edition. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
 3. **Prefer a continuous boundary.** Compare complete routes before stitching fragments. Among equally sound routes, use the fewest sources and segments. Try a longer original arc or the shared edge of basin groups before joining individual edges. Explain the geographic convention through gradual transitions.
 
@@ -41,7 +41,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 2. **Never place boundary coordinates by hand.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-3. **Record provenance as you go.** Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+3. **Record provenance as you go.** For each numbered stretch, record the job, source ID, edition, selectors, clips and joins. Mark each source as **Default** or **Exception** for [that job](#default-sources). Distinguish original geometry from calculated lines, including connectors. Record lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
 4. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
@@ -75,15 +75,12 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 5. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
 
-6. **Check for regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
+6. **Check for regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Count land and water changes separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
 ## Report and hand off the division
 
-1. **Present the result.** Lead with a numbered boundary map and your recommendation. Show how each material alternative changes the map. Give each finding a stable ID, link both views and mark it **fixed**, **retained with evidence** or **unresolved**. Justify retained assignments geographically.
+1. **Keep chat updates to a few lines.** Give the pass number, key changes, check results and any unresolved issues. Write a separate report only if requested.
 
-2. **Link the supporting evidence.** Keep the details in a report.
-   - **Sources.** Match each map number to the job, source and edition. Mark each source as **Default** or **Exception** for [that job](#default-sources). For every exception, name the default and show why the alternative represents the intended feature substantially better on that stretch. If the default lacks coverage, document the gap and show how the alternative matches the feature.
-   - **Reproduction.** Link the exact source files and checksums, importer recipes and arguments, Neon features and ordered rules with their settings and targets.
-   - **Verification.** Report land and water counts by child. Link the preview, coverage checks, cell comparison and component reviews.
+2. **Show what needs a decision.** Give your recommendation and the relevant map. Link existing evidence as needed.
 
-3. **Hand off the verified pass.** Verify that the worker’s Neon records, including source links, match the frozen selection. Once all checks pass and all material findings are resolved, share the pass number, parent ID, official base, completed run path and checksums for the selection and map. Keep experiments separate.
+3. **Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
