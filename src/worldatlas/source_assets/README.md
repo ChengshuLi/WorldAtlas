@@ -1,6 +1,19 @@
 # Cataloged source files
 
-Neon records the R2 location, byte size, and SHA-256 of each raw source. The shared local cache gives source imports and map builds a verified file to read.
+## Datasets and sources
+
+A **dataset** is one published product, often split into files by area, level of detail or tile. A provider can publish several datasets. For example, HydroSHEDS publishes HydroBASINS for drainage basins and HydroRIVERS for river channels. Each has its own row in `atlas.source_datasets`.
+
+A **source** is one exact raw file from a dataset. Each row in `atlas.source_assets` has its own source ID, SHA-256, byte count and R2 key. A ZIP archive counts as one source, even if it contains several files.
+
+Both of these sources belong to the **HydroBASINS standard v1c** dataset (`hydrosheds/hydrobasins-v1c`).
+
+| Source file | Source ID |
+| --- | --- |
+| `hybas_af_lev04_v1c.zip` | `hydrosheds-hydrobasins-africa-level4-standard` |
+| `hybas_af_lev05_v1c.zip` | `hydrosheds-hydrobasins-africa-level5-standard` |
+
+Use the dataset ID to register a file. Use the source ID to cite that file in a recipe.
 
 ## Use
 
@@ -16,7 +29,7 @@ At the start of each division task, read the shared dataset IDs and names once.
 SELECT id, name FROM atlas.source_datasets ORDER BY id;
 ```
 
-1. **Find the dataset.** Search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If the dataset is missing from either registry, [ask Main](#add-a-dataset).
+1. **Find the dataset.** Search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If the dataset is missing on `main`, [ask Main to register it](#add-a-dataset).
 2. **Reuse existing files.** Search the shared `atlas.source_assets` by dataset, title or SHA-256 before downloading. Use `worldatlas-register-source --reuse SOURCE_ID` to copy an existing record without transferring the file.
 3. **Register new files.** Inspect candidates locally. Before a saved import, including an experimental pass, register the original file. Keep the publisher’s filename or use a stable descriptive name for an unnamed API response. Keep worker names, pass numbers and temporary labels out of IDs and filenames.
 
@@ -34,13 +47,20 @@ sources/<provider>/<dataset>/<full-sha256>/<original-filename>
 
 The command uploads only if absent and verifies the stored size and SHA-256 before committing to the shared catalog. If the branch copy fails, correct the branch issue and retry with `--reuse SOURCE_ID`. Registration alone leaves the published map unchanged.
 
+Always open the cataloged `r2_key`. For a [historical replay](../map_releases/README.md#restore-inputs), resolve a retired key by matching both SHA-256 and byte count. Leave the release archive unchanged.
+
 ### Add a dataset
 
-Send Main the publisher URL, the job and why the closest existing dataset falls short. If the dataset exists on `main` but is missing from your branch, send Main its ID.
+Send Main the publisher URL, the job and why the closest existing dataset falls short. A new file from an existing dataset needs only [source registration](#register-a-raw-source).
 
-Main independently checks the publisher and product on Neon `main`. If a targeted search finds a match, reuse its ID. Before creating any IDs, review the current list of IDs and names once for the batch and check likely matches against their publisher URLs. Only Main registers a new `id`, `name` and `publisher_url`. Reuse the provider’s existing prefix and choose a short lowercase dataset name. Copy the matching registry row to each branch that needs it.
+1. **Check for an existing product.** Main independently searches by publisher and product on Neon `main`. Before adding any IDs, review all IDs and names once per batch and compare likely matches against the publisher URLs.
+2. **Register and synchronize.** Main uses the provider’s existing prefix and a short lowercase product ID. Run the following with the [direct owner connection and active worker list](../../../database/README.md#geography-worker-access).
 
-Always open the cataloged `r2_key`. For a [historical replay](../map_releases/README.md#restore-inputs), resolve a retired key by matching both SHA-256 and byte count. Leave the release archive unchanged.
+```bash
+worldatlas-register-dataset DATASET_ID "Dataset name" PUBLISHER_URL
+```
+
+The command saves the approved entry on `main`, fills missing dataset entries on every active worker branch and verifies that each registry matches. It leaves file records and geography untouched. If a branch is unavailable, rerun the same command after restoring access. Conflicting entries require review and are never overwritten.
 
 ## How it works
 
@@ -52,10 +72,11 @@ Pass the same `--cache-dir` to source imports and map builds to share downloaded
 
 | File | Responsibility |
 | --- | --- |
-| [`register.py`](register.py) | Register and verify a raw file under an existing dataset. |
+| [`datasets.py`](datasets.py) | Register an approved dataset and synchronize the registry to active branches. |
+| [`register.py`](register.py) | Register or reuse a file and copy its record to the working branch. |
 | [`catalog.py`](catalog.py) | Read raw file pins from Neon in one query. |
 | [`cache.py`](cache.py) | Cache verified R2 objects and ZIP members. |
 
 The Neon and R2 clients live in the shared package. [Shared project helpers](../shared/README.md)
 
-Run from the repository root with `python .github/scripts/run_tests.py --suite source_assets`. The tests check registration, cache reuse, failed transfers, and file verification.
+Run from the repository root with `python .github/scripts/run_tests.py --suite source_assets`. The tests cover dataset synchronization and retries, file registration, cache reuse, failed transfers and verification.

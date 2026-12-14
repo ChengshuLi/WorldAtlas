@@ -35,7 +35,15 @@ Main sets up two restricted logins and assigns each a unique password over a ver
 | `NEON_CATALOG_URL` | Run [`catalog.sql`](schema/catalog.sql) once on Neon `main` for `worldatlas_catalog`. | Read the dataset registry and file catalog. Register new files. |
 | `NEON_DATABASE_URL` | Run [`worker.sql`](schema/worker.sql) on each new isolated branch for `worldatlas_worker`. | Read the branch registry, copy file records and edit geography. |
 
-A branch starts with a snapshot of both tables. Only Main adds a new `source_datasets` row and copies it to older branches that need it. The [registration command](../src/worldatlas/source_assets/README.md#register-a-raw-source) copies individual `source_assets` records automatically. During integration, compare each worker’s selected file records against `main` before combining geography.
+A new branch starts with a snapshot of both tables. Main keeps the active worker list in `~/.config/worldatlas/worker-endpoints.json`. The worker launcher and dataset command share this list. Add a scope and its direct Neon endpoint ID when activating a worker, remove it when retiring the worker and use `{}` when none are active.
+
+```json
+{"north": "ep-example-north", "south": "ep-example-south"}
+```
+
+Only Main runs [`worldatlas-register-dataset`](../src/worldatlas/source_assets/README.md#add-a-dataset) with `NEON_DATABASE_URL` set to the direct owner connection on `main`. The command uses that login and host suffix with each worker endpoint ID to synchronize `source_datasets`. Workers retain read-only access to the registry.
+
+Workers use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) to copy individual `source_assets` records as needed. During integration, compare the selected file records against `main` before combining geography.
 
 ## How it works
 
