@@ -23,21 +23,50 @@ Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a
 
 Use [two connections](../../../database/README.md#geography-worker-access). Search and register files on Neon `main` through `NEON_CATALOG_URL`. The command copies the selected record to the working branch at `NEON_DATABASE_URL` so recipes can cite it there.
 
-At the start of each division task, read the shared dataset IDs and names once.
+Read the shared dataset IDs and names once per division task. Search by ID, name or publisher URL as needed after that. If no dataset fits, [ask Main to register one](#add-a-dataset).
 
 ```sql
 SELECT id, name FROM atlas.source_datasets ORDER BY id;
 ```
 
-1. **Find the dataset.** Search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If the dataset is missing on `main`, [ask Main to register it](#add-a-dataset).
-2. **Reuse existing files.** Search the shared `atlas.source_assets` by dataset, title or SHA-256 before downloading. Use `worldatlas-register-source --reuse SOURCE_ID` to copy an existing record without transferring the file.
-3. **Register new files.** Inspect candidates locally. Before a saved import, including an experimental pass, register the original file. Keep the publisher’s filename or use a stable descriptive name for an unnamed API response. Keep worker names, pass numbers and temporary labels out of IDs and filenames.
+#### Find and reuse a file
 
-```bash
-worldatlas-register-source metadata.json /path/to/original-file
+Before downloading from the publisher, look up files under the dataset ID on `main`. For example, this query lists the HydroBASINS files.
+
+```sql
+SELECT id, title, filename, source_uri
+FROM atlas.source_assets
+WHERE dataset_id = 'hydrosheds/hydrobasins-v1c'
+ORDER BY id;
 ```
 
-The metadata requires `dataset_id`, `id` (a descriptive source ID), `title`, `provider`, `source_uri`, `license_name`, `license_uri` and `attribution`. Cite the ID printed by the command. Concurrent registrations of identical bytes share one ID and one R2 object.
+Check the edition, coverage and level of detail. If the Africa level 4 file fits, copy its record to your branch.
+
+```bash
+worldatlas-register-source --reuse hydrosheds-hydrobasins-africa-level4-standard
+```
+
+This transfers only metadata. If you need to inspect the contents, use `SourceCache` to verify the local file or fetch it from R2.
+
+#### Register a new file
+
+If no file fits, download the original from the publisher and inspect it locally. Keep the original filename or use a descriptive name for an unnamed API response. Keep worker names, pass numbers and temporary labels out of IDs and filenames.
+
+Before a saved import, including an experimental pass, provide the file and all eight arguments. Quote multiword values and URLs so the shell passes them intact.
+
+```bash
+worldatlas-register-source "$FILE" \
+  --dataset-id "$DATASET_ID" \
+  --id "$SOURCE_ID" \
+  --title "$TITLE" \
+  --provider "$PROVIDER" \
+  --source-uri "$SOURCE_URI" \
+  --license-name "$LICENSE_NAME" \
+  --license-uri "$LICENSE_URI" \
+  --attribution "$ATTRIBUTION"
+```
+
+Cite the ID printed by the command. If the bytes match an existing file, the command returns that file’s ID and skips the upload.
 
 Neon validates the dataset and generates the key in the `worldatlas` bucket.
 

@@ -5,10 +5,10 @@ import os
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from typing import cast
 
 from psycopg import Connection
 from psycopg.rows import dict_row
-from pydantic import TypeAdapter, with_config
 from typing_extensions import TypedDict
 
 from worldatlas.shared.database import connect_neon
@@ -17,7 +17,6 @@ from worldatlas.shared.r2 import make_r2_client
 from worldatlas.shared.text import NonEmptyText, is_nonblank
 
 
-@with_config(extra="forbid")
 class SourceRegistration(TypedDict):
     """Describe one capture without specifying a storage location or checksum."""
 
@@ -126,14 +125,35 @@ def copy_source(catalog: Connection, branch: Connection, source_id: str) -> None
 
 def main() -> None:
     """Register or reuse a shared source and print the ID available on this branch."""
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reuse", metavar="SOURCE_ID", help="Copy an existing source")
-    mode.add_argument("metadata", nargs="?", type=Path, help="Source registration JSON")
-    parser.add_argument("file", nargs="?", type=Path, help="Original publisher file")
-    args = parser.parse_args()
-    if args.metadata is not None and args.file is None:
-        parser.error("supply METADATA FILE or --reuse SOURCE_ID")
+    mode.add_argument("file", nargs="?", type=Path, help="Original publisher file")
+    fields = parser.add_argument_group("Required with a new file")
+    fields.add_argument("--dataset-id", help="Registered provider/dataset ID")
+    fields.add_argument("--id", help="Proposed source ID for the file")
+    fields.add_argument("--title", help="Description including edition and coverage")
+    fields.add_argument("--provider", help="Publisher name")
+    fields.add_argument("--source-uri", help="Original download URL")
+    fields.add_argument("--license-name", help="Name of the applicable license")
+    fields.add_argument("--license-uri", help="Published license URL")
+    fields.add_argument("--attribution", help="Credit required by the publisher")
+
+    metadata = vars(parser.parse_args())
+    path = metadata.pop("file")
+    source_id = metadata.pop("reuse")
+    if path is None:
+        if any(value is not None for value in metadata.values()):
+            parser.error("--reuse takes only a source ID")
+    else:
+        missing = [
+            "--" + field.replace("_", "-")
+            for field, value in metadata.items()
+            if value is None or not is_nonblank(value)
+        ]
+        if missing:
+            parser.error("supply nonblank values for " + ", ".join(missing))
+
     url = os.environ.get("NEON_CATALOG_URL")
     if url is None or not is_nonblank(url):
         parser.error("set NEON_CATALOG_URL to the shared catalog on main")
@@ -141,11 +161,9 @@ def main() -> None:
     # Commit the shared registration first. If copying fails, retry with
     # --reuse without uploading the file again.
     with connect_neon(url=url, autocommit=True) as catalog, connect_neon() as branch:
-        source_id = args.reuse
-        if args.metadata is not None:
-            source = TypeAdapter(SourceRegistration).validate_json(
-                args.metadata.read_bytes(), strict=True
+        if path is not None:
+            source_id = register_source(
+                catalog, cast(SourceRegistration, metadata), path
             )
-            source_id = register_source(catalog, source, args.file)
         copy_source(catalog, branch, source_id)
     print(source_id)

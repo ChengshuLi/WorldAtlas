@@ -3,7 +3,6 @@
 import contextlib
 import hashlib
 import io
-import json
 import os
 import tempfile
 import unittest
@@ -75,9 +74,26 @@ class RegistrationTests(unittest.TestCase):
         return output.getvalue().strip()
 
     def test_command_reuses_checksum_and_preserves_filename(self):
-        metadata = self.path.with_suffix(".json")
-        metadata.write_text(json.dumps(self.source))
-        self.assertEqual(self.command(str(metadata), str(self.path)), self.source["id"])
+        args = [
+            str(self.path),
+            "--dataset-id",
+            self.source["dataset_id"],
+            "--id",
+            self.source["id"],
+            "--title",
+            self.source["title"],
+            "--provider",
+            self.source["provider"],
+            "--source-uri",
+            self.source["source_uri"],
+            "--license-name",
+            self.source["license_name"],
+            "--license-uri",
+            self.source["license_uri"],
+            "--attribution",
+            self.source["attribution"],
+        ]
+        self.assertEqual(self.command(*args), self.source["id"])
         self.assertEqual(self.command("--reuse", self.source["id"]), self.source["id"])
         for database in (self.db, self.branch):
             self.assertEqual(
@@ -85,9 +101,9 @@ class RegistrationTests(unittest.TestCase):
                 (1,),
             )
         query = "SELECT to_jsonb(s) FROM atlas.source_assets s"
-        self.assertEqual(
-            self.db.execute(query).fetchone(), self.branch.execute(query).fetchone()
-        )
+        record = self.db.execute(query).fetchone()[0]
+        self.assertEqual(record, self.branch.execute(query).fetchone()[0])
+        self.assertEqual({k: record[k] for k in self.source}, self.source)
         key = f"sources/osm/nominatim/{self.digest}/island.geojson"
         self.assertEqual(self.storage.put_object.call_args.kwargs["Key"], key)
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
@@ -154,17 +170,28 @@ class RegistrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown shared source"):
             copy_source(self.db, self.branch, "unknown")
 
-    def test_bad_arguments_and_missing_shared_connection_fail_before_registration(self):
-        for args in (["file.json"], ["--reuse", "x", "file.json"], ["--reuse", "x"]):
+    def test_invalid_arguments_fail_before_connecting(self):
+        file = str(self.path)
+        for args, message in [
+            ([file], "--dataset-id"),
+            ([file, "--id", "  "], "--id"),
+            (["metadata.json", file], "unrecognized arguments"),
+            (["--reuse", "x", file], "not allowed"),
+            (["--reuse", "x", "--title", "Mixed"], "--reuse takes only"),
+            (["--reuse", "x"], "NEON_CATALOG_URL"),
+        ]:
             with (
                 self.subTest(args=args),
                 patch.dict(os.environ, NEON_CATALOG_URL=" "),
                 patch("sys.argv", ["worldatlas-register-source", *args]),
-                contextlib.redirect_stderr(io.StringIO()),
+                patch("worldatlas.source_assets.register.connect_neon") as connect,
+                contextlib.redirect_stderr(io.StringIO()) as stderr,
                 self.assertRaises(SystemExit) as error,
             ):
                 main()
             self.assertEqual(error.exception.code, 2)
+            self.assertIn(message, stderr.getvalue())
+            connect.assert_not_called()
         self.storage.put_object.assert_not_called()
 
     def test_same_id_is_reusable_only_for_identical_bytes(self):
