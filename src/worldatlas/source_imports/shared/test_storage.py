@@ -1,7 +1,6 @@
 """Working feature imports preserve relationships and save each calculation atomically."""
 
 from contextlib import nullcontext
-import hashlib
 import io
 import json
 import os
@@ -12,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import psycopg
 from psycopg.types.json import Jsonb
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import save_features
 from worldatlas.source_imports.run_import import run_import
@@ -52,12 +52,7 @@ class StorageTests(unittest.TestCase):
         self.store()
 
     def add_source(self, ident, raw, key):
-        self.database.execute(
-            "INSERT INTO atlas.source_assets "
-            "(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) "
-            "VALUES (%s,'Test','Test','test:source','Test','test:license','Test','test',%s,%s,%s)",
-            (ident, key, hashlib.sha256(raw).hexdigest(), len(raw)),
-        )
+        insert_source(self.database, ident, key, raw)
 
     def store(self):
         self.database.execute(

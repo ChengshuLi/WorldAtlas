@@ -1,5 +1,11 @@
 -- Immutable raw-file identities and editable construction settings.
 
+CREATE TABLE atlas.source_datasets (
+    id text PRIMARY KEY CHECK (id ~ '^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$'),
+    name text NOT NULL UNIQUE CHECK (atlas.nonblank(name)),
+    publisher_url text NOT NULL CHECK (publisher_url ~ '^https?://[^[:space:]]+$')
+);
+
 CREATE TABLE atlas.source_assets (
     id text,
     title text NOT NULL,
@@ -8,32 +14,41 @@ CREATE TABLE atlas.source_assets (
     license_name text NOT NULL,
     license_uri text NOT NULL,
     attribution text NOT NULL,
-    r2_bucket text NOT NULL,
-    r2_key text NOT NULL,
+    dataset_id text NOT NULL REFERENCES atlas.source_datasets(id),
+    filename text NOT NULL,
     sha256 text NOT NULL,
     size_bytes bigint NOT NULL,
+    r2_bucket text NOT NULL DEFAULT 'worldatlas' CHECK (r2_bucket = 'worldatlas'),
+    r2_key text GENERATED ALWAYS AS
+        ('sources/' || dataset_id || '/' || sha256 || '/' || filename) STORED NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    CONSTRAINT source_assets_checksum_unique UNIQUE (sha256),
+    CONSTRAINT source_assets_filename_check CHECK (
+        atlas.nonblank(filename) AND filename NOT IN ('.', '..')
+        AND strpos(filename, '/') = 0 AND strpos(filename, chr(92)) = 0
+    ),
+    CONSTRAINT source_assets_no_working_names CHECK (
+        (id || '/' || filename) !~*
+        '(^|[-_./])((pass|draft|round)[-_]?[0-9]+|recheck|scratch|tmp|pilot)([-_./]|$)'
+    ),
     CONSTRAINT source_assets_attribution_check CHECK (atlas.nonblank(attribution)),
     CONSTRAINT source_assets_license_name_check CHECK (atlas.nonblank(license_name)),
     CONSTRAINT source_assets_license_uri_check CHECK (atlas.nonblank(license_uri)),
     CONSTRAINT source_assets_provider_check CHECK (atlas.nonblank(provider)),
-    CONSTRAINT source_assets_r2_bucket_check CHECK (atlas.nonblank(r2_bucket)),
-    CONSTRAINT source_assets_r2_key_check CHECK (atlas.nonblank(r2_key)),
     CONSTRAINT source_assets_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_assets_size_bytes_check CHECK ((size_bytes >= 0)),
     CONSTRAINT source_assets_id_check CHECK (atlas.nonblank(id)),
     CONSTRAINT source_assets_source_uri_check CHECK (atlas.nonblank(source_uri)),
     CONSTRAINT source_assets_title_check CHECK (atlas.nonblank(title)),
-    CONSTRAINT source_assets_pkey PRIMARY KEY (id),
-    CONSTRAINT source_assets_r2_bucket_r2_key_key UNIQUE (r2_bucket, r2_key)
+    CONSTRAINT source_assets_pkey PRIMARY KEY (id)
 );
 
 CREATE FUNCTION atlas.guard_source_identity() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
- IF (NEW.id,NEW.r2_bucket,NEW.r2_key,NEW.sha256,NEW.size_bytes,NEW.created_at) IS DISTINCT FROM
-    (OLD.id,OLD.r2_bucket,OLD.r2_key,OLD.sha256,OLD.size_bytes,OLD.created_at) THEN
+ IF (NEW.id,NEW.r2_bucket,NEW.dataset_id,NEW.filename,NEW.sha256,NEW.size_bytes,NEW.created_at) IS DISTINCT FROM
+    (OLD.id,OLD.r2_bucket,OLD.dataset_id,OLD.filename,OLD.sha256,OLD.size_bytes,OLD.created_at) THEN
   RAISE EXCEPTION 'source identity and captured bytes are immutable; use a new source ID';
  END IF;
  RETURN NEW;

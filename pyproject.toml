@@ -12,6 +12,8 @@ requires-python = ">=3.13"
 checks = ["coverage==7.17.4", "ruff==0.17.6"]
 
 [project.scripts]
+worldatlas-register-dataset = "worldatlas.source_assets.datasets:main"
+worldatlas-register-source = "worldatlas.source_assets.register:main"
 worldatlas-import = "worldatlas.source_imports.run_import:main"
 worldatlas-build = "worldatlas.map_build.build:main"
 worldatlas-build-physical = "worldatlas.map_build.physical.build:main"

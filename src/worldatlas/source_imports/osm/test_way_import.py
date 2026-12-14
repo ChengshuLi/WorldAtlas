@@ -1,7 +1,6 @@
 """OSM way imports, editable recipes and atomic saves."""
 
 from contextlib import nullcontext
-import hashlib
 import io
 import json
 import os
@@ -13,6 +12,7 @@ from unittest.mock import Mock, patch
 import psycopg
 from psycopg.types.json import Jsonb
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.osm.ways import assemble
 from worldatlas.source_imports.run_import import run_import
 
@@ -50,6 +50,7 @@ class DatabaseTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.directory = Path(temp.name)
         self.responses = {}
+        self.keys = {}
         for way_id, start, points in (
             (1, 1, [(0, 0), (1, 1)]),
             (2, 1, [(0, 0), (0.4, 0.6), (2, 2)]),
@@ -59,18 +60,13 @@ class DatabaseTests(unittest.TestCase):
             ident = f"osm-test-{way_id}"
             key = f"{way_id}.json"
             self.responses[key] = raw
-            self.database.execute(
-                "INSERT INTO atlas.source_assets "
-                "(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) "
-                "VALUES (%s,'Test','Test','test:source','Test','test:license','Test','test',%s,%s,%s)",
-                (ident, key, hashlib.sha256(raw).hexdigest(), len(raw)),
-            )
+            self.keys[key] = insert_source(self.database, ident, key, raw)
         self.recipe = dict(way_source_ids=["osm-test-1"], feature_id="border")
         self.store(self.recipe)
         self.storage = Mock()
         self.enterContext(patch("boto3.client", return_value=self.storage))
         self.storage.get_object.side_effect = lambda **kw: {
-            "Body": io.BytesIO(self.responses[kw["Key"]])
+            "Body": io.BytesIO(self.responses[kw["Key"].split("/")[-1]])
         }
 
     def store(self, arguments, recipe_id="__osm_recipe"):
@@ -167,7 +163,7 @@ class DatabaseTests(unittest.TestCase):
         self.store(self.recipe)
         self.build()
         self.assertEqual(self.links(), [("osm-test-1",), ("osm-test-2",)])
-        self.storage.get_object.assert_called_once_with(Bucket="test", Key="1.json")
+        self.storage.get_object.assert_called_once_with(Bucket="worldatlas", Key=self.keys["1.json"])
 
     def test_recipe_edit_during_calculation_does_not_save_stale_geometry(self):
         self.build()
@@ -195,7 +191,7 @@ class DatabaseTests(unittest.TestCase):
             self.database.execute(
                 "UPDATE atlas.construction_records SET basis='New explanation' WHERE id='__osm_recipe'"
             )
-            return {"Body": io.BytesIO(self.responses[Key])}
+            return {"Body": io.BytesIO(self.responses[Key.split("/")[-1]])}
 
         self.storage.get_object.side_effect = retrieve
         self.assertEqual(self.build()["feature_id"], "border")

@@ -11,6 +11,7 @@ from unittest.mock import patch
 import psycopg
 from psycopg.types.json import Jsonb
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import main, run_import
 
 
@@ -37,14 +38,7 @@ class InterpretedGeometryTests(unittest.TestCase):
                 dict(feature_id="area", geometry=self.polygon),
             ],
         )
-        self.database.execute(
-            "INSERT INTO atlas.source_assets "
-            "(id,title,provider,source_uri,license_name,license_uri,attribution,"
-            "r2_bucket,r2_key,sha256,size_bytes) "
-            "VALUES ('evidence','Test','Test','test:evidence','Test','test:license','Test',"
-            "'test','figure.pdf',%s,1)",
-            ("a" * 64,),
-        )
+        insert_source(self.database, 'evidence', 'figure.pdf', b'x')
         self.store_arguments(self.arguments)
 
     def store_arguments(self, arguments):

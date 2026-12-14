@@ -67,6 +67,33 @@ def validate_map_code_bindings(geography: GeographicSelection) -> None:
         pairs.add(pair)
 
 
+def read_source_assets(database: Connection, references: set[str]) -> list[SourceAsset]:
+    """Read the exact source records included in a frozen build.
+
+    Args:
+        database: Working branch or shared catalog connection.
+        references: Source IDs cited by the selection.
+
+    Returns:
+        File pins and attribution in source ID order.
+
+    Raises:
+        ValueError: A referenced source is missing.
+    """
+    rows = database.execute(
+        """SELECT to_jsonb(pin) FROM (
+               SELECT id AS source_id, title, provider, source_uri, license_name,
+                      license_uri, attribution, r2_bucket, r2_key, sha256, size_bytes
+               FROM atlas.source_assets WHERE id=ANY(%s)
+           ) pin ORDER BY source_id""",
+        (sorted(references),),
+    ).fetchall()
+    source_assets: list[SourceAsset] = [row[0] for row in rows]
+    if missing := references - {source["source_id"] for source in source_assets}:
+        raise ValueError("selected raw source is missing: " + str(sorted(missing)))
+    return source_assets
+
+
 def read_selection(
     database: Connection,
     *,
@@ -138,14 +165,7 @@ def read_selection(
             source["source_id"] for source in data["sources"]
         }
         construction_ids = {feature["construction_id"] for feature in features}
-        rows = database.execute(
-            "SELECT (to_jsonb(a)-'created_at'-'id') || jsonb_build_object('source_id',a.id) "
-            "FROM atlas.source_assets a WHERE id=ANY(%s) ORDER BY id",
-            (sorted(references),),
-        ).fetchall()
-        source_assets: list[SourceAsset] = [row[0] for row in rows]
-        if missing := references - {source["source_id"] for source in source_assets}:
-            raise ValueError("selected raw source is missing: " + str(sorted(missing)))
+        source_assets = read_source_assets(database, references)
         rows = database.execute(
             "SELECT id,method,arguments,basis FROM atlas.construction_records "
             "WHERE id=ANY(%s) ORDER BY id",

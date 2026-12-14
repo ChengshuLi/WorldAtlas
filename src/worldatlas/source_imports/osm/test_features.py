@@ -1,7 +1,6 @@
 """Test selection and import of OpenStreetMap points and polygons."""
 
 from contextlib import nullcontext
-import hashlib
 import io
 import os
 from pathlib import Path
@@ -13,6 +12,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 from shapely.geometry import MultiPolygon, Polygon, shape
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.osm.features import read_features
 from worldatlas.source_imports.run_import import run_import
 
@@ -238,14 +238,7 @@ class OsmFeatureTests(unittest.TestCase):
             psycopg.connect(os.environ["WORLDATLAS_TEST_DATABASE_URL"]) as database,
             database.transaction(force_rollback=True),
         ):
-            database.execute(
-                "INSERT INTO atlas.source_assets "
-                "(id,title,provider,source_uri,license_name,license_uri,attribution,"
-                "r2_bucket,r2_key,sha256,size_bytes) "
-                "VALUES (%s,'Test','OSM','test:source','Test','test:license','Test',"
-                "'test','extract.osm',%s,%s)",
-                (source_id, hashlib.sha256(raw).hexdigest(), len(raw)),
-            )
+            key = insert_source(database, source_id, 'extract.osm', raw)
             database.execute(
                 "INSERT INTO atlas.construction_records (id,method,arguments,basis) "
                 "VALUES (%s,'selected_osm_features',%s,'Test OSM polygon selection')",
@@ -265,7 +258,7 @@ class OsmFeatureTests(unittest.TestCase):
                 "SELECT source_id FROM atlas.construction_sources WHERE construction_id=%s",
                 (recipe_id,),
             ).fetchall(), [(source_id,)])
-        storage.get_object.assert_called_once_with(Bucket="test", Key="extract.osm")
+        storage.get_object.assert_called_once_with(Bucket="worldatlas", Key=key)
 
 
 if __name__ == "__main__":

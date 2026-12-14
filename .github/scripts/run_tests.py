@@ -26,7 +26,7 @@ PACKAGE = Path(worldatlas.__file__).resolve().parent
 SUITES = {
     'database': True,
     'geodesy': False,
-    'source_assets': False,
+    'source_assets': True,
     'source_imports': True,
     'map_build': True,
     'map_releases': False,
@@ -53,6 +53,10 @@ def run_suite(
         try:
             if name == 'database':
                 with psycopg.connect(databases[name], autocommit=True) as database:
+                    for script in ('catalog.sql', 'worker.sql'):
+                        database.execute(
+                            (ROOT / 'database/schema' / script).read_text()
+                        )
                     for check in sorted((ROOT / 'database/tests').glob('*.sql')):
                         database.execute(check.read_text())
                         print('PASS', check.name, file=output)
@@ -64,6 +68,8 @@ def run_suite(
                     WORLDATLAS_TEST_DATABASE_URL=databases.get(name, ''),
                     AWS_EC2_METADATA_DISABLED='true',
                 )
+                if name == 'source_assets':
+                    env['WORLDATLAS_TEST_BRANCH_URL'] = databases['source_branch']
                 code = subprocess.run(
                     [
                         sys.executable,
@@ -183,6 +189,14 @@ def main() -> int:
                             check=True,
                         )
                         databases[name] = url
+                        if name == 'source_assets':
+                            # Registration copies records across independent databases.
+                            server.execute(
+                                'CREATE DATABASE source_branch TEMPLATE source_assets'
+                            )
+                            databases['source_branch'] = make_conninfo(
+                                base, dbname='source_branch'
+                            )
             started = time.monotonic()
             failed = False
             with ThreadPoolExecutor(max_workers=len(selected)) as executor:

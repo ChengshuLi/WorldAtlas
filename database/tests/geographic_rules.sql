@@ -1,7 +1,8 @@
 -- Each operation requires precise relational geometry and child-target inputs.
 BEGIN;
-INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes)
-VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','test','raw',repeat('a',64),1);
+INSERT INTO atlas.source_datasets VALUES ('test/files', 'Test files', 'https://example.org');
+INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,dataset_id,filename,sha256,size_bytes)
+VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','test/files','raw',repeat('a',64),1);
 INSERT INTO atlas.construction_records(id,method,arguments,basis) VALUES
  ('context','interpreted_geometry','{"source_ids":["raw"],"selections":[{"feature_id":"point","geometry":{"type":"Point","coordinates":[1,1]}}]}','Selected context');
 INSERT INTO atlas.source_features VALUES
