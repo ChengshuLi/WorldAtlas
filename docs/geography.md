@@ -1,85 +1,145 @@
 # Geographic divisions
 
-## Define the division
+## Plan the division
 
-Record the official parent build, physical land and water grid, and target level. Reuse those inputs across candidates. Review parent footprint changes separately.
+Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-Define coherent mainland regions at the scale of the division. Before choosing a source, name the regions on each side and the physical feature that separates them. Use drainage divides where they separate those regions. Base the division solely on geography and geology, independent of current or historical political ownership, administration, claims, and borders.
+Work through three phases. Each can take several passes. Number passes consecutively from 1 across all three.
 
-## Default sources
+1. **Granularity exploration.** Compare a few plausible subdivisions side by side on maps of the same parent. Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
-The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_bucket` and `r2_key` for the exact object.
+2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
+
+3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
+
+### Subdivision recipe
+
+For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
+
+1. **Establish regions and anchor islands.** Select landmasses and anchor islands with `scope_component` points. Use the fewest anchors needed to assign islands and their satellites correctly.
+   - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
+   - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
+
+2. **Assign remaining islands with `nearest_land`.** By default, reuse the `scope_component` points for divided land and every explicit island anchor as `distance_reference`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. Each remaining island goes to the child with the nearest eligible shore.
+
+3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
+
+4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
+
+For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. Check gaps, overlaps and connectivity across the longitude seam.
+
+## Choose and document sources
+
+A **dataset** is a published product. A **source** is one exact file from that product. HydroSHEDS publishes two distinct datasets, HydroBASINS and HydroRIVERS. The Africa level 4 and level 5 ZIPs are [two sources from the same HydroBASINS dataset](../src/worldatlas/source_assets/README.md#datasets-and-sources).
+
+1. **Reuse cataloged data.** Read [the dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task, then search as needed. Check your branch for an existing feature or recipe. Before downloading from the publisher, [search the file catalog on Neon `main`](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Use `worldatlas-register-source --reuse SOURCE_ID` for a matching file. Otherwise, [register the original file](../src/worldatlas/source_assets/README.md#register-a-new-file) before a saved import. Both commands copy the file record to your branch. If no dataset fits, ask Main to register it and sync the registry across active branches.
+
+2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
+
+3. **Prefer a continuous boundary.** Compare complete routes before stitching fragments. Among equally sound routes, use the fewest sources and segments. Try a longer original arc or the shared edge of basin groups before joining individual edges. Explain the geographic convention through gradual transitions.
+
+### Default sources
+
+Neon generates each file’s `r2_key` from its dataset ID, checksum and filename. Use the cataloged key. Keep pass numbers and temporary labels out of IDs and filenames.
 
 | Job | Default source | What it gives us | Find in Neon | Find in R2 |
 | --- | --- | --- | --- | --- |
-| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published edges of mountain systems, plateaus, plains, and basins. | `esri-named-landforms-v3-` prefix. Select the layer and features. | `sources/esri/named-landforms-v3-landforms/`, `sources/esri/named-landforms-v3-provinces/`, `sources/esri/named-landforms-v3-atlas-asia/` |
-| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges between catchments. | `hydrosheds-hydrobasins-` prefix. Match the region and basin level. | `sources/hydrosheds/hydrobasins/`, `sources/hydrosheds/hydrobasins-v1c/` |
+| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published edges of mountain systems, plateaus, plains, and basins. | `esri-named-landforms-v3-` prefix. Select the layer and features. | `sources/esri/named-landforms-v3/` |
+| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges between catchments. | `hydrosheds-hydrobasins-` prefix. Match the region and basin level. | `sources/hydrosheds/hydrobasins-v1c/` |
 | Follow a natural river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | Mapped river centerlines. | `hydrosheds-hydrorivers-` prefix. Match the region. | `sources/hydrosheds/hydrorivers-v10/` |
-| Follow a canal | [OpenStreetMap waterways](https://wiki.openstreetmap.org/wiki/Waterways) | Centerlines tagged `waterway=canal`. | Canal name or OpenStreetMap way or relation ID. | `sources/osm/way-snapshots/` |
+| Follow a canal | [OpenStreetMap waterways](https://wiki.openstreetmap.org/wiki/Waterways) | Centerlines tagged `waterway=canal`. | Canal name or OpenStreetMap way or relation ID. | `sources/osm/way-snapshots/`, `sources/osm/relation-snapshots/` |
 | Locate a boundary from terrain south of 60°N | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation at about 30 m spacing at the equator for relief checks and contours. | `copernicus-glo30-` prefix. Match tile and edition. | `sources/copernicus-dem/glo30/` |
 | Locate a boundary from terrain at or north of 60°N | [ArcticDEM 10 m mosaic](https://www.pgc.umn.edu/data/arcticdem/), edition `v4.1` | Elevation at 10 m spacing for relief checks and contours. Fill ArcticDEM gaps with Copernicus GLO-30 `2023_1`. [Terrain settings](../src/worldatlas/source_imports/watersheds/README.md#terrain-and-flow) | `arcticdem-mosaic-` prefix. Match tile, resolution, and edition. | `sources/pgc/arcticdem/` |
 | Locate the physical coastline | [OpenStreetMap land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) | The land–sea edge used in the physical grid. | `osm-land-polygons-split-4326` | `sources/osm/land-polygons/` |
-| Identify a local island or archipelago | [OpenStreetMap geographic place features](https://wiki.openstreetmap.org/wiki/Tag:place%3Darchipelago) | Features tagged `place=island`, `place=islet`, or `place=archipelago`. | Geographic name or OpenStreetMap object ID. | `sources/osm/relation-snapshots/`, `sources/osm/area-extracts/`, `sources/osm/nominatim/`, `sources/openstreetmap/nominatim/` |
+| Identify a local island or archipelago | [OpenStreetMap geographic place features](https://wiki.openstreetmap.org/wiki/Tag:place%3Darchipelago) | Features tagged `place=island`, `place=islet`, or `place=archipelago`. | Geographic name or OpenStreetMap object ID. | `sources/osm/nominatim/`, `sources/osm/node-snapshots/`, `sources/osm/way-snapshots/`, `sources/osm/relation-snapshots/`, `sources/osm/area-extracts/` |
 | Scope a named island region at continental scale | [Natural Earth physical labels, 1:10m](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-physical-labels/), edition 5.0.0 | Broad areas for named island chains and regions. | `natural-earth-10m-geographic-labels`. Select the `NE_ID`. | `sources/natural-earth/vector-data/` |
 | Locate a known place for a label or component selection | [Natural Earth populated places, 1:10m](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/), edition 5.1.2 | Published city and town points for locating the intended region or component. | `natural-earth-10m-populated-places`. Select the `ne_id`. | `sources/natural-earth/vector-data/` |
 | Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | River, lake, and reservoir polygons in the physical grid. | `overture-base-water-part-` prefix. Use the parent's pinned shards. | `sources/overture/base-water/` |
-| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents of seas and oceans. | `iho-s130-global-sea-areas` | `sources/iho/global-sea-areas/` |
+| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents of seas and oceans. | `iho-s130-global-sea-areas-1.0.0` | `sources/iho/global-sea-areas/` |
 
-## Choose and document the source
-
-Prefer the simplest construction that faithfully represents the geographic feature. Ground every segment and join in geographic evidence.
-
-1. **Reuse cataloged data.** Check Neon for a suitable feature or recipe, then check `atlas.source_assets` for the raw file. If the pin is on another branch, register it on yours and reuse the R2 object or cached copy. Download from the publisher and register the file if the catalog lacks it. [Raw source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source)
-
-2. **Start with the default source and edition.** Compare any alternative against the default on the same stretch or area. Use a different source or edition only when strong primary evidence shows a material gain in accuracy or authority, or supports filling a documented coverage gap. Limit the exception to the area the evidence supports and flag inconclusive stretches. For a geological or biogeographic separator with no global equivalent, use the study that defines it and check the trace on the physical grid.
-
-3. **Use as few sources and segments as the geography allows.** Look for one continuous boundary at the right scale. Compare complete alternatives before mixing sources or retaining part of an inherited line. Join at real intersections or shared endpoints. Explain the choice of line through any gradual transition.
-
-4. **Record where the line came from.** Number each stretch and classify it as original publisher geometry, geometry calculated by production code, or hand-placed geometry. Include lines sketched over terrain in the hand-placed total. Report each type's length and share, state the denominator, and verify that every join replays.
-
-For island groups, use the geographic source to identify members and the physical coastline to select whole islands. Independently verify that fringe members are included and nearby nonmembers are excluded.
+Propose a new default when a recurring job has a reliable, authoritative source with broad coverage. Show Main where it worked, how it compares with existing defaults, and where its coverage ends.
 
 ## Build with production methods
 
-Use checked-in importers and division rules for every calculation that determines coordinates or cell ownership. Another worker must be able to reproduce the geometry and assignments from pinned raw files and saved Neon records. Use local scripts to inspect and compare results.
+1. **Keep every boundary reproducible.** Replay the division from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Verify that each construction, including its joins, replays from the saved recipe and pinned sources. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-1. **Maximize source-backed geometry.** Use original publisher geometry or calculations from pinned raw sources for as much of each boundary segment as possible. Save the source IDs, selections, clips, and joins in the import recipe. Use a label point derived from a published polygon when it falls inside the intended piece of the division. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction) · [Vector selections](../src/worldatlas/source_imports/vector/README.md#vector-selections)
+2. **Never place boundary coordinates by hand.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must derive every boundary coordinate from the source, including each segment’s start and end points. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-2. **Place boundary coordinates by hand only when necessary.** Reserve manual drawing for required stretches that available sources and reproducible calculations cannot supply. Choose hand-entered coordinates directly from the evidence, cite it, and explain each choice.
-
-   Use `interpreted_geometry` for hand-selected label points, points that select connected land or water, and scope polygons. For a trace from a published figure, record the figure and page and use `geodesic_trace` to join the selected points. [Points and scope polygons](../src/worldatlas/source_imports/interpreted/README.md) · [Traces from source figures](../src/worldatlas/source_imports/traces/README.md)
-
-If production methods cannot express an operation, show what you tried and where else the capability would apply. Ask WorldAtlas Main to implement it before using it in a candidate.
-
-## Subdivision recipe
-
-Keep this order and use the steps that fit the parent. [Division rules](../src/worldatlas/map_build/division/README.md)
-
-1. **Import mainland boundaries.** Build the shared lines and save label points for the child regions.
-2. **Split the mainland.** Use `divide_area` with those lines and label points.
-3. **Assign key islands first (optional).** Use `assign_area` for whole islands that need a different owner than `nearest_land` would choose or whose shores should guide nearby island assignments. Show which assignments change and why.
-4. **Assign the remaining islands.** Use `nearest_land` to give each whole island to the child with the closest eligible reference shore. Use `distance_reference` points to select the islands from step 3 whose shores should guide the search.
-5. **Assign existing named sea basins first.** For a land-bearing subdivision, reuse the S-130 `scope_area` features linked to the World division’s `nearest_basin_water` rules. Add a basin rule wherever an existing basin covers eligible water. Only children with shores in the basin participate.
-6. **Assign the remaining water.** Use `nearest_water` for water still unassigned after the basin rules.
-
-A landlocked province can use `divide_area` along a ridge and assign an enclosed lake explicitly if needed. An archipelago can use a few reference islands and `nearest_land`. A water-only parent with published child extents can use `assign_area` directly.
-
-Add `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN` to the standard `worldatlas-build` command. Use the parent entity ID and the path to its completed official run. [Build command and options](../src/worldatlas/map_build/README.md#use)
+3. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
 ## Review the map and the cells
 
-Focus review cycles on mainland boundaries and explicit island assignments. Recheck water when land ownership changes because the shore owners can change too.
+1. **Preview before building.** Overlay proposed boundaries on terrain across the parent. Inspect junctions and compare alternative routes before running a full build. Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
 
-- **Review the whole division and difficult stretches.** Preview the whole division before a full build. On the finished grid, overlay the exact source lines and relief to inspect both sides of difficult stretches. Compare alternatives on the same grid and explain the choice.
-- **Diagnose detached pieces before editing.** Check dry-land connectivity at native resolution. Distinguish islands, river-separated floodplains, reservoir edges, and grid-corner contacts from actual boundary errors. Fix boundary errors in the line used by `divide_area`, then rebuild.
-- **Compare exact cells.** Verify full parent coverage, unchanged ownership outside the parent, and whole-island assignments. Compare with the previous candidate and report land and water changes separately. Check that every changed cell is in an expected area, especially at source switches and difficult joins.
+2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
+   - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
+   - **Island anchors.** Use `islands.py --test-anchor FEATURE_ID` when a single unscoped `nearest_land` rule assigns whole components and another eligible reference shore remains. Test all anchors in one run by repeating `--test-anchor`. Reuse previous audit results when changes cannot affect island assignments. For each explicit anchor, check which child would receive the island without its explicit assignment and which other islands depend on its shore. For scoped rules, replay the comparison within each rule’s scope.
+   - **Island groups.** Inspect flagged cases with `island_views.py`. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
 
-## Division review checklist
+3. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
 
-Lead with the numbered boundary map and decisions to review. Include the candidate ID, parent entity ID and build, and paths to the completed run and frozen input selection.
+4. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
 
-1. **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
-2. **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
-3. **Saved features.** List each Neon feature ID, geometry type, and purpose.
-4. **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
-5. **Results.** Give cell counts by child and physical class. Link the preview, grid comparison, and component checks. Report coverage and any conflicts.
+5. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
+
+6. **Check for regressions.** Compare every build with the official parent. Verify that the children exactly cover the parent, the physical grid is unchanged and ownership outside the parent is preserved. When a previous verified pass exists, also compare every changed cell against it. Count land and water changes separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
+
+## Report and hand off the division
+
+Title each chat update `<Parent> · Pass <N>` and use the five headings below. Keep explanations to one or two sentences. Write a separate report only if requested.
+
+1. **Visual comparison.** Inspect the maps yourself before showing them in chat. Show the options side by side during exploration and the complete ownership map with numbered boundary groups and explicit island anchors for the initial division. For every refinement, show before and after side by side at the same scale and extent, or say the map is unchanged. Keep ownership colors consistent, overlay terrain and source boundaries, and highlight changes. Add close-ups or wider views as needed.
+
+2. **Changes.** Point to the physical feature on the map and explain why the proposed division fits it better. Note any tradeoff.
+
+3. **Sources.** Use the example tables below for the initial division. During refinement, show only changes or say “Unchanged.” Justify each exception directly below its table.
+
+4. **Verification.** Report parent coverage, connectivity, unresolved issues and any pending checks. For refinements, include land and water cell changes separately.
+
+5. **Next step.** State what you will improve next or recommend finalization. If a decision is needed, give your recommendation.
+
+### Example source tables
+
+These examples use fictional geography and measurements.
+
+#### Mainland boundaries
+
+Use one table per boundary. Group consecutive segments that share a source, edition and job. Give each group a unique map label, continuing the numbering across tables.
+
+**Boundary 1 — Region A / Region B**
+
+| Map label | Segments | Source | Default? | Length |
+| --- | --- | --- | --- | ---: |
+| 1 | 1–12 | HydroBASINS v1c | Yes | 823 km |
+| 2 | 13–18 | Named Landforms v3 | Yes | 412 km |
+| 3 | 19–20 | USGS geology | No | 76 km |
+| 4 | 21–35 | HydroBASINS v1c | Yes | 1,203 km |
+| **Total** | | | | **2,514 km** |
+
+**Exception at 3.** The Named Landforms edge crosses the valley floor. The USGS contact follows the foot of the range for all 76 km and keeps the floodplain together in Region A.
+
+#### Island anchors
+
+List every explicit anchor. Give only the component count for automatic assignments.
+
+| Island | Assigned region | Source | Default? | Why needed |
+| --- | --- | --- | --- | --- |
+| Island A | Region A | OpenStreetMap | Yes | Without this reference, six satellite islands go to Region B. |
+| Island B | Region B | OpenStreetMap | Yes | The island lies on Region B’s volcanic island arc, but `nearest_land` picks Region A. |
+
+`nearest_land` assigned the remaining 312 land components.
+
+#### Water
+
+List every named basin used and state how the remaining water was assigned.
+
+| Named basin | Source | Default? |
+| --- | --- | --- |
+| Western Sea | IHO S-130 v1.0.0 | Yes |
+| Eastern Gulf | IHO S-130 v1.0.0 | Yes |
+
+`nearest_basin_water` assigned both basins. `nearest_water` assigned the remaining water.
+
+---
+
+**Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.

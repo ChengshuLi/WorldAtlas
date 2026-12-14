@@ -35,6 +35,7 @@ Set the database URL in your shell or secret manager. Credentials stay outside G
 export NEON_DATABASE_URL="$(cat "$HOME/.config/worldatlas/neon-connection")"
 ```
 
+- [Plan a geographic division](docs/geography.md). Compare ways to subdivide a parent, choose sources for each boundary, and define how to assign land and water.
 - [Import source geography](src/worldatlas/source_imports) from raw sources. These tools reconstruct and verify boundary geometry and other inputs for review and registration in Neon.
 - [Build the map](src/worldatlas/map_build/README.md) from selected Neon records and the raw R2 inputs the build reads directly. This includes the physical land and water grid, land and water assignment, and final composition.
 

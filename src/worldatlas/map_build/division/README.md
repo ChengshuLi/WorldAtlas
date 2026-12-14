@@ -6,17 +6,17 @@ Read the parent's children and rules from the frozen input selection. Prepare it
 
 Run the [map builder](../README.md#use). It calls this engine for each selected parent. Edit the [geographic rules in Neon](../../../../database/README.md#schema) to change the scope, targets or geometry of a division.
 
-Follow the [geographic boundary policy](../../../../docs/geography.md#define-the-division) when choosing how to divide a parent.
+Follow the [geographic boundary policy](../../../../docs/geography.md#plan-the-division) when choosing how to divide a parent.
 
 ### Review a division
 
-Follow the [division review checklist](../../../../docs/geography.md#division-review-checklist).
+Follow the [reporting and handoff instructions](../../../../docs/geography.md#report-and-hand-off-the-division).
 
 #### Pacific Ocean worked example (v8.6)
 
 In v8.6, the Pacific Ocean parent (entity `8`) had the same water cells and S-130 scope geometries as the saved pilot. The table shows the pilot's child counts for that footprint.
 
-The raw source `iho-s130-global-sea-areas` is the IHO S-130 Global Dataset ZIP, Edition 1.0.0, July 2026. The construction `s130-ocean-features-construction` uses method `s130_areas`. It takes that `source_id`, `gml_member` set to `S-130/DATASET_FILES/01AA/13001AA_GLOBAL01.gml`, and `selections` pairing the following source area IDs with Neon feature IDs. The importer assembles their linked surfaces and saves two GeoJSON `MultiPolygon` features, split at the longitude seam. [S-130 importer](../../source_imports/iho/README.md)
+The raw source `iho-s130-global-sea-areas-1.0.0` is the IHO S-130 Global Dataset ZIP, Edition 1.0.0, July 2026. The construction `s130-ocean-features-construction` uses method `s130_areas`. It takes that `source_id`, `gml_member` set to `S-130/DATASET_FILES/01AA/13001AA_GLOBAL01.gml`, and `selections` pairing the following source area IDs with Neon feature IDs. The importer assembles their linked surfaces and saves two GeoJSON `MultiPolygon` features, split at the longitude seam. [S-130 importer](../../source_imports/iho/README.md)
 
 | Source area ID | Neon feature used as `scope_area` | Rule | Target | Water cells |
 | --- | --- | --- | --- | ---: |
