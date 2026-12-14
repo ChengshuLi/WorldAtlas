@@ -57,13 +57,11 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 ## Build with production methods
 
-1. **Keep every boundary reproducible.** Replay the division from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
+1. **Keep every boundary reproducible.** Replay the division from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Verify that each construction, including its joins, replays from the saved recipe and pinned sources. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
 2. **Never place boundary coordinates by hand.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-3. **Record provenance as you go.** For each segment, record the job, source ID, edition, selectors, clips and joins. Mark each source as **Default** or **Exception** for that job. Distinguish original geometry from calculated lines, including connectors. Record lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
-
-4. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
+3. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
 ## Review the map and the cells
 
