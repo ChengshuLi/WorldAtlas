@@ -2,11 +2,11 @@
 
 ## Define the division
 
-Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
+1. **Fix the scope.** Record the parent entity, completed official build, physical grid and target level. Reuse them across passes. Review changes to the parent footprint separately. Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-**Pass 1 compares options.** Before tracing detailed boundaries, show a few plausible child counts on maps of the same parent. For each split, give short names, the main physical features and the tradeoff. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+2. **Compare subdivision options.** In Pass 1, before tracing detailed boundaries, show a few plausible child counts on maps of the same parent. For each split, give short names, the main physical features and the tradeoff. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
-For each shared boundary, name the two regions and the feature that separates them. Check the whole map for interlocking arms, narrow corridors and isolated pockets. Use a drainage divide only where the divide itself separates the regions.
+3. **Define each boundary.** Name the two regions on either side and the physical feature that separates them. Check the whole map for interlocking arms, narrow corridors and isolated pockets. Use a drainage divide only where the divide itself separates the regions.
 
 ## Default sources
 
