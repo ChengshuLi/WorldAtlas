@@ -65,9 +65,9 @@ Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divi
 
 ## Review the map and the cells
 
-**Inspect the maps yourself before asking for review.** Use the image viewer to examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings. Inspect unflagged areas too.
+**Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
 
-For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. Group confirmed errors by cause and correct the source line or reference set. Rebuild and inspect the same views before and after the fix. Never patch individual cells.
+For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
 
 - **Mainland.** Find every piece disconnected from its child’s core by land, using shared cell edges. Test whether water assigned to that child reconnects it. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
 - **Islands.** Keep islands whole by default. A physical boundary can justify dividing an island at the target scale. Check for accidental splits and for satellites assigned away from their group. One mapped island can span several grid components. Compare the competing shores and distances with independent evidence of group membership.
