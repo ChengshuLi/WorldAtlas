@@ -89,7 +89,7 @@ Title each chat update `<Parent> · Pass <N>` and use the five headings below. K
 
 2. **Changes.** Point to the physical feature on the map and explain why the proposed division fits it better. Note any tradeoff.
 
-3. **Sources.** Show the full tables for the initial division. During refinement, show only changes or say “Unchanged.” Mark each source as **Default** or **Exception** for its job and justify each exception below its table.
+3. **Sources.** Show the full [source tables](#example-source-tables) for the initial division. During refinement, show only changes or say “Unchanged.” Indicate whether each source is the default for its job and justify each exception directly below its table.
    - **Boundaries.** Within each boundary, group consecutive segments that share a source, edition and job. Number the groups consecutively across the division. Match each map number to one row with the segment range, source, edition, status and total length in km. Start a new group when a source resumes after a gap.
    - **Island anchors.** List every explicit anchor island, its assigned child, source, status and why it is needed. For `nearest_land`, give only the number of components assigned automatically.
    - **Water.** List each named basin, its source and status, then state how the remaining water was assigned.
@@ -99,3 +99,39 @@ Title each chat update `<Parent> · Pass <N>` and use the five headings below. K
 5. **Next step.** State what you will improve next or recommend finalization. If a decision is needed, give your recommendation.
 
 **Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
+
+### Example source tables
+
+These examples use fictional geography and measurements. Repeat the table for each boundary, continuing the map labels across tables.
+
+#### Mainland boundaries
+
+**Boundary 1 — Region A / Region B**
+
+| Map label | Segments | Source | Default? | Length |
+| --- | --- | --- | --- | ---: |
+| 1 | 1–12 | HydroBASINS v1c | Yes | 823 km |
+| 2 | 13–18 | Named Landforms v3 | Yes | 412 km |
+| 3 | 19–20 | USGS geology | No | 76 km |
+| 4 | 21–35 | HydroBASINS v1c | Yes | 1,203 km |
+| **Total** | | | | **2,514 km** |
+
+**Exception at 3.** The Named Landforms edge crosses the valley floor. The USGS contact follows the foot of the range for all 76 km and keeps the floodplain together in Region A.
+
+#### Island anchors
+
+| Island | Assigned region | Source | Default? | Why needed |
+| --- | --- | --- | --- | --- |
+| Island A | Region A | OpenStreetMap | Yes | Without this reference, six satellite islands go to Region B. |
+| Island B | Region B | OpenStreetMap | Yes | The island lies on Region B’s volcanic island arc, but `nearest_land` picks Region A. |
+
+`nearest_land` assigned the remaining 312 land components.
+
+#### Water
+
+| Named basin | Source | Default? |
+| --- | --- | --- |
+| Western Sea | IHO S-130 v1.0.0 | Yes |
+| Eastern Gulf | IHO S-130 v1.0.0 | Yes |
+
+`nearest_basin_water` assigned both basins. `nearest_water` assigned the remaining water.
