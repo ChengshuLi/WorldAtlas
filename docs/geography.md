@@ -30,7 +30,9 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Choose and document sources
 
-1. **Reuse cataloged data.** Read [the shared dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task. Use targeted searches on later passes. Check your branch for an existing feature or recipe and the shared catalog on `main` for the raw file. Use `worldatlas-register-source --reuse SOURCE_ID` for an existing file or register a new one before a saved import. Both copy the file record to your branch. Ask Main if the dataset is missing from either registry.
+A **dataset** is a published product. A **source** is one exact file from that product. HydroSHEDS publishes two distinct datasets, HydroBASINS and HydroRIVERS. The Africa level 4 and level 5 ZIPs are [two sources from the same HydroBASINS dataset](../src/worldatlas/source_assets/README.md#datasets-and-sources).
+
+1. **Reuse cataloged data.** Read [the shared dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task, then search as needed. Check your branch for an existing feature or recipe and the shared catalog on `main` for the file. Use `worldatlas-register-source --reuse SOURCE_ID` for an existing file or register a new one before a saved import. Both copy the file record to your branch. Ask Main to approve a new dataset only when no existing product fits. Main’s registration command synchronizes the dataset registry across active branches.
 
 2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
