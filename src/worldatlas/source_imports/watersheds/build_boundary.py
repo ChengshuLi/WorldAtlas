@@ -22,7 +22,6 @@ from typing_extensions import TypedDict
 from worldatlas.geodesy.geojson import Position
 from worldatlas.geodesy.wgs84 import (
     LongitudeOrigin,
-    geodesic,
     geodesic_distance,
     longitude_in_range,
 )
@@ -42,6 +41,7 @@ from worldatlas.source_imports.watersheds.boundary import (
     cell_containing_point,
     choose_intersection_join,
     connect_divide_to_stream_head,
+    geodesic_section,
 )
 from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.drainage import (
@@ -1072,9 +1072,13 @@ def _assemble_sections(
             choice = section['geodesic']
             first = cast(tuple[float, float], resolve_section_point(choice['start']))
             last = cast(tuple[float, float], resolve_section_point(choice['end']))
-            section_lines.append(
-                LineString(geodesic(first, last, choice['max_step_m']))
+            connector, longitude_origin = geodesic_section(
+                first,
+                last,
+                choice['max_step_m'],
+                standalone=len(sections) == 1 and not divides,
             )
+            section_lines.append(connector)
             report.setdefault('connectors', {})[str(index)] = {
                 'start': list(first),
                 'end': list(last),

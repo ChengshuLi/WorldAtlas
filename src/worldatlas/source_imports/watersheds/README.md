@@ -139,6 +139,8 @@ To end a terrain divide where it meets another line, use an endpoint such as `{"
 
 An explicit point endpoint cuts its source line at the nearest position and retains the exact chosen endpoint coordinate. Use a geodesic section for a deliberate connection between separated source sections.
 
+For a geodesic crossing the date line, import the connector as a separate boundary with one `geodesic` section and no terrain. Use the same source selectors for the section and boundary endpoints. The importer follows the short route and saves the crossing as two line parts that meet at the same latitude on +180° and −180°.
+
 ## Code and tests
 
 | File | Responsibility |
