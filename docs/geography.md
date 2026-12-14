@@ -91,6 +91,4 @@ Title each pass update `<Parent> · Pass <N>`. Use these five headings in order 
 
 5. **Next step.** State what you will improve next or recommend finalization. If a decision is needed, give your recommendation.
 
-### Hand off to Main
-
-Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
+**Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
