@@ -30,7 +30,7 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Choose and document sources
 
-1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the file. Reuse the same source ID and R2 object across branches. For a new file, use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) with the dataset ID from `atlas.source_datasets` on Neon `main`. Ask Main to register a missing dataset before uploading.
+1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the file. Reuse the same source ID and R2 object across branches. For a new file, use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) with an ID from your branch’s `atlas.source_datasets`. Search by ID, name or publisher URL. If no dataset fits, ask Main to check the shared registry and add the right entry to your branch before uploading.
 
 2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
@@ -38,7 +38,7 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ### Default sources
 
-Each dataset ID is the `<provider>/<dataset>` part of `sources/<provider>/<dataset>/<full-sha256>/<original-filename>` in the `worldatlas` bucket. Use the file’s cataloged `r2_key`. Keep pass numbers and temporary labels out of IDs and filenames.
+Neon generates each file’s `r2_key` from its dataset ID, checksum and filename. Use the cataloged key. Keep pass numbers and temporary labels out of IDs and filenames.
 
 | Job | Default source | What it gives us | Find in Neon | Find in R2 |
 | --- | --- | --- | --- | --- |
