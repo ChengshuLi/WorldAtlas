@@ -49,9 +49,12 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Establish regions and anchors.** Select the land to divide and the fewest necessary island anchors with `scope_component`.
-   - **Splitting a landmass.** Use `divide_area` with boundary lines. Give each resulting piece and each whole anchor island a [source-derived label](../src/worldatlas/source_imports/vector/README.md#vector-selections).
-   - **Assigning only whole islands.** Use one `assign_area` rule per child with `unit=component` to assign its anchors.
+1. **Establish regions and anchor islands.** Use the fewest major islands needed to guide subsequent island assignments.
+   - **If at least one landmass needs an internal boundary**, use `divide_area`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
+   - **If no landmass needs an internal boundary**, use `assign_area`. Assign whole anchor islands directly to their regions using one rule per region with `unit=component`.
+
+   In both cases, use `scope_component` points to select the landmasses and anchor islands.
+
 2. **Assign remaining islands with `nearest_land`.** Reuse the points selecting the divided land and anchors as `distance_reference`. Each remaining island goes to the child with the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
 4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
