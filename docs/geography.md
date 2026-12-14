@@ -48,7 +48,7 @@ If a production method falls short, test existing selectors and other publisher 
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Divide the mainland or main island.** Use `divide_area` with shared boundaries and [source-derived labels](../src/worldatlas/source_imports/vector/README.md#vector-selections) inside each region. Use `scope_component` to select the land being divided and any essential island anchors. If all islands stay whole and there is no dividing line, use `assign_area` to establish anchors for each child.
+1. **Establish regions and anchors with `divide_area`.** Select the land to divide and the minimum necessary island anchors with `scope_component`. Use boundary lines where a connected landmass needs splitting. Give each resulting piece a [source-derived label](../src/worldatlas/source_imports/vector/README.md#vector-selections). An island that stays whole needs only one label.
 2. **Assign remaining islands with `nearest_land`.** Link the divided land and anchors as `distance_reference`. Each remaining island goes to the child with the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
 4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
@@ -56,6 +56,8 @@ For a parent with land, use these four [assignment stages](../src/worldatlas/map
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. Check gaps, overlaps and connectivity across the longitude seam.
 
 Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
+
+The current rule validator requires at least one `boundary_line` per `divide_area` rule. If the entire scope consists of separate islands that need only labels, report the limitation to Main. Never invent a line to satisfy validation.
 
 ## Review the map and the cells
 
