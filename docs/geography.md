@@ -37,21 +37,21 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 ## Build with production methods
 
-1. Every boundary must replay from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
+1. **Keep every boundary reproducible.** Replay the division from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
 
-2. Never place boundary coordinates by hand. Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
+2. **Never place boundary coordinates by hand.** Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-3. Record provenance as you go. Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+3. **Record provenance as you go.** Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-4. If a production method falls short, test existing selectors and other publisher formats first. Send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
+4. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
 ## Subdivision recipe
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
 1. **Establish regions and anchors.** Select the land to divide and the fewest necessary island anchors with `scope_component`.
-   - If a boundary splits a landmass, use `divide_area`. Give each resulting piece and each whole anchor island a [source-derived label](../src/worldatlas/source_imports/vector/README.md#vector-selections).
-   - If no landmass needs splitting, use one `assign_area` rule per child with `unit=component` to assign its whole anchor islands.
+   - **Splitting a landmass.** Use `divide_area` with boundary lines. Give each resulting piece and each whole anchor island a [source-derived label](../src/worldatlas/source_imports/vector/README.md#vector-selections).
+   - **Assigning only whole islands.** Use one `assign_area` rule per child with `unit=component` to assign its anchors.
 2. **Assign remaining islands with `nearest_land`.** Reuse the points selecting the divided land and anchors as `distance_reference`. Each remaining island goes to the child with the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
 4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
