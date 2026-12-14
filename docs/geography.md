@@ -79,12 +79,13 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Division review checklist
 
-1. **Lead with a numbered map and your recommendation.** Group material decisions for the reviewer and show how each option changes the map.
+1. **Lead with a numbered map and your recommendation.** Use the same boundary stretch numbers on the map and in the source table. Group material decisions for the reviewer and show how each option changes the map.
 
 2. **Document each finding.** Give it a stable ID, link the two views and record what you saw. Mark it **fixed**, **retained with evidence** or **unresolved**. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it.
 
 3. **Link the supporting report.** Include the evidence needed to reproduce and verify the division.
-   - **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
+   - **Source table.** For each numbered stretch, list the job, source and edition. Mark each source as **Default** or **Exception** for [that job](#default-sources). For each exception, name the default and link to the comparison or evidence of missing coverage that justifies the choice.
+   - **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports and record open questions.
    - **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
    - **Saved features.** List each Neon feature ID, geometry type, and purpose.
    - **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
