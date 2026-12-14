@@ -82,14 +82,16 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Island anchors.** Use `islands.py --test-anchor FEATURE_ID` when a single unscoped `nearest_land` rule assigns whole components and another eligible reference shore remains. Test all anchors in one run by repeating `--test-anchor`. Reuse previous audit results when changes cannot affect island assignments. For each explicit anchor, check which child would receive the island without its explicit assignment and which other islands depend on its shore. For scoped rules, replay the comparison within each rule’s scope.
    - **Island groups.** Inspect flagged cases with `island_views.py`. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
 
-3. **Regenerate your review page.** After every completed initial division or refinement pass, run the shared script at `WorldAtlas-work/analysis/tools/division-review/build.py` from the WorldAtlas checkout. Replace `RUN` with the completed run directory or its name under `runs/`. Give the previous verified run first if the page does not yet contain it. Keep experimental builds separate.
+3. **Regenerate your review page.** For every completed initial division or refinement pass, save `WorldAtlas-work/analysis/workers/<worker>/<parent_id>/review-<pass>/notes.json` beside the audits. Write `{}` if there are no annotations. Use `labels` for feature names and `segments` for source decisions keyed by feature ID and one-based segment number. Give every exception its job ID and a justification. See `WorldAtlas-work/analysis/tools/division-review/README.md` for the format.
+
+   Run the shared viewer from the WorldAtlas checkout. Replace `RUN` with the completed run directory or its name under `runs/`. The viewer finds the notes automatically from the parent and `pass-<N>` in the run name. Give the previous verified run first if the page does not yet contain it. Keep experimental builds separate.
 
    ```sh
    work=../WorldAtlas-work
    PYTHONPATH=src "$work/runtime/env/bin/python" "$work/analysis/tools/division-review/build.py" RUN
    ```
 
-   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified. See `WorldAtlas-work/analysis/tools/division-review/README.md` for audit paths and source annotations.
+   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified.
 
 4. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
 
