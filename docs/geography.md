@@ -30,7 +30,7 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Choose and document sources
 
-1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the pinned file. If it exists on another branch, register the same ID and R2 object on yours. [Register a new raw source](../src/worldatlas/source_assets/README.md#register-a-raw-source) only if needed.
+1. **Reuse cataloged data.** Look for an existing Neon feature or recipe, then check `atlas.source_assets` for the file. Reuse the same source ID and R2 object across branches. For a new file, use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) with the dataset ID from `atlas.source_datasets` on Neon `main`. Ask Main to register a missing dataset before uploading.
 
 2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
@@ -38,22 +38,24 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ### Default sources
 
-The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_bucket` and `r2_key` for the exact object.
+Each dataset ID is the `<provider>/<dataset>` part of `sources/<provider>/<dataset>/<full-sha256>/<original-filename>` in the `worldatlas` bucket. Use the file’s cataloged `r2_key`. Keep pass numbers and temporary labels out of IDs and filenames.
 
 | Job | Default source | What it gives us | Find in Neon | Find in R2 |
 | --- | --- | --- | --- | --- |
-| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published edges of mountain systems, plateaus, plains, and basins. | `esri-named-landforms-v3-` prefix. Select the layer and features. | `sources/esri/named-landforms-v3-landforms/`, `sources/esri/named-landforms-v3-provinces/`, `sources/esri/named-landforms-v3-boundaries/`, `sources/esri/named-landforms-v3-divisions/` |
-| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges between catchments. | `hydrosheds-hydrobasins-` prefix. Match the region and basin level. | `sources/hydrosheds/hydrobasins/`, `sources/hydrosheds/hydrobasins-v1c/` |
+| Separate major landform regions | [Named Landforms of the World v3](https://www.arcgis.com/home/item.html?id=882f24d8ea3244eaab0bc0050937374a) | Published edges of mountain systems, plateaus, plains, and basins. | `esri-named-landforms-v3-` prefix. Select the layer and features. | `sources/esri/named-landforms-v3/` |
+| Follow a drainage divide | [HydroBASINS v1 (standard v1c)](https://www.hydrosheds.org/products/hydrobasins) | Shared edges between catchments. | `hydrosheds-hydrobasins-` prefix. Match the region and basin level. | `sources/hydrosheds/hydrobasins-v1c/` |
 | Follow a natural river channel | [HydroRIVERS v1](https://www.hydrosheds.org/products/hydrorivers) | Mapped river centerlines. | `hydrosheds-hydrorivers-` prefix. Match the region. | `sources/hydrosheds/hydrorivers-v10/` |
-| Follow a canal | [OpenStreetMap waterways](https://wiki.openstreetmap.org/wiki/Waterways) | Centerlines tagged `waterway=canal`. | Canal name or OpenStreetMap way or relation ID. | `sources/osm/way-snapshots/` |
-| Locate a boundary from terrain south of 60°N | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation at about 30 m spacing at the equator for relief checks and contours. | `copernicus-glo30-` prefix. Match tile and edition. | `sources/copernicus-dem/glo30/`, `sources/copernicus/copernicus-dem-glo30/` |
+| Follow a canal | [OpenStreetMap waterways](https://wiki.openstreetmap.org/wiki/Waterways) | Centerlines tagged `waterway=canal`. | Canal name or OpenStreetMap way or relation ID. | `sources/osm/way-snapshots/`, `sources/osm/relation-snapshots/` |
+| Locate a boundary from terrain south of 60°N | [Copernicus DEM GLO-30](https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM), edition `2023_1` | Elevation at about 30 m spacing at the equator for relief checks and contours. | `copernicus-glo30-` prefix. Match tile and edition. | `sources/copernicus-dem/glo30/` |
 | Locate a boundary from terrain at or north of 60°N | [ArcticDEM 10 m mosaic](https://www.pgc.umn.edu/data/arcticdem/), edition `v4.1` | Elevation at 10 m spacing for relief checks and contours. Fill ArcticDEM gaps with Copernicus GLO-30 `2023_1`. [Terrain settings](../src/worldatlas/source_imports/watersheds/README.md#terrain-and-flow) | `arcticdem-mosaic-` prefix. Match tile, resolution, and edition. | `sources/pgc/arcticdem/` |
 | Locate the physical coastline | [OpenStreetMap land polygons](https://osmdata.openstreetmap.de/data/land-polygons.html) | The land–sea edge used in the physical grid. | `osm-land-polygons-split-4326` | `sources/osm/land-polygons/` |
-| Identify a local island or archipelago | [OpenStreetMap geographic place features](https://wiki.openstreetmap.org/wiki/Tag:place%3Darchipelago) | Features tagged `place=island`, `place=islet`, or `place=archipelago`. | Geographic name or OpenStreetMap object ID. | `sources/osm/relation-snapshots/`, `sources/osm/area-extracts/`, `sources/osm/nominatim/`, `sources/openstreetmap/nominatim/` |
+| Identify a local island or archipelago | [OpenStreetMap geographic place features](https://wiki.openstreetmap.org/wiki/Tag:place%3Darchipelago) | Features tagged `place=island`, `place=islet`, or `place=archipelago`. | Geographic name or OpenStreetMap object ID. | `sources/osm/nominatim/`, `sources/osm/node-snapshots/`, `sources/osm/way-snapshots/`, `sources/osm/relation-snapshots/`, `sources/osm/area-extracts/` |
 | Scope a named island region at continental scale | [Natural Earth physical labels, 1:10m](https://www.naturalearthdata.com/downloads/10m-physical-vectors/10m-physical-labels/), edition 5.0.0 | Broad areas for named island chains and regions. | `natural-earth-10m-geographic-labels`. Select the `NE_ID`. | `sources/natural-earth/vector-data/` |
 | Locate a known place for a label or component selection | [Natural Earth populated places, 1:10m](https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-populated-places/), edition 5.1.2 | Published city and town points for locating the intended region or component. | `natural-earth-10m-populated-places`. Select the `ne_id`. | `sources/natural-earth/vector-data/` |
 | Map the extent of inland water | [Overture Maps Water](https://docs.overturemaps.org/schema/reference/base/water/) | River, lake, and reservoir polygons in the physical grid. | `overture-base-water-part-` prefix. Use the parent's pinned shards. | `sources/overture/base-water/` |
-| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents of seas and oceans. | `iho-s130-global-sea-areas` | `sources/iho/global-sea-areas/` |
+| Delimit named seas and oceans | [IHO S-130 Global Dataset](https://iho.int/en/standards-and-specifications), edition 1.0.0 | Published extents of seas and oceans. | `iho-s130-global-sea-areas-1.0.0` | `sources/iho/global-sea-areas/` |
+
+Propose a new default when a recurring job has a reliable, authoritative source with broad coverage. Show Main where it worked, how it compares with existing defaults, and where its coverage ends.
 
 ## Build with production methods
 

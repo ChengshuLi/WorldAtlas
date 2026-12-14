@@ -96,7 +96,7 @@ Use the provider's 10 m ArcticDEM mosaics where available and Copernicus GLO-30 
 
 Keep the primary grid's native cell alignment and valid heights. Fill missing cells only from the selected secondary source, bilinearly aligned to that grid. Add the cataloged height-reference offset before combining different height systems. Reject any remaining missing or non-finite elevations.
 
-When filling ArcticDEM gaps with Copernicus GLO-30, set `height_offset` to the recipe alias for `nga-egm2008-geoid-2.5-minute`. This converts Copernicus heights from EGM2008 to ArcticDEM's WGS 84 ellipsoid reference. [ArcticDEM height reference](https://www.pgc.umn.edu/guides/stereo-derived-elevation-models/pgc-dem-products-arcticdem-rema-and-earthdem/)
+When filling ArcticDEM gaps with Copernicus GLO-30, set `height_offset` to the recipe alias for `nga-egm2008-2.5-minute-geoid`. This converts Copernicus heights from EGM2008 to ArcticDEM's WGS 84 ellipsoid reference. [ArcticDEM height reference](https://www.pgc.umn.edu/guides/stereo-derived-elevation-models/pgc-dem-products-arcticdem-rema-and-earthdem/)
 
 Flow looks at the eight neighboring cells and chooses the steepest drop per metre. For example, a 2 m drop over 10 m is steeper than a 3 m drop over 20 m. Distances are measured on WGS84 and calculated for several sets of rows in parallel. A cell at a crop edge can still drain inward. Where flow stops at the edge, a basin outline can supply the destination.
 
