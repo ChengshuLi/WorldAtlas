@@ -79,8 +79,18 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Report and hand off the division
 
-1. **Keep chat updates to a few lines.** Give the pass number, key changes, check results and any unresolved issues. Write a separate report only if requested.
+Title each pass update `<Parent> · Pass <N>`. Use these five headings in order in chat. Keep each explanation to one or two sentences. Write a separate report only if requested.
 
-2. **Show what needs a decision.** Give your recommendation and the relevant map. Link existing evidence as needed.
+1. **Visual comparison.** Inspect the maps yourself before showing them in chat. In Pass 1, show subdivision options side by side. For every geographic change, show before and after side by side at the same scale and extent. Keep ownership colors consistent, overlay terrain and source boundaries, and highlight what changed. Add a wider view when needed. If the map is unchanged, say so.
 
-3. **Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
+2. **Changes.** Point to the physical feature on the map and explain why the proposed division fits it better. Note any tradeoff.
+
+3. **Sources.** Mark each source as **Default** or **Exception** for its job. Explain why each exception improves on the default.
+
+4. **Verification.** Give separate land and water cell changes, connectivity results, regressions and unresolved issues. Say which checks have yet to run.
+
+5. **Next step.** State what you will improve next or recommend finalization. If a decision is needed, give your recommendation.
+
+### Hand off to Main
+
+Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums.
