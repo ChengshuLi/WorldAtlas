@@ -28,8 +28,8 @@ from worldatlas.source_imports.vector.features import (
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
 from worldatlas.source_imports.watersheds.contours import (
     OceanContour,
-    ocean_contours,
     trace_elevation_contour,
+    trace_ocean_contours,
 )
 from worldatlas.source_imports.watersheds.terrain import prepare_elevation_grid
 from worldatlas.source_imports.watersheds.waterways import Waterways
@@ -519,7 +519,7 @@ class Sources:
                 lines[name] = self._read_individual_line(selection)
 
         for path, fields in ocean_files.items():
-            lines.update(ocean_contours(path, fields))
+            lines.update(trace_ocean_contours(path, fields))
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset

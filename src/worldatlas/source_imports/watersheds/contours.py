@@ -181,7 +181,7 @@ def _smooth(values: np.ndarray, sigma: float) -> np.ndarray:
     )
 
 
-def ocean_contours(
+def trace_ocean_contours(
     path: Path, selections: dict[str, OceanContour]
 ) -> dict[str, LineString]:
     """Trace selected lines from one World Ocean Atlas file.
