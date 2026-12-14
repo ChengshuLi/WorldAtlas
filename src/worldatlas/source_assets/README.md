@@ -8,8 +8,14 @@ Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a
 
 ### Register a raw source
 
-1. **Find the dataset.** Search `atlas.source_datasets` on your [working branch](../../../database/README.md#geography-worker-access) by ID, name or publisher URL. For example, searching the name for `OpenStreetMap` finds `osm/nominatim`. The ID is the approved `<provider>/<dataset>` prefix. Different layers, geographic extracts and tiles of one dataset share it. Search `atlas.source_assets` by dataset, title or SHA-256 before downloading anything.
-2. **Reuse existing bytes.** If the file exists, cite its ID. If a record is missing on your branch, ask Main to check the current catalog and copy the record. Check the checksum and byte count. Do not re-upload the file or assign a second ID.
+At the start of each division task, read the dataset IDs and names once on your [working branch](../../../database/README.md#geography-worker-access).
+
+```sql
+SELECT id, name FROM atlas.source_datasets ORDER BY id;
+```
+
+1. **Find the dataset.** For later lookups, search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If no match turns up, [ask Main](#add-a-dataset) before uploading.
+2. **Reuse existing bytes.** Search `atlas.source_assets` by dataset, title or SHA-256 before downloading. If the file exists, verify its checksum and byte count and cite its ID. Ask Main to copy any missing records from another branch.
 3. **Register a new file.** Save the publisher’s original basename. For an API response without a filename, use a stable name describing the selection and format. Keep worker names, pass numbers and temporary labels out of IDs and filenames. Run the command against the working branch with the project’s Neon and R2 credentials.
 
 ```bash
@@ -24,7 +30,9 @@ sources/<provider>/<dataset>/<full-sha256>/<original-filename>
 
 ### Add a dataset
 
-Only Main adds dataset IDs. Request one with the publisher URL, the job and the closest existing dataset. Main checks the publisher and product across existing names, chooses a short lowercase ID under the existing provider, and registers `id`, `name` and `publisher_url` in `atlas.source_datasets` on `main`. Main copies that row to each earlier worker branch that needs it. A branch has its own snapshot of the registry.
+Send Main the publisher URL, the job and why the closest existing dataset falls short. Each worker branch has its own snapshot and may be missing a recent entry.
+
+Main independently checks the publisher and product on Neon `main`. If a targeted search finds a match, reuse its ID. Before creating any IDs, review the current list of IDs and names once for the batch and check likely matches against their publisher URLs. Only Main registers a new `id`, `name` and `publisher_url`. Reuse the provider’s existing prefix and choose a short lowercase dataset name. Copy the matching registry row to each branch that needs it.
 
 Always open the cataloged `r2_key`. For a [historical replay](../map_releases/README.md#restore-inputs), resolve a retired key by matching both SHA-256 and byte count. Leave the release archive unchanged.
 
