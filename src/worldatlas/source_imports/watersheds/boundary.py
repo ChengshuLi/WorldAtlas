@@ -631,11 +631,17 @@ def geodesic_section(
     return LineString([(longitude_in_range(x, 0), y) for x, y in points]), 0
 
 
-def _split_dateline(points: list[list[float]]) -> BoundaryGeometry:
+def _split_dateline(
+    points: list[list[float]],
+    start: Sequence[float] | Join,
+    end: Sequence[float] | Join,
+) -> BoundaryGeometry:
     """Return a line traced in 0–360 degrees as standard WGS84 GeoJSON.
 
     Args:
         points: Continuous longitude and latitude pairs after checking all joins.
+        start: First endpoint before shifting to the working grid.
+        end: Last endpoint before shifting to the working grid.
 
     Returns:
         One line or ordered parts meeting at exactly the same latitude at ±180°.
@@ -658,6 +664,11 @@ def _split_dateline(points: list[list[float]]) -> BoundaryGeometry:
             parts.append([[-edge, latitude]])
             shifted = not shifted
         parts[-1].append([x - 360 if shifted else x, y])
+    # A 360° round trip can change the last digit and break an exact join.
+    # At ±180° the adjoining line part determines which sign to keep.
+    for source, saved in ((start, parts[0][0]), (end, parts[-1][-1])):
+        if not isinstance(source, Join) and -180 < source[0] < 0:
+            saved[0] = source[0]
     if len(parts) == 1:
         return {'type': 'LineString', 'coordinates': parts[0]}
     return {'type': 'MultiLineString', 'coordinates': parts}
@@ -758,7 +769,7 @@ def assemble_boundary_line(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
     if longitude_origin == 0:
-        return _split_dateline(values.tolist()), followed_sources
+        return _split_dateline(values.tolist(), start, end), followed_sources
     return {'type': 'LineString', 'coordinates': values.tolist()}, followed_sources
 
 

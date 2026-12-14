@@ -16,7 +16,8 @@ from osgeo import gdal
 import psycopg
 from psycopg.types.json import Jsonb
 from pyproj import CRS, Transformer
-from shapely.geometry import box, mapping
+from shapely import line_merge
+from shapely.geometry import MultiLineString, box, mapping
 
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.map_build.core.grid import Grid
@@ -296,6 +297,36 @@ class ConstructionTests(unittest.TestCase):
             [[-179.8, 0.], [-179.875, 0.], [-180., 0.]],
             [[180., 0.], [179.875, 0.], [179.8, 0.]],
         ])
+
+    def test_date_line_connector_meets_the_exact_source_vertex_in_both_directions(self):
+        # Adding and subtracting 360 turns -100.1 into -100.10000000000002.
+        west = [-100.1, 89.99]
+        east = [171.4, 89.99]
+        adjacent = [[-101., 89.99], west]
+        for first, last in ((west, east), (east, west)):
+            with self.subTest(first=first):
+                start, end = {'point': first}, {'point': last}
+                connector = {'start': start, 'end': end, 'max_step_m': 1000.}
+                geometry, _ = construct_boundary(
+                    {}, line_selections={}, sections=[{'geodesic': connector}],
+                    joins=[], start=start, end=end,
+                )
+                parts = geometry['coordinates']
+                self.assertEqual(parts[0][0], first)
+                self.assertEqual(parts[-1][-1], last)
+                merged = line_merge(MultiLineString([adjacent, *parts]))
+                self.assertEqual(len(merged.geoms), 2)
+
+    def test_endpoint_on_date_line_uses_the_sign_of_the_adjoining_part(self):
+        start, end = {'point': [-180., 0.]}, {'point': [179.99, 0.]}
+        connector = {'start': start, 'end': end, 'max_step_m': 5000.}
+        geometry, _ = construct_boundary(
+            {}, line_selections={}, sections=[{'geodesic': connector}],
+            joins=[], start=start, end=end,
+        )
+        self.assertEqual(geometry, {
+            'type': 'LineString', 'coordinates': [[180., 0.], [179.99, 0.]],
+        })
 
     def test_date_line_connector_rejects_mixed_sections_and_terrain(self):
         with tempfile.TemporaryDirectory() as directory:
