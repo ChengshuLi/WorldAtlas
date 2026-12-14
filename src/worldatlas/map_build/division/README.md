@@ -10,7 +10,7 @@ Follow the [geographic boundary policy](../../../../docs/geography.md#define-the
 
 ### Review a division
 
-Follow the [division review checklist](../../../../docs/geography.md#division-review-checklist).
+Follow the [reporting and handoff instructions](../../../../docs/geography.md#report-and-hand-off-the-division).
 
 #### Pacific Ocean worked example (v8.6)
 

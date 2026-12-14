@@ -77,18 +77,13 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 6. **Check for regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
-## Division review checklist
+## Report and hand off the division
 
-1. **Lead with a numbered map and your recommendation.** Use the same boundary stretch numbers on the map and in the source table. Group material decisions for the reviewer and show how each option changes the map.
+1. **Present the result.** Lead with a numbered boundary map and your recommendation. Show how each material alternative changes the map. Give each finding a stable ID, link both views and mark it **fixed**, **retained with evidence** or **unresolved**. Justify retained assignments geographically.
 
-2. **Document each finding.** Give it a stable ID, link the two views and record what you saw. Mark it **fixed**, **retained with evidence** or **unresolved**. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it.
+2. **Link the supporting evidence.** Keep the details in a report.
+   - **Sources.** Match each map number to the job, source and edition. Mark each source as **Default** or **Exception** for [that job](#default-sources). For every exception, name the default and show why the alternative represents the intended feature substantially better on that stretch. If the default lacks coverage, document the gap and show how the alternative matches the feature.
+   - **Reproduction.** Link the exact source files and checksums, importer recipes and arguments, Neon features and ordered rules with their settings and targets.
+   - **Verification.** Report land and water counts by child. Link the preview, coverage checks, cell comparison and component reviews.
 
-3. **Link the supporting report.** Include the evidence needed to reproduce and verify the division.
-   - **Source table.** For each numbered stretch, list the job, source and edition. Mark each source as **Default** or **Exception** for [that job](#default-sources). For each exception, name the default and link to the comparison or evidence of missing coverage that justifies the choice.
-   - **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports and record open questions.
-   - **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
-   - **Saved features.** List each Neon feature ID, geometry type, and purpose.
-   - **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
-   - **Results.** Give cell counts by child and physical class. Link the preview, grid comparison, and component checks. Report coverage and any conflicts.
-
-4. **Hand off the verified pass.** Keep experiments separate from the latest verified pass. Give the pass number, parent ID, official base, completed run path and checksums for the frozen selection and map. Read back the worker’s Neon records, including source links, and verify they match the selection. Hand off when the checks pass and all material findings are resolved.
+3. **Hand off the verified pass.** Verify that the worker’s Neon records, including source links, match the frozen selection. Once all checks pass and all material findings are resolved, share the pass number, parent ID, official base, completed run path and checksums for the selection and map. Keep experiments separate.
