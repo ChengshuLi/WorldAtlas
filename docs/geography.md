@@ -50,7 +50,7 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
 1. **Establish regions and anchor islands.** Use `scope_component` points to select the landmasses to divide and the fewest major islands needed to guide subsequent island assignments.
-   - **Splitting at least one landmass.** Use `divide_area`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
+   - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
    - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
 
 2. **Assign remaining islands with `nearest_land`.** Reuse the points selecting the divided land and anchors as `distance_reference`. Each remaining island goes to the child with the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
@@ -85,7 +85,7 @@ Title each pass update `<Parent> · Pass <N>`. Use these five headings in order 
 
 2. **Changes.** Point to the physical feature on the map and explain why the proposed division fits it better. Note any tradeoff.
 
-3. **Sources.** Mark each source as **Default** or **Exception** for its job. Explain why each exception improves on the default.
+3. **Sources.** After Pass 1, list only new or changed sources and exceptions. If none changed, say “Unchanged.” Mark each listed source as **Default** or **Exception** for its job and explain why each exception improves on the default.
 
 4. **Verification.** Give separate land and water cell changes, connectivity results, regressions and unresolved issues. Say which checks have yet to run.
 
