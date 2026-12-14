@@ -1,18 +1,20 @@
 """Register a publisher file under a dataset already approved in Neon."""
 
 import argparse
+import os
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
 from psycopg import Connection
+from psycopg.rows import dict_row
 from pydantic import TypeAdapter, with_config
 from typing_extensions import TypedDict
 
 from worldatlas.shared.database import connect_neon
 from worldatlas.shared.files import sha256_file
 from worldatlas.shared.r2 import make_r2_client
-from worldatlas.shared.text import NonEmptyText
+from worldatlas.shared.text import NonEmptyText, is_nonblank
 
 
 @with_config(extra="forbid")
@@ -35,7 +37,7 @@ def register_source(
     """Reuse a cataloged file or upload and verify it in one catalog transaction.
 
     Args:
-        database: Working Neon connection.
+        database: Shared catalog connection to Neon main.
         source: Publisher metadata and the registered dataset ID.
         path: Local file with the publisher's original basename.
 
@@ -55,15 +57,19 @@ def register_source(
                VALUES (%(id)s, %(title)s, %(provider)s, %(source_uri)s,
                        %(license_name)s, %(license_uri)s, %(attribution)s,
                        %(dataset_id)s, %(filename)s, %(digest)s, %(size)s)
-               ON CONFLICT (sha256) DO NOTHING RETURNING r2_bucket, r2_key""",
+               ON CONFLICT DO NOTHING RETURNING r2_bucket, r2_key""",
             {**source, "filename": path.name, "digest": digest, "size": size},
         ).fetchone()
         if inserted is None:
+            # A concurrent insert can conflict on the ID, the digest, or both.
+            # Only the digest identifies the bytes we can reuse.
             existing = database.execute(
-                "SELECT id FROM atlas.source_assets WHERE sha256=%s AND size_bytes=%s",
-                (digest, size),
+                "SELECT id, size_bytes FROM atlas.source_assets WHERE sha256=%s",
+                (digest,),
             ).fetchone()
             if existing is None:
+                raise ValueError(f"source ID already in use: {source['id']}")
+            if existing[1] != size:
                 raise ValueError("catalog size disagrees with the file checksum")
             return existing[0]
 
@@ -82,15 +88,64 @@ def register_source(
     return source["id"]
 
 
+def copy_source(catalog: Connection, branch: Connection, source_id: str) -> None:
+    """Copy the shared record for a branch-local construction foreign key.
+
+    Args:
+        catalog: Shared catalog on Neon main.
+        branch: Working database with the approved dataset registry entry.
+        source_id: Canonical ID returned by registration or found in the catalog.
+
+    Raises:
+        ValueError: The shared record is missing or the branch has a conflicting
+            record. Never overwrite a file already cited by a construction.
+    """
+    lookup = "SELECT * FROM atlas.source_assets WHERE id = %s"
+    with catalog.cursor(row_factory=dict_row) as cursor:
+        record = cursor.execute(lookup, (source_id,)).fetchone()
+    if record is None:
+        raise ValueError(f"unknown shared source: {source_id}")
+
+    # PostgreSQL generates the key again. Compare the entire row, including
+    # the key and capture time, even if another process inserted it first.
+    with branch.transaction(), branch.cursor(row_factory=dict_row) as cursor:
+        cursor.execute(
+            """INSERT INTO atlas.source_assets
+               (id, title, provider, source_uri, license_name, license_uri,
+                attribution, dataset_id, filename, sha256, size_bytes, created_at)
+               VALUES (%(id)s, %(title)s, %(provider)s, %(source_uri)s,
+                       %(license_name)s, %(license_uri)s, %(attribution)s,
+                       %(dataset_id)s, %(filename)s, %(sha256)s, %(size_bytes)s,
+                       %(created_at)s)
+               ON CONFLICT DO NOTHING""",
+            record,
+        )
+        if cursor.execute(lookup, (source_id,)).fetchone() != record:
+            raise ValueError(f"branch differs from shared catalog for {source_id}")
+
+
 def main() -> None:
-    """Register one raw source and print the ID to use in recipes."""
+    """Register or reuse a shared source and print the ID available on this branch."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("metadata", type=Path, help="Source registration JSON")
-    parser.add_argument("file", type=Path, help="Original publisher file")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--reuse", metavar="SOURCE_ID", help="Copy an existing source")
+    mode.add_argument("metadata", nargs="?", type=Path, help="Source registration JSON")
+    parser.add_argument("file", nargs="?", type=Path, help="Original publisher file")
     args = parser.parse_args()
-    source = TypeAdapter(SourceRegistration).validate_json(
-        args.metadata.read_bytes(), strict=True
-    )
-    with connect_neon() as database:
-        source_id = register_source(database, source, args.file)
+    if args.metadata is not None and args.file is None:
+        parser.error("supply METADATA FILE or --reuse SOURCE_ID")
+    url = os.environ.get("NEON_CATALOG_URL")
+    if url is None or not is_nonblank(url):
+        parser.error("set NEON_CATALOG_URL to the shared catalog on main")
+
+    # Commit the shared registration first. If copying fails, retry with
+    # --reuse without uploading the file again.
+    with connect_neon(url=url, autocommit=True) as catalog, connect_neon() as branch:
+        source_id = args.reuse
+        if args.metadata is not None:
+            source = TypeAdapter(SourceRegistration).validate_json(
+                args.metadata.read_bytes(), strict=True
+            )
+            source_id = register_source(catalog, source, args.file)
+        copy_source(catalog, branch, source_id)
     print(source_id)

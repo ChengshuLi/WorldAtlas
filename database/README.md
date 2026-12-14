@@ -28,9 +28,14 @@ For an existing database, back up its data, rehearse the transition locally, the
 
 ### Geography worker access
 
-Main runs [`worker.sql`](schema/worker.sql) once on each new isolated worker branch and sets a unique password there with `\password worldatlas_worker` in `psql`. Give the worker its own branch connection as `NEON_DATABASE_URL`. Keep owner credentials with Main. Changing only the host of an owner connection leaves the worker with owner privileges.
+Main sets up two restricted logins and assigns each a unique password over a verified TLS connection. Keep the database owner's credentials with Main.
 
-The worker can read the dataset registry, register raw files and edit geography on its branch. Only Main can change the registry or existing raw file records. Keep the worker login off Neon `main`.
+| Connection | Setup by Main | Worker access |
+| --- | --- | --- |
+| `NEON_CATALOG_URL` | Run [`catalog.sql`](schema/catalog.sql) once on Neon `main` for `worldatlas_catalog`. | Read the dataset registry and file catalog. Register new files. |
+| `NEON_DATABASE_URL` | Run [`worker.sql`](schema/worker.sql) on each new isolated branch for `worldatlas_worker`. | Read the branch registry, copy file records and edit geography. |
+
+A branch starts with a snapshot of both tables. Only Main adds a new `source_datasets` row and copies it to older branches that need it. The [registration command](../src/worldatlas/source_assets/README.md#register-a-raw-source) copies individual `source_assets` records automatically. During integration, compare each worker’s selected file records against `main` before combining geography.
 
 ## How it works
 

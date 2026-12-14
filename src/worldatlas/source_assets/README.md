@@ -8,29 +8,35 @@ Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a
 
 ### Register a raw source
 
-At the start of each division task, read the dataset IDs and names once on your [working branch](../../../database/README.md#geography-worker-access).
+Use [two connections](../../../database/README.md#geography-worker-access). Search and register files on Neon `main` through `NEON_CATALOG_URL`. The command copies the selected record to the working branch at `NEON_DATABASE_URL` so recipes can cite it there.
+
+At the start of each division task, read the shared dataset IDs and names once.
 
 ```sql
 SELECT id, name FROM atlas.source_datasets ORDER BY id;
 ```
 
-1. **Find the dataset.** For later lookups, search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If no match turns up, [ask Main](#add-a-dataset) before uploading.
-2. **Reuse existing bytes.** Search `atlas.source_assets` by dataset, title or SHA-256 before downloading. If the file exists, verify its checksum and byte count and cite its ID. Ask Main to copy any missing records from another branch.
-3. **Register a new file.** Save the publisher’s original basename. For an API response without a filename, use a stable name describing the selection and format. Keep worker names, pass numbers and temporary labels out of IDs and filenames. Run the command against the working branch with the project’s Neon and R2 credentials.
+1. **Find the dataset.** Search by ID, name or publisher URL as needed. Layers, extracts and tiles of the same dataset share one `<provider>/<dataset>` ID. If the dataset is missing from either registry, [ask Main](#add-a-dataset).
+2. **Reuse existing files.** Search the shared `atlas.source_assets` by dataset, title or SHA-256 before downloading. Use `worldatlas-register-source --reuse SOURCE_ID` to copy an existing record without transferring the file.
+3. **Register new files.** Inspect candidates locally. Before a saved import, including an experimental pass, register the original file. Keep the publisher’s filename or use a stable descriptive name for an unnamed API response. Keep worker names, pass numbers and temporary labels out of IDs and filenames.
 
 ```bash
 worldatlas-register-source metadata.json /path/to/original-file
 ```
 
-The JSON object requires `dataset_id`, `id` (a descriptive source ID), `title`, `provider`, `source_uri`, `license_name`, `license_uri` and `attribution`. Use the ID printed by the command. The command reuses identical bytes. For a new file, Neon validates the dataset ID and generates the R2 key. The command uploads to that key only if absent, then checks the stored size and SHA-256 before committing. The key in the `worldatlas` bucket has this form
+The metadata requires `dataset_id`, `id` (a descriptive source ID), `title`, `provider`, `source_uri`, `license_name`, `license_uri` and `attribution`. Cite the ID printed by the command. Concurrent registrations of identical bytes share one ID and one R2 object.
+
+Neon validates the dataset and generates the key in the `worldatlas` bucket.
 
 ```text
 sources/<provider>/<dataset>/<full-sha256>/<original-filename>
 ```
 
+The command uploads only if absent and verifies the stored size and SHA-256 before committing to the shared catalog. If the branch copy fails, correct the branch issue and retry with `--reuse SOURCE_ID`. Registration alone leaves the published map unchanged.
+
 ### Add a dataset
 
-Send Main the publisher URL, the job and why the closest existing dataset falls short. Each worker branch has its own snapshot and may be missing a recent entry.
+Send Main the publisher URL, the job and why the closest existing dataset falls short. If the dataset exists on `main` but is missing from your branch, send Main its ID.
 
 Main independently checks the publisher and product on Neon `main`. If a targeted search finds a match, reuse its ID. Before creating any IDs, review the current list of IDs and names once for the batch and check likely matches against their publisher URLs. Only Main registers a new `id`, `name` and `publisher_url`. Reuse the provider’s existing prefix and choose a short lowercase dataset name. Copy the matching registry row to each branch that needs it.
 

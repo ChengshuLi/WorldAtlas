@@ -1,9 +1,28 @@
 -- Raw-file identity is fixed; source descriptions can be corrected.
 BEGIN;
 INSERT INTO atlas.source_datasets VALUES ('test/files', 'Test files', 'https://example.org');
+SET LOCAL ROLE worldatlas_catalog;
+DO $$
+BEGIN
+ IF has_table_privilege('atlas.geographic_rules','SELECT,INSERT,UPDATE,DELETE')
+    OR has_table_privilege('atlas.map_releases','SELECT,INSERT,UPDATE,DELETE') THEN
+  RAISE EXCEPTION 'catalog login has geography or release access';
+ END IF;
+ INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,
+  license_uri,attribution,dataset_id,filename,sha256,size_bytes)
+ VALUES ('__source','Test','Provider','test:source','Terms','test:terms','Credit',
+  'test/files','file',repeat('a',64),1);
+ IF (SELECT r2_key FROM atlas.source_assets WHERE id='__source') IS DISTINCT FROM
+    'sources/test/files/' || repeat('a',64) || '/file' THEN
+  RAISE EXCEPTION 'unexpected generated key';
+ END IF;
+ IF has_table_privilege('atlas.source_datasets','INSERT,UPDATE,DELETE,TRUNCATE')
+    OR has_table_privilege('atlas.source_assets','UPDATE,DELETE,TRUNCATE') THEN
+  RAISE EXCEPTION 'catalog login can change registry or existing files';
+ END IF;
+END $$;
 SET LOCAL ROLE worldatlas_worker;
 DO $$
-DECLARE field text;
 BEGIN
  IF NOT EXISTS (SELECT FROM atlas.source_datasets WHERE id='test/files') THEN
   RAISE EXCEPTION 'worker cannot find registered dataset';
@@ -15,14 +34,6 @@ BEGIN
  IF has_table_privilege('atlas.source_datasets','UPDATE,DELETE,TRUNCATE')
     OR has_table_privilege('atlas.source_assets','UPDATE,DELETE,TRUNCATE') THEN
   RAISE EXCEPTION 'worker can change registered data';
- END IF;
- INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,
-  license_uri,attribution,dataset_id,filename,sha256,size_bytes)
- VALUES ('__source','Test','Provider','test:source','Terms','test:terms','Credit',
-  'test/files','file',repeat('a',64),1);
- IF (SELECT r2_key FROM atlas.source_assets WHERE id='__source') IS DISTINCT FROM
-    'sources/test/files/' || repeat('a',64) || '/file' THEN
-  RAISE EXCEPTION 'unexpected generated key';
  END IF;
  BEGIN
   INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,
