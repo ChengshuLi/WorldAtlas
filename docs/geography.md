@@ -82,14 +82,14 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Island anchors.** Use `islands.py --test-anchor FEATURE_ID` when a single unscoped `nearest_land` rule assigns whole components and another eligible reference shore remains. Test all anchors in one run by repeating `--test-anchor`. Reuse previous audit results when changes cannot affect island assignments. For each explicit anchor, check which child would receive the island without its explicit assignment and which other islands depend on its shore. For scoped rules, replay the comparison within each rule’s scope.
    - **Island groups.** Inspect flagged cases with `island_views.py`. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
 
-3. **Update the worker’s review page.** From the checkout, run the shared local viewer on each completed pass ready for review. Pass the run directory or its name under `runs/`. Give the previous verified run first if the page does not yet contain it. Keep experimental builds separate.
+3. **Regenerate your review page.** After every completed initial division or refinement pass, run the shared script at `WorldAtlas-work/analysis/tools/division-review/build.py` from the WorldAtlas checkout. Replace `RUN` with the completed run directory or its name under `runs/`. Give the previous verified run first if the page does not yet contain it. Keep experimental builds separate.
 
    ```sh
    work=../WorldAtlas-work
    PYTHONPATH=src "$work/runtime/env/bin/python" "$work/analysis/tools/division-review/build.py" RUN
    ```
 
-   Open `analysis/workers/<worker>/division-review.html` under the workspace. Switch parents and inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified. See `analysis/tools/division-review/README.md` for audit paths and source annotations.
+   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified. See `WorldAtlas-work/analysis/tools/division-review/README.md` for audit paths and source annotations.
 
 4. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
 
@@ -103,7 +103,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 Use `<Parent> · Pass <N>` for the title. Count reviewable passes, not failed trials. Keep the final chat update brief. Include the visual and any open decision in the final reply even if you shared them earlier.
 
-1. **Visual.** During exploration, show the options side by side at the same scale. Once built, link directly to the parent in the worker’s review page. Add a close-up when it helps explain a decision.
+1. **Visual.** During exploration, show the options side by side at the same scale. For every initial division and refinement pass, **include a clickable link to your updated `division-review.html` in the final chat response**. Use the absolute file path with `#<parent_id>` appended. Give each updated parent its own link labeled with the parent name and pass number. Add a close-up when it helps explain a decision.
 2. **Changes.** Name the physical feature, the reason for the choice and any important tradeoff. Call out new source exceptions.
 3. **Verification.** Summarize coverage, connectivity, unresolved findings and missing checks. For refinements, give changed land and water cell counts separately. If the region definitions changed, explain how they correspond before comparing counts.
 4. **Next step.** Recommend a correction or finalization. Identify any decision that needs the user.
