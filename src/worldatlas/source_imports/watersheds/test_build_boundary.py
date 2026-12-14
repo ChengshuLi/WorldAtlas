@@ -1,5 +1,6 @@
 """Build a small boundary from files and check how the importer saves it."""
 from contextlib import nullcontext
+import gzip
 import io
 import json
 import os
@@ -568,6 +569,39 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.row()[0]['coordinates'], [
             [0, -.01], [.003, -.01], [.003, .02], [0, .02],
         ])
+
+    def test_ocean_contour_replays_across_the_dateline(self):
+        data = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
+                '#COMMA SEPARATED LATITUDE, LONGITUDE, AND VALUES AT DEPTHS (M):0,100\n')
+        for lat in (-1.5, -.5, .5, 1.5):
+            for lon in (178.5, 179.5, -179.5, -178.5):
+                data += f'{lat},{lon},20,{7 if lat < 0 else 10}\n'
+        raw = gzip.compress(data.encode('ascii'))
+        self.data['profiles.csv.gz'] = raw
+        insert_source(self.db, '__watershed_profiles', 'profiles.csv.gz', raw)
+        self.recipe = {
+            'feature_id': 'test-divide',
+            'sources': {'ocean': '__watershed_profiles'},
+            'lines': {'front': {'woa_contour': {
+                'source': 'ocean', 'depth_m': 100, 'level': 8.,
+                'near': [180., 0.], 'longitude_origin': 0,
+                'smoothing_sigma_cells': 0.25,
+            }}},
+            'sections': [{'line': 'front'}], 'joins': [],
+            'start': {'line': 'front', 'vertex': 0},
+            'end': {'line': 'front', 'vertex': 5},
+        }
+        self.store()
+        report = self.build()
+        geom = self.row()[0]
+        self.assertEqual(geom['type'], 'MultiLineString')
+        first, last = geom['coordinates']
+        self.assertEqual(abs(first[-1][0]), 180)
+        self.assertEqual(first[-1][0], -last[0][0])
+        self.assertEqual(first[-1][1], last[0][1])
+        self.assertEqual(report['vertices'], len(first) + len(last))
+        self.build()
+        self.assertEqual(geom, self.row()[0])
 
     def test_native_elevation_contour_joins_two_source_lines(self):
         del self.recipe['drainage'], self.recipe['terrains']

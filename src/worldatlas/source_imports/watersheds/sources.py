@@ -26,6 +26,7 @@ from worldatlas.source_imports.vector.features import (
     select_vector_part,
 )
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
+from worldatlas.source_imports.watersheds.contours import OceanContour, ocean_contours
 from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
     trace_elevation_contour,
@@ -98,6 +99,12 @@ class ContourLine(TypedDict, closed=True):
     contour: ContourSettings
 
 
+class OceanLine(TypedDict, closed=True):
+    """Select a connected line of equal ocean measurements."""
+
+    woa_contour: OceanContour
+
+
 class OsmWayLine(TypedDict):
     """Pick one OSM way, such as ``{"source": "coast", "way": 42}``.
 
@@ -121,7 +128,13 @@ class OsmRiverLine(TypedDict):
 
 
 SourceLine = (
-    GeoJSONLine | VectorLine | SharedBasinEdge | ContourLine | OsmWayLine | OsmRiverLine
+    GeoJSONLine
+    | VectorLine
+    | SharedBasinEdge
+    | ContourLine
+    | OceanLine
+    | OsmWayLine
+    | OsmRiverLine
 )
 
 
@@ -488,8 +501,12 @@ class Sources:
             tuple[Path, str | None, str | None, str],
             dict[str, VectorLine | SharedBasinEdge],
         ] = defaultdict(dict)
+        ocean_files: defaultdict[Path, dict[str, OceanContour]] = defaultdict(dict)
         for name, selection in selections.items():
-            if 'source_feature_id' in selection or 'basin_groups' in selection:
+            if 'woa_contour' in selection:
+                field = selection['woa_contour']
+                ocean_files[self.files[field['source']]][name] = field
+            elif 'source_feature_id' in selection or 'basin_groups' in selection:
                 dataset = (
                     self.files[selection['source']],
                     selection.get('member'),
@@ -499,6 +516,9 @@ class Sources:
                 vector_selections_by_dataset[dataset][name] = selection
             else:
                 lines[name] = self._read_individual_line(selection)
+
+        for path, fields in ocean_files.items():
+            lines.update(ocean_contours(path, fields))
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset
