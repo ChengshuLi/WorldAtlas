@@ -53,6 +53,7 @@ def run_suite(
         try:
             if name == 'database':
                 with psycopg.connect(databases[name], autocommit=True) as database:
+                    database.execute((ROOT / 'database/schema/worker.sql').read_text())
                     for check in sorted((ROOT / 'database/tests').glob('*.sql')):
                         database.execute(check.read_text())
                         print('PASS', check.name, file=output)

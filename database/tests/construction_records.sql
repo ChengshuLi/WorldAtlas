@@ -1,9 +1,9 @@
 -- One editable recipe per construction ID; structural checks apply to edits too.
 BEGIN;
 INSERT INTO atlas.source_datasets VALUES ('test/files', 'Test files', 'https://example.org');
-INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes)
-VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','worldatlas','sources/test/files/'||repeat('a',64)||'/raw',repeat('a',64),1),
-       ('other','Test','Test','test:other','Test','test:license','Test','worldatlas','sources/test/files/'||repeat('b',64)||'/other',repeat('b',64),1);
+INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,dataset_id,filename,sha256,size_bytes)
+VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','test/files','raw',repeat('a',64),1),
+       ('other','Test','Test','test:other','Test','test:license','Test','test/files','other',repeat('b',64),1);
 DO $$
 DECLARE
  input jsonb := '{"way_source_ids":["raw"],"feature_id":"boundary"}';

@@ -65,8 +65,8 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
         self.storage.get_object.assert_called_once_with(Bucket="worldatlas", Key=key)
         self.assertEqual(
-            self.db.execute("SELECT dataset_id, r2_key FROM atlas.source_assets WHERE id=%s", (self.source["id"],)).fetchone(),
-            ("osm/nominatim", key),
+            self.db.execute("SELECT dataset_id, filename, r2_key FROM atlas.source_assets WHERE id=%s", (self.source["id"],)).fetchone(),
+            ("osm/nominatim", self.path.name, key),
         )
         other = dict(self.source, id="different-id")
         self.assertEqual(register_source(self.db, other, self.path), self.source["id"])
@@ -76,7 +76,7 @@ class RegistrationTests(unittest.TestCase):
         for changes, error in [
             (dict(dataset_id="openstreetmap/nominatim"), psycopg.errors.ForeignKeyViolation),
             (dict(id="osm-pass12-island"), psycopg.errors.CheckViolation),
-            (dict(dataset_id="osm/nominatim/extra"), psycopg.errors.CheckViolation),
+            (dict(dataset_id="osm/nominatim/extra"), psycopg.errors.ForeignKeyViolation),
         ]:
             with self.subTest(changes=changes), self.assertRaises(error):
                 register_source(self.db, self.source | changes, self.path)
@@ -91,9 +91,9 @@ class RegistrationTests(unittest.TestCase):
     def test_inconsistent_catalog_size_is_an_error(self):
         self.db.execute(
             "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,"
-            "license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) VALUES "
-            "('prior','A','B','C','D','E','F','worldatlas',%s,%s,0)",
-            (f"sources/osm/nominatim/{self.digest}/other.geojson", self.digest),
+            "license_uri,attribution,dataset_id,filename,sha256,size_bytes) VALUES "
+            "('prior','A','B','C','D','E','F','osm/nominatim','other.geojson',%s,0)",
+            (self.digest,),
         )
         with self.assertRaisesRegex(ValueError, "catalog size"):
             register_source(self.db, self.source, self.path)

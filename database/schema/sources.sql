@@ -14,24 +14,21 @@ CREATE TABLE atlas.source_assets (
     license_name text NOT NULL,
     license_uri text NOT NULL,
     attribution text NOT NULL,
-    r2_bucket text NOT NULL,
-    r2_key text NOT NULL,
+    dataset_id text NOT NULL REFERENCES atlas.source_datasets(id),
+    filename text NOT NULL,
     sha256 text NOT NULL,
     size_bytes bigint NOT NULL,
+    r2_bucket text NOT NULL DEFAULT 'worldatlas' CHECK (r2_bucket = 'worldatlas'),
+    r2_key text GENERATED ALWAYS AS
+        ('sources/' || dataset_id || '/' || sha256 || '/' || filename) STORED NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    dataset_id text GENERATED ALWAYS AS
-      (split_part(r2_key, '/', 2) || '/' || split_part(r2_key, '/', 3))
-      STORED REFERENCES atlas.source_datasets(id),
     CONSTRAINT source_assets_checksum_unique UNIQUE (sha256),
-    CONSTRAINT source_assets_path_check CHECK (
-        r2_bucket = 'worldatlas'
-        AND r2_key = 'sources/' || dataset_id || '/' || sha256 || '/' || split_part(r2_key, '/', 5)
-        AND atlas.nonblank(split_part(r2_key, '/', 5))
-        AND split_part(r2_key, '/', 5) NOT IN ('.', '..')
-        AND strpos(r2_key, chr(92)) = 0
+    CONSTRAINT source_assets_filename_check CHECK (
+        atlas.nonblank(filename) AND filename NOT IN ('.', '..')
+        AND strpos(filename, '/') = 0 AND strpos(filename, chr(92)) = 0
     ),
     CONSTRAINT source_assets_no_working_names CHECK (
-        (id || '/' || split_part(r2_key, '/', 5)) !~*
+        (id || '/' || filename) !~*
         '(^|[-_./])((pass|draft|round)[-_]?[0-9]+|recheck|scratch|tmp|pilot)([-_./]|$)'
     ),
     CONSTRAINT source_assets_attribution_check CHECK (atlas.nonblank(attribution)),
@@ -50,8 +47,8 @@ CREATE FUNCTION atlas.guard_source_identity() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
 BEGIN
- IF (NEW.id,NEW.r2_bucket,NEW.r2_key,NEW.sha256,NEW.size_bytes,NEW.created_at) IS DISTINCT FROM
-    (OLD.id,OLD.r2_bucket,OLD.r2_key,OLD.sha256,OLD.size_bytes,OLD.created_at) THEN
+ IF (NEW.id,NEW.r2_bucket,NEW.dataset_id,NEW.filename,NEW.sha256,NEW.size_bytes,NEW.created_at) IS DISTINCT FROM
+    (OLD.id,OLD.r2_bucket,OLD.dataset_id,OLD.filename,OLD.sha256,OLD.size_bytes,OLD.created_at) THEN
   RAISE EXCEPTION 'source identity and captured bytes are immutable; use a new source ID';
  END IF;
  RETURN NEW;

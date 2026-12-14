@@ -8,7 +8,7 @@ Apply [`schema.sql`](schema.sql) with `psql` to a new PostgreSQL database that h
 
 ### Editing and replay
 
-Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for raw files. Main maintains the dataset registry. The database derives each file’s dataset from its R2 key and requires a registered prefix, matching digest, and one filename.
+Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for raw files. Main maintains the dataset registry. Each file references an approved dataset by ID. PostgreSQL generates its R2 key from that ID, the SHA-256 and the filename.
 
 Raw identity, storage location, size, checksum and capture time are immutable; correctable descriptive metadata remains editable. Changed source bytes require a new source ID. Construction settings, geometry and geographic rules are editable. Released input archives retain their exact earlier values and code.
 
@@ -25,6 +25,12 @@ python -m worldatlas.map_build.division.database_contracts database/schema/geogr
 ```
 
 For an existing database, back up its data, rehearse the transition locally, then apply the tested change in one transaction. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
+
+### Geography worker access
+
+Main runs [`worker.sql`](schema/worker.sql) once on each new isolated worker branch and sets a unique password there with `\password worldatlas_worker` in `psql`. Give the worker its own branch connection as `NEON_DATABASE_URL`. Keep owner credentials with Main. Changing only the host of an owner connection leaves the worker with owner privileges.
+
+The worker can read the dataset registry, register raw files and edit geography on its branch. Only Main can change the registry or existing raw file records. Keep the worker login off Neon `main`.
 
 ## How it works
 

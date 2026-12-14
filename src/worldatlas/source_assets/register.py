@@ -44,20 +44,19 @@ def register_source(
         same bytes already exist.
     """
     digest = sha256_file(path)
-    key = f"sources/{source['dataset_id']}/{digest}/{path.name}"
     size = path.stat().st_size
     with database.transaction():
-        # Validate the dataset, key and metadata before sending bytes to R2.
+        # Let Neon validate the dataset and generate the destination before upload.
         # The insert remains invisible until the read-back succeeds.
         inserted = database.execute(
             """INSERT INTO atlas.source_assets
                (id, title, provider, source_uri, license_name, license_uri,
-                attribution, r2_bucket, r2_key, sha256, size_bytes)
+                attribution, dataset_id, filename, sha256, size_bytes)
                VALUES (%(id)s, %(title)s, %(provider)s, %(source_uri)s,
                        %(license_name)s, %(license_uri)s, %(attribution)s,
-                       'worldatlas', %(key)s, %(digest)s, %(size)s)
-               ON CONFLICT (sha256) DO NOTHING RETURNING id""",
-            {**source, "key": key, "digest": digest, "size": size},
+                       %(dataset_id)s, %(filename)s, %(digest)s, %(size)s)
+               ON CONFLICT (sha256) DO NOTHING RETURNING r2_bucket, r2_key""",
+            {**source, "filename": path.name, "digest": digest, "size": size},
         ).fetchone()
         if inserted is None:
             existing = database.execute(
@@ -68,12 +67,13 @@ def register_source(
                 raise ValueError("catalog size disagrees with the file checksum")
             return existing[0]
 
+        bucket, key = inserted
         with closing(make_r2_client()) as r2:
             with path.open("rb") as stream:
                 r2.put_if_missing(
-                    "worldatlas", key, stream, content_type="application/octet-stream"
+                    bucket, key, stream, content_type="application/octet-stream"
                 )
-            with r2.open("worldatlas", key) as stored:
+            with r2.open(bucket, key) as stored:
                 checksum = sha256()
                 for chunk in stored.body.iter_chunks(1024 * 1024):
                     checksum.update(chunk)

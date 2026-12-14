@@ -8,15 +8,15 @@ Use `catalog_sources(database, source_ids)` to look up raw files by ID. Create a
 
 ### Register a raw source
 
-1. **Find the dataset.** Search `atlas.source_datasets` on Neon `main` by ID, name or publisher URL. The ID is the approved `<provider>/<dataset>` prefix. Different layers, geographic extracts and tiles of one dataset share it. Search `atlas.source_assets` by dataset, title or SHA-256 before downloading anything.
-2. **Reuse existing bytes.** If the file exists, cite its ID. For an isolated branch, copy the same dataset and source records from Main if missing. Check the checksum and byte count. Do not re-upload the file or assign a second ID.
+1. **Find the dataset.** Search `atlas.source_datasets` on your [working branch](../../../database/README.md#geography-worker-access) by ID, name or publisher URL. For example, searching the name for `OpenStreetMap` finds `osm/nominatim`. The ID is the approved `<provider>/<dataset>` prefix. Different layers, geographic extracts and tiles of one dataset share it. Search `atlas.source_assets` by dataset, title or SHA-256 before downloading anything.
+2. **Reuse existing bytes.** If the file exists, cite its ID. If a record is missing on your branch, ask Main to check the current catalog and copy the record. Check the checksum and byte count. Do not re-upload the file or assign a second ID.
 3. **Register a new file.** Save the publisher’s original basename. For an API response without a filename, use a stable name describing the selection and format. Keep worker names, pass numbers and temporary labels out of IDs and filenames. Run the command against the working branch with the project’s Neon and R2 credentials.
 
 ```bash
 worldatlas-register-source metadata.json /path/to/original-file
 ```
 
-The JSON object requires `dataset_id`, `id` (a descriptive source ID), `title`, `provider`, `source_uri`, `license_name`, `license_uri` and `attribution`. Use the ID printed by the command. It reuses identical bytes or validates the registration, uploads conditionally, then checks the stored size and SHA-256 before committing. The key in the `worldatlas` bucket is always
+The JSON object requires `dataset_id`, `id` (a descriptive source ID), `title`, `provider`, `source_uri`, `license_name`, `license_uri` and `attribution`. Use the ID printed by the command. The command reuses identical bytes. For a new file, Neon validates the dataset ID and generates the R2 key. The command uploads to that key only if absent, then checks the stored size and SHA-256 before committing. The key in the `worldatlas` bucket has this form
 
 ```text
 sources/<provider>/<dataset>/<full-sha256>/<original-filename>
@@ -24,7 +24,7 @@ sources/<provider>/<dataset>/<full-sha256>/<original-filename>
 
 ### Add a dataset
 
-Only Main adds dataset IDs. Request one with the publisher URL, the job and the closest existing dataset. Main checks the publisher and product across existing names, chooses a short lowercase ID under the existing provider, and registers `id`, `name` and `publisher_url` in `atlas.source_datasets` on `main`. Copy that row to any earlier worker branch that needs it. A branch has its own snapshot of the registry.
+Only Main adds dataset IDs. Request one with the publisher URL, the job and the closest existing dataset. Main checks the publisher and product across existing names, chooses a short lowercase ID under the existing provider, and registers `id`, `name` and `publisher_url` in `atlas.source_datasets` on `main`. Main copies that row to each earlier worker branch that needs it. A branch has its own snapshot of the registry.
 
 Always open the cataloged `r2_key`. For a [historical replay](../map_releases/README.md#restore-inputs), resolve a retired key by matching both SHA-256 and byte count. Leave the release archive unchanged.
 
