@@ -8,14 +8,17 @@ from typing import Annotated, Literal, NotRequired
 import numpy as np
 from osgeo import gdal, ogr
 from pydantic import Field, FiniteFloat
-from scipy.ndimage import gaussian_filter1d
+from pyproj import Transformer
+from scipy.ndimage import gaussian_filter, gaussian_filter1d
 from shapely.geometry import LineString, Point
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
 from worldatlas.shared.text import NonEmptyText
-
-_NODATA = -9999.0
+from worldatlas.source_imports.watersheds.terrain import (
+    TerrainGrid,
+    wrap_array_as_raster,
+)
 
 
 class OceanContour(TypedDict, closed=True):
@@ -29,7 +32,7 @@ class OceanContour(TypedDict, closed=True):
     smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
 
 
-def nearest_contour(
+def _nearest_contour(
     raster: gdal.Dataset, level: float, hint: Point, *, unit: str = ''
 ) -> LineString:
     """Trace one level and select its connected line nearest the hint.
@@ -55,6 +58,40 @@ def nearest_contour(
     if contour is None:
         raise ValueError(f'no contour at {level:g} {unit}'.rstrip())
     return contour
+
+
+def trace_elevation_contour(
+    grid: TerrainGrid,
+    elevation_m: float,
+    near: Position,
+    smoothing_sigma_cells: float | None,
+) -> LineString:
+    """Trace the connected contour nearest a point in a native elevation crop.
+
+    Args:
+        grid: Native terrain crop with finite elevations in metres.
+        elevation_m: Elevation to trace, in metres.
+        near: WGS84 longitude and latitude used to select one contour.
+        smoothing_sigma_cells: Optional Gaussian standard deviation in raster
+            cells, applied to the heights before contouring.
+
+    Returns:
+        The selected line in WGS84 longitude and latitude.
+
+    Raises:
+        ValueError: The crop contains no contour at the requested elevation.
+    """
+    heights = grid.elevation
+    if smoothing_sigma_cells is not None:
+        heights = gaussian_filter(heights, smoothing_sigma_cells)
+    raster = wrap_array_as_raster(heights, grid)
+    from_wgs84 = Transformer.from_crs(4326, grid.crs, always_xy=True)
+    hint = Point(from_wgs84.transform(*near, errcheck=True))
+    contour = _nearest_contour(raster, elevation_m, hint, unit='m')
+    to_wgs84 = Transformer.from_crs(grid.crs, 4326, always_xy=True)
+    x, y = contour.xy
+    longitude, latitude = to_wgs84.transform(x, y, errcheck=True)
+    return LineString(zip(longitude, latitude, strict=True))
 
 
 def _read_profiles(path: Path, depths: set[int]) -> dict[int, np.ndarray]:
@@ -108,7 +145,7 @@ def _read_profiles(path: Path, depths: set[int]) -> dict[int, np.ndarray]:
             for depth, index in fields.items():
                 if index < len(cells) and cells[index].strip():
                     value = float(cells[index])
-                    if not math.isfinite(value) or value == _NODATA:
+                    if not math.isfinite(value):
                         raise ValueError('invalid World Ocean Atlas measurement')
                     grids[depth][i, j] = value
     return grids
@@ -174,9 +211,9 @@ def ocean_contours(
         )
         raster.SetGeoTransform((west, step, 0, 90, 0, -step))
         band = raster.GetRasterBand(1)
-        band.SetNoDataValue(_NODATA)
-        band.WriteArray(np.nan_to_num(values, nan=_NODATA))
+        band.SetNoDataValue(np.nan)
+        band.WriteArray(values)
         lon, lat = item['near']
         hint = Point(lon + 360 if lon < west else lon, lat)
-        lines[name] = nearest_contour(raster, item['level'], hint)
+        lines[name] = _nearest_contour(raster, item['level'], hint)
     return lines

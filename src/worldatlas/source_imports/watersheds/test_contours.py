@@ -1,4 +1,4 @@
-"""Check selections, missing samples and longitude on synthetic NOAA profiles."""
+"""Check elevation contours and ocean contours from synthetic NOAA profiles."""
 
 import gzip
 from pathlib import Path
@@ -13,6 +13,7 @@ from worldatlas.source_imports.watersheds import contours
 from worldatlas.source_imports.watersheds.boundary import assemble_boundary_line
 from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
 from worldatlas.source_imports.watersheds.sources import Sources
+from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
 
 HEADER = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
@@ -22,6 +23,17 @@ HEADER = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
 def selector(depth=0, west=-180, near=(0., 0.)):
     return {'woa_contour': {'source': 'ocean', 'depth_m': depth, 'level': 5.,
                             'near': near, 'longitude_origin': west}}
+
+
+class ElevationTests(unittest.TestCase):
+    def test_gaussian_smoothing_removes_a_single_elevation_spike(self):
+        cells = np.zeros((7, 7))
+        cells[3, 3] = 10
+        grid = TerrainGrid(cells, (0, 1, 0, 7, 0, -1), 'EPSG:4326')
+        line = contours.trace_elevation_contour(grid, 5, (3.5, 3.5), None)
+        self.assertTrue(line.is_ring)
+        with self.assertRaisesRegex(ValueError, 'no contour at 5 m'):
+            contours.trace_elevation_contour(grid, 5, (3.5, 3.5), 1)
 
 
 class OceanTests(unittest.TestCase):
@@ -42,6 +54,12 @@ class OceanTests(unittest.TestCase):
         read.assert_called_once()
         np.testing.assert_allclose(lines['surface'].bounds, (0., -2., 0., 1.), atol=2e-7, rtol=0)
         np.testing.assert_allclose(lines['deep'].bounds, (-1., 0., 1., 0.), atol=2e-7, rtol=0)
+
+    def test_missing_samples_do_not_create_contours_in_constant_water(self):
+        data = ''.join(f'{lat},{lon},8\n' for lat in (-.5, .5, 1.5)
+                       for lon in (-.5, .5, 1.5) if (lat, lon) != (.5, .5))
+        with self.assertRaisesRegex(ValueError, 'no contour at 5'):
+            self.write(data).read_source_lines({'surface': selector()})
 
     def test_quarter_degree_grid_and_western_hint(self):
         data = ''.join(f'{lat},{lon},{v}\n' for lat in (-.125, .125)
@@ -86,7 +104,7 @@ class OceanTests(unittest.TestCase):
             (HEADER, '0.5,180.5,1,2', 'cell center'),
             (HEADER, '0.5,0.5,1,2\n0.5,0.5,3,4', 'duplicate.*cell'),
             (HEADER, '0.5,0.5,1,inf', 'measurement'),
-            (HEADER, '0.5,0.5,1,-9999', 'measurement'),
+            (HEADER, '0.5,0.5,1,nan', 'measurement'),
             (HEADER, '0.5,0.5,1,', 'no measurements'),
         ]:
             with self.subTest(error), self.assertRaisesRegex(ValueError, error):

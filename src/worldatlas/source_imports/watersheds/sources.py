@@ -26,11 +26,12 @@ from worldatlas.source_imports.vector.features import (
     select_vector_part,
 )
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
-from worldatlas.source_imports.watersheds.contours import OceanContour, ocean_contours
-from worldatlas.source_imports.watersheds.terrain import (
-    prepare_elevation_grid,
+from worldatlas.source_imports.watersheds.contours import (
+    OceanContour,
+    ocean_contours,
     trace_elevation_contour,
 )
+from worldatlas.source_imports.watersheds.terrain import prepare_elevation_grid
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
 

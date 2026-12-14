@@ -161,7 +161,7 @@ Each test file covers a distinct responsibility:
 
 | File | What it verifies |
 | --- | --- |
-| `test_contours.py` | Profile selection, missing samples, smoothing, intersections and date-line crossings. |
+| `test_contours.py` | Elevation and ocean contours, missing samples, smoothing, intersections and date-line crossings. |
 | `test_terrain.py` | Native cell alignment, missing heights, secondary data and height conversion. |
 | `test_drainage.py` | Flow directions, flat terrain, distances, known/shared/unknown destinations and cycles. |
 | `test_waterways.py` | OSM versions and connections, missing routes, river seeds and the crossing check. |
