@@ -23,6 +23,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    longitude_in_range,
 )
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -598,6 +599,38 @@ type BoundaryGeometry = (
 )
 
 
+def geodesic_section(
+    first: tuple[float, float],
+    last: tuple[float, float],
+    max_step_m: float,
+    *,
+    standalone: bool,
+) -> tuple[LineString, LongitudeOrigin]:
+    """Sample a geodesic on a continuous longitude grid for planar trimming.
+
+    Args:
+        first: Starting WGS84 longitude and latitude in degrees.
+        last: Ending WGS84 longitude and latitude in degrees.
+        max_step_m: Maximum spacing between samples in metres.
+        standalone: Whether the connector is the only section and uses no terrain.
+
+    Returns:
+        The sampled line and the western edge of its longitude grid in degrees.
+
+    Raises:
+        ValueError: A crossing would put the connector on a different grid
+            from the other sections or terrain.
+    """
+    points = geodesic(first, last, max_step_m)
+    if abs(first[0] - last[0]) <= 180:
+        return LineString(points), -180
+    if not standalone:
+        raise ValueError(
+            'a date-line geodesic requires a single section without terrain'
+        )
+    return LineString([(longitude_in_range(x, 0), y) for x, y in points]), 0
+
+
 def _split_dateline(points: list[list[float]]) -> BoundaryGeometry:
     """Return a line traced in 0–360 degrees as standard WGS84 GeoJSON.
 
@@ -668,11 +701,17 @@ def assemble_boundary_line(
     """
     if not sections or len(joins) != len(sections) - 1:
         raise ValueError('one join is required between each pair of sections')
-    ends = [
-        start if isinstance(start, Join) else Join(tuple(start)),
-        *joins,
-        end if isinstance(end, Join) else Join(tuple(end)),
-    ]
+    # Intersections are already on the working grid. Source endpoints can
+    # still use signed longitudes even when the line runs from 179° to 181°.
+    ends: list[Join] = []
+    for endpoint in (start, *joins, end):
+        if isinstance(endpoint, Join):
+            ends.append(endpoint)
+        else:
+            x, y = endpoint
+            if longitude_origin == 0:
+                x = longitude_in_range(x, 0)
+            ends.append(Join((x, y)))
     coordinates, followed_sources = [], []
     for index, section in enumerate(sections):
         first, last = ends[index], ends[index + 1]
