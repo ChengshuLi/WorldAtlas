@@ -26,7 +26,7 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 
 - `feature_id`: the ID of the editable boundary.
 - `sources`: file names used in the recipe, mapped to catalog source IDs.
-- `lines`: one selector per named line. Select a vector feature by provider ID, the shared edge of two basin groups, a GeoJSON feature by position, an OSM way or river relation, or an elevation contour.
+- `lines`: one selector per named line. Select a vector feature by provider ID, the shared edge of two basin groups, a GeoJSON feature by position, an OSM way or river relation, an elevation contour or a World Ocean Atlas contour.
 - `terrains`: primary and secondary elevation sources, height conversion, analysis domains, the name of a drainage definition and the group pairs whose divides are needed.
 - `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions and supply known stream destinations.
 - `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
@@ -67,6 +67,23 @@ To trace a DEM contour, add a named selector to `lines`.
 ```
 
 List the names of the elevation files from `sources` in `rasters`. The files must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system. Use the named line in `sections` and choose its joins the same way as for a vector line.
+
+To trace an ocean contour, point a source alias at an original [World Ocean Atlas 2023](https://www.ncei.noaa.gov/access/world-ocean-atlas-2023/) one-degree or quarter-degree profile CSV.gz. This example selects the 8 °C line at 100 m depth from a temperature file.
+
+```json
+{"front": {"woa_contour": {
+  "source": "temperature",
+  "depth_m": 100,
+  "level": 8,
+  "near": [180, 43],
+  "longitude_origin": 0,
+  "smoothing_sigma_cells": 6
+}}}
+```
+
+`depth_m` must match a published column. `level` uses the file's units. Omitting smoothing preserves missing samples. With smoothing, the Gaussian filter wraps in longitude and normalizes by the weight of valid samples. It bridges gaps only where that weight exceeds 10%. Inspect crossings near islands and coasts.
+
+Set `longitude_origin` to `-180` for a standard world grid or `0` for a continuous 0–360° grid across the date line. Keep `near` in standard WGS84. For origin `0`, use only ocean contours with that origin, plain line sections and vertex or intersection endpoints. The importer trims and joins in the continuous grid, then splits crossings into a WGS84 `MultiLineString` at ±180°. A line that touches or follows the date line splits only if it leaves on the opposite side. Recheck vertex indices if the grid, depth, level or smoothing changes.
 
 Optional `evidence_sources` is a list of catalog source-ID strings supporting geographic review. They are linked to the boundary but are not downloaded during construction. Files read by the calculation belong in `sources`.
 
@@ -127,6 +144,7 @@ An explicit point endpoint cuts its source line at the nearest position and reta
 | File | Responsibility |
 | --- | --- |
 | [`build_boundary.py`](build_boundary.py) | Read settings, call the functions, and save the result. |
+| [`contours.py`](contours.py) | Read ocean profiles and trace contours on ocean and elevation grids. |
 | [`terrain.py`](terrain.py) | Read just the needed rows and columns of a height map and fill gaps from another map. |
 | [`coastline.py`](coastline.py) | Find ocean cells on the terrain grid from land polygons. |
 | [`drainage.py`](drainage.py) | Pick which neighboring cell water flows to and follow it to a known destination. |
@@ -143,6 +161,7 @@ Each test file covers a distinct responsibility:
 
 | File | What it verifies |
 | --- | --- |
+| `test_contours.py` | Elevation and ocean contours, missing samples, smoothing, intersections and date-line crossings. |
 | `test_terrain.py` | Native cell alignment, missing heights, secondary data and height conversion. |
 | `test_drainage.py` | Flow directions, flat terrain, distances, known/shared/unknown destinations and cycles. |
 | `test_waterways.py` | OSM versions and connections, missing routes, river seeds and the crossing check. |

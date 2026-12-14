@@ -4,7 +4,7 @@ import math
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import Any, TypedDict, cast
+from typing import Any, Literal, TypedDict, cast
 
 import numpy as np
 from pyproj import CRS, Transformer
@@ -17,8 +17,13 @@ from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.ops import substring
 from shapely.strtree import STRtree
 
-from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, geodesic_distances
+from worldatlas.geodesy.geojson import GeoJSONLineString, Geometry
+from worldatlas.geodesy.wgs84 import (
+    LongitudeOrigin,
+    geodesic,
+    geodesic_distance,
+    geodesic_distances,
+)
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -588,6 +593,43 @@ def _trim_closed_source_arc(
     return LineString(coordinates if start > end else coordinates[::-1])
 
 
+type BoundaryGeometry = (
+    GeoJSONLineString | Geometry[Literal['MultiLineString'], list[list[list[float]]]]
+)
+
+
+def _split_dateline(points: list[list[float]]) -> BoundaryGeometry:
+    """Return a line traced in 0–360 degrees as standard WGS84 GeoJSON.
+
+    Args:
+        points: Continuous longitude and latitude pairs after checking all joins.
+
+    Returns:
+        One line or ordered parts meeting at exactly the same latitude at ±180°.
+    """
+    # Keep vertices on the date line with the incoming part. At the start
+    # use the first vertex off the line to choose between +180 and −180.
+    dateline = LineString([(180, -90), (180, 90)])
+    shifted = next((x > 180 for x, _ in points if x != 180), False)
+    parts: list[list[list[float]]] = [[]]
+    for i, (x, y) in enumerate(points):
+        if x != 180 and (x > 180) != shifted:
+            previous = points[i - 1]
+            edge = -180 if shifted else 180
+            if previous[0] == 180:
+                latitude = previous[1]
+            else:
+                segment = LineString([previous, (x, y)])
+                latitude = cast(Point, segment.intersection(dateline)).y
+                parts[-1].append([edge, latitude])
+            parts.append([[-edge, latitude]])
+            shifted = not shifted
+        parts[-1].append([x - 360 if shifted else x, y])
+    if len(parts) == 1:
+        return {'type': 'LineString', 'coordinates': parts[0]}
+    return {'type': 'MultiLineString', 'coordinates': parts}
+
+
 def assemble_boundary_line(
     sections: Sequence[LineString | Divide],
     joins: Sequence[Join],
@@ -598,7 +640,8 @@ def assemble_boundary_line(
     arc_points: Mapping[int, Sequence[float]] | None = None,
     connections: dict[str, StreamHeadConnection | WaypointConnection] | None = None,
     source_sections: Collection[int] = (),
-) -> tuple[GeoJSONLineString, list[LineString]]:
+    longitude_origin: LongitudeOrigin = -180,
+) -> tuple[BoundaryGeometry, list[LineString]]:
     """Trim each section at its joins and put the pieces together.
 
     If the source line is A–B–C–D and the joins are B and C, keep B–C.
@@ -615,9 +658,10 @@ def assemble_boundary_line(
             keyed by section index.
         connections: Optional report. Add the waypoint attachment points and lengths.
         source_sections: Indices of sections that deliberately follow a source line.
+        longitude_origin: Western edge of the continuous longitude grid in degrees.
 
     Returns:
-        The completed WGS84 GeoJSON LineString and the trimmed source sections.
+        The completed WGS84 boundary and trimmed sections in the working grid.
 
     Raises:
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
@@ -666,13 +710,16 @@ def assemble_boundary_line(
         not line.is_simple
         or not line.is_valid
         or not np.isfinite(values).all()
-        or np.any(np.abs(values[:, 0]) > 180)
+        or np.any(values[:, 0] < longitude_origin)
+        or np.any(values[:, 0] > longitude_origin + 360)
         or np.any(np.abs(values[:, 1]) > 90)
         or np.any(np.abs(np.diff(values[:, 0])) > 180)
     ):
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
+    if longitude_origin == 0:
+        return _split_dateline(values.tolist()), followed_sources
     return {'type': 'LineString', 'coordinates': values.tolist()}, followed_sources
 
 

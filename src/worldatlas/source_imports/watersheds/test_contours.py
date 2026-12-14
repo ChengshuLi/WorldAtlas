@@ -1,0 +1,153 @@
+"""Check elevation contours and ocean contours from synthetic NOAA profiles."""
+
+import gzip
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from shapely.geometry import LineString
+
+from worldatlas.source_imports.watersheds import contours
+from worldatlas.source_imports.watersheds.boundary import assemble_boundary_line
+from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
+from worldatlas.source_imports.watersheds.sources import Sources
+from worldatlas.source_imports.watersheds.terrain import TerrainGrid
+
+
+HEADER = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
+          '#COMMA SEPARATED LATITUDE, LONGITUDE, AND VALUES AT DEPTHS (M):0,100\n')
+
+
+def selector(depth=0, west=-180, near=(0., 0.)):
+    return {'woa_contour': {'source': 'ocean', 'depth_m': depth, 'level': 5.,
+                            'near': near, 'longitude_origin': west}}
+
+
+class ElevationTests(unittest.TestCase):
+    def test_gaussian_smoothing_removes_a_single_elevation_spike(self):
+        cells = np.zeros((7, 7))
+        cells[3, 3] = 10
+        grid = TerrainGrid(cells, (0, 1, 0, 7, 0, -1), 'EPSG:4326')
+        line = contours.trace_elevation_contour(grid, 5, (3.5, 3.5), None)
+        self.assertTrue(line.is_ring)
+        with self.assertRaisesRegex(ValueError, 'no contour at 5 m'):
+            contours.trace_elevation_contour(grid, 5, (3.5, 3.5), 1)
+
+
+class OceanTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / 'profiles.csv.gz'
+
+    def write(self, data, header=HEADER):
+        self.path.write_bytes(gzip.compress((header + data).encode('ascii')))
+        return Sources({'ocean': self.path})
+
+    def test_one_scan_selects_two_depths_and_ignores_missing_deep_samples(self):
+        src = self.write('0.5,-0.5,2,2\n0.5,0.5,8,2\n-0.5,-0.5,2,8\n'
+                         '-0.5,0.5,8,8\n-1.5,0.5,8,\n-1.5,-0.5,2\n')
+        with patch.object(gzip, 'open', wraps=gzip.open) as read:
+            lines = src.read_source_lines({'surface': selector(), 'deep': selector(100)})
+        read.assert_called_once()
+        np.testing.assert_allclose(lines['surface'].bounds, (0., -2., 0., 1.), atol=2e-7, rtol=0)
+        np.testing.assert_allclose(lines['deep'].bounds, (-1., 0., 1., 0.), atol=2e-7, rtol=0)
+
+    def test_missing_samples_do_not_create_contours_in_constant_water(self):
+        data = ''.join(f'{lat},{lon},8\n' for lat in (-.5, .5, 1.5)
+                       for lon in (-.5, .5, 1.5) if (lat, lon) != (.5, .5))
+        with self.assertRaisesRegex(ValueError, 'no contour at 5'):
+            self.write(data).read_source_lines({'surface': selector()})
+
+    def test_quarter_degree_grid_and_western_hint(self):
+        data = ''.join(f'{lat},{lon},{v}\n' for lat in (-.125, .125)
+                       for lon, v in [(-10.125, 2), (-9.875, 8), (9.875, 2), (10.125, 8)])
+        src = self.write(data, HEADER.replace('one-degree', '1/4 degree'))
+        line = src.read_source_lines({'x': selector(0, 0, (-10., 0.))})['x']
+        np.testing.assert_allclose(line.bounds, (350., -.25, 350., .25), atol=5e-8, rtol=0)
+
+    def test_trim_at_true_intersection_west_of_dateline(self):
+        rows = ''.join(f'{lat},{lon},{v},{w}\n'
+                       for lat, v in [(-.5, 1), (.5, 7)]
+                       for lon, w in [(-12.5, 1), (-11.5, 1), (-10.5, 7), (-9.5, 7)])
+        self.write(rows)
+        lines = {'surface': selector(0, 0, (-11., 0.)),
+                 'deep': selector(100, 0, (-11., 0.))}
+        geom, report = construct_boundary(
+            {'ocean': self.path}, line_selections=lines,
+            sections=[{'line': 'surface'}, {'line': 'deep'}],
+            start={'line': 'surface', 'vertex': 0},
+            joins=[{'near': [-11., 0.]}],
+            end={'line': 'deep', 'vertex': 0},
+        )
+        self.assertEqual(geom['type'], 'LineString')
+        self.assertIn(report['joins'][0], geom['coordinates'])
+        np.testing.assert_allclose(report['joins'][0], [-11 + 1/6, 1/6], atol=1e-12, rtol=0)
+
+    def test_smoothing_wraps_longitude_and_preserves_constant_water_across_gaps(self):
+        data = np.full((16, 16), np.nan)
+        data[0, -1] = 8
+        smoothed = contours._smooth_ocean_grid(data, 1)
+        self.assertAlmostEqual(smoothed[0, 0], 8.)
+        self.assertTrue(np.isnan(smoothed[-1, -1]))
+        self.assertTrue(np.isnan(smoothed[0, 5]))
+
+    def test_reject_malformed_or_ambiguous_profiles(self):
+        for title, data, error in [
+            ('wrong\n', '', 'profile CSV'),
+            (HEADER.replace('one-degree', 'unknown'), '', 'resolution'),
+            (HEADER.replace('100', '0'), '', 'duplicate.*depth'),
+            (HEADER.replace('100', '10'), '', 'depth is missing'),
+            (HEADER, '0,0.5,1,2', 'cell center'),
+            (HEADER, '0.5,180.5,1,2', 'cell center'),
+            (HEADER, '0.5,0.5,1,2\n0.5,0.5,3,4', 'duplicate.*cell'),
+            (HEADER, '0.5,0.5,1,inf', 'measurement'),
+            (HEADER, '0.5,0.5,1,nan', 'measurement'),
+            (HEADER, '0.5,0.5,1,', 'no measurements'),
+        ]:
+            with self.subTest(error), self.assertRaisesRegex(ValueError, error):
+                self.write(data, title).read_source_lines({'x': selector(100)})
+
+    def test_reject_mixed_longitudes_and_unshifted_points(self):
+        x = selector(west=0)
+        first = {'line': 'x', 'vertex': 0}
+        for y, section, start in [(selector(), {'line': 'x'}, first),
+                                  (x, {'line': 'x', 'arc_through': [1., 2.]}, first),
+                                  (x, {'line': 'x'}, {'point': [-1., 0.]})]:
+            with self.subTest(y=y, section=section, start=start), self.assertRaisesRegex(
+                    ValueError, 'matching contour'):
+                construct_boundary({}, line_selections={'x': x, 'y': y},
+                                   sections=[section], joins=[], start=start,
+                                   end={'line': 'x', 'vertex': 1})
+
+    def test_following_the_dateline_does_not_split_a_line(self):
+        for points in [
+            [(180, 0), (180, 1), (180, 2)],
+            [(179, 0), (180, 1), (180, 2), (179, 3)],
+        ]:
+            result, _ = assemble_boundary_line(
+                [LineString(points)], [], points[0], points[-1], longitude_origin=0,
+            )
+            self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, points))})
+
+    def test_crossing_after_following_the_dateline_splits_only_on_departure(self):
+        points = [(181, 0), (180, 1), (180, 2), (179, 3)]
+        result, _ = assemble_boundary_line(
+            [LineString(points)], [], points[0], points[-1], longitude_origin=0,
+        )
+        self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
+            [[-179, 0], [-180, 1], [-180, 2]], [[180, 2], [179, 3]],
+        ]})
+
+    def test_multiple_crossings_retain_order_and_exact_contacts(self):
+        line = LineString([(179, 0), (181, 2), (179, 4)])
+        result, _ = assemble_boundary_line([line], [], (179, 0), (179, 4),
+                                           longitude_origin=0)
+        self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
+            [[179, 0], [180, 1]], [[-180, 1], [-179, 2], [-180, 3]], [[180, 3], [179, 4]],
+        ]})
+        result, _ = assemble_boundary_line([line], [], (180, 1), (181, 2),
+                                           longitude_origin=0)
+        self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})

@@ -19,8 +19,13 @@ from pyproj import Transformer, datadir
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import GeoJSONLineString, Position
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance
+from worldatlas.geodesy.geojson import Position
+from worldatlas.geodesy.wgs84 import (
+    LongitudeOrigin,
+    geodesic,
+    geodesic_distance,
+    longitude_in_range,
+)
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -28,6 +33,7 @@ from worldatlas.source_imports.shared.sources import acquire_sources
 from worldatlas.source_imports.shared.storage import save_features
 from worldatlas.source_imports.watersheds.basins import Basins, OutletCoverage
 from worldatlas.source_imports.watersheds.boundary import (
+    BoundaryGeometry,
     Divide,
     Join,
     StreamHeadConnection,
@@ -356,6 +362,49 @@ def runtime_versions() -> WatershedRuntime:
     }
 
 
+def _longitude_origin(
+    line_selections: Mapping[str, SourceLine],
+    sections: Sequence[BoundarySection],
+    start: BoundaryPoint,
+    end: BoundaryPoint,
+    terrains: Mapping[str, TerrainSettings] | None,
+) -> LongitudeOrigin:
+    """Check that all inputs share one longitude range before selecting joins.
+
+    Args:
+        line_selections: Source lines and their coordinate settings.
+        sections: Ordered boundary sections.
+        start: First endpoint selector.
+        end: Last endpoint selector.
+        terrains: Terrain settings, which use standard longitudes.
+
+    Returns:
+        Western edge of the longitude grid in degrees.
+    """
+    origins = {
+        line['woa_contour']['longitude_origin'] if 'woa_contour' in line else -180
+        for line in line_selections.values()
+    }
+    if 0 not in origins:
+        return -180
+    if (
+        -180 in origins
+        or terrains
+        or any(
+            'line' not in section or 'arc_through' in section for section in sections
+        )
+        or any(
+            'vertex' not in point and 'intersection' not in point
+            for point in (start, end)
+        )
+    ):
+        raise ValueError(
+            '0–360 contours require only matching contour lines '
+            'and vertex or intersection endpoints'
+        )
+    return 0
+
+
 def construct_boundary(
     files: Mapping[str, Path],
     *,
@@ -366,7 +415,7 @@ def construct_boundary(
     end: BoundaryPoint,
     terrains: Mapping[str, TerrainSettings] | None = None,
     drainage: Mapping[str, DrainageSettings] | None = None,
-) -> tuple[GeoJSONLineString, BoundaryReport]:
+) -> tuple[BoundaryGeometry, BoundaryReport]:
     """Trace drainage, find the divide, and join the boundary sections.
 
     For a recipe with a coastline, a calculated divide, and a river,
@@ -392,6 +441,7 @@ def construct_boundary(
     """
     started = time.monotonic()
     sources = Sources(files)
+    origin = _longitude_origin(line_selections, sections, start, end, terrains)
     lines = sources.read_source_lines(line_selections)
     details: BoundaryDetails = {
         'terrain': {},
@@ -436,22 +486,35 @@ def construct_boundary(
         }
     phase = time.monotonic()
     geometry, followed_sources, chosen_joins = _assemble_sections(
-        sources, lines, divides, connections, sections, joins, start, end, details
+        sources,
+        lines,
+        divides,
+        connections,
+        sections,
+        joins,
+        start,
+        end,
+        details,
+        origin,
     )
-    final_line = LineString(geometry['coordinates'])
     followed_source_line = (
         shapely.union_all(followed_sources) if followed_sources else None
     )
     river_checks = [
         network.check_boundary_crossings(
-            final_line, shared_forks=forks, followed_source_line=followed_source_line
+            LineString(geometry['coordinates']),
+            shared_forks=forks,
+            followed_source_line=followed_source_line,
         )
         for network, forks in networks.items()
     ]
     return geometry, {
         **details,
         'river_checks': river_checks,
-        'joins': [list(join.point) for join in chosen_joins],
+        'joins': [
+            [longitude_in_range(x, -180), y]
+            for x, y in (join.point for join in chosen_joins)
+        ],
         'assembly_seconds': time.monotonic() - phase,
         'construction_seconds': time.monotonic() - started,
     }
@@ -929,7 +992,8 @@ def _assemble_sections(
     start: BoundaryPoint,
     end: BoundaryPoint,
     report: BoundaryDetails,
-) -> tuple[GeoJSONLineString, list[LineString], list[Join]]:
+    longitude_origin: LongitudeOrigin,
+) -> tuple[BoundaryGeometry, list[LineString], list[Join]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
     Args:
@@ -942,6 +1006,7 @@ def _assemble_sections(
         start: Selection for the first boundary point.
         end: Selection for the last boundary point.
         report: Report holding stream-head details and receiving geodesic details.
+        longitude_origin: Western edge of the line coordinate range in degrees.
 
     Returns:
         The joined GeoJSON line, stretches that follow a source line, and
@@ -1034,6 +1099,7 @@ def _assemble_sections(
         waypoints=waypoints,
         arc_points=arc_points,
         connections=report['connections'],
+        longitude_origin=longitude_origin,
         source_sections={
             index for index, section in enumerate(sections) if 'line' in section
         },
@@ -1106,7 +1172,9 @@ def watershed_boundary(
     return {
         **report,
         'feature_id': feature_id,
-        'vertices': len(geometry['coordinates']),
+        'vertices': len(geometry['coordinates'])
+        if geometry['type'] == 'LineString'
+        else sum(map(len, geometry['coordinates'])),
         'catalog_seconds': acquisition['catalog_seconds'],
         'source_staging_seconds': staging_seconds,
         'download_seconds': download_seconds,

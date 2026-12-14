@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Sequence
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -10,6 +11,27 @@ from pyproj import Geod
 _GEOD = Geod(ellps="WGS84")
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
 MAX_RADIUS = _GEOD.a / (1 - _GEOD.f)
+
+
+type LongitudeOrigin = Literal[-180, 0]
+
+
+def longitude_in_range(longitude: float, origin: LongitudeOrigin) -> float:
+    """Convert a longitude between the two supported global grids.
+
+    Args:
+        longitude: Degrees in either the −180 to 180 or 0 to 360 range.
+        origin: Western edge of the desired range in degrees.
+
+    Returns:
+        The equivalent longitude, preserving exact values already in range.
+        For example, −170 becomes 190 when the grid starts at zero.
+    """
+    if longitude < origin:
+        return longitude + 360
+    if longitude > origin + 360:
+        return longitude - 360
+    return longitude
 
 
 def unit_sphere(latitudes: ArrayLike, longitudes: ArrayLike) -> np.ndarray:
