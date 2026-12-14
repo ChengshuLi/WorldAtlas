@@ -26,7 +26,7 @@ PACKAGE = Path(worldatlas.__file__).resolve().parent
 SUITES = {
     'database': True,
     'geodesy': False,
-    'source_assets': False,
+    'source_assets': True,
     'source_imports': True,
     'map_build': True,
     'map_releases': False,

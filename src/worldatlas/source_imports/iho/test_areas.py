@@ -1,7 +1,6 @@
 """Test S-130 surface parsing and import of a selected GML member."""
 
 from contextlib import nullcontext, redirect_stdout
-import hashlib
 from io import BytesIO, StringIO
 import json
 import os
@@ -22,6 +21,7 @@ from shapely.geometry import (
     shape,
 )
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.iho.areas import (
     EPSG_4326,
     NS,
@@ -132,14 +132,7 @@ class ImportTests(unittest.TestCase):
         url = os.environ["WORLDATLAS_TEST_DATABASE_URL"]
         with tempfile.TemporaryDirectory() as work, psycopg.connect(url) as database:
             with database.transaction(force_rollback=True):
-                database.execute(
-                    "INSERT INTO atlas.source_assets "
-                    "(id,title,provider,source_uri,license_name,license_uri,attribution,"
-                    "r2_bucket,r2_key,sha256,size_bytes) "
-                    "VALUES ('iho-test','Test','IHO','test:source','Test','test:license','Test',"
-                    "'test','s130.zip',%s,%s)",
-                    (hashlib.sha256(raw).hexdigest(), len(raw)),
-                )
+                key = insert_source(database, 'iho-test', 's130.zip', raw)
                 database.execute(
                     "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
                     "VALUES ('iho-recipe','s130_areas',%s,'Select one archived area')",
@@ -187,7 +180,7 @@ class ImportTests(unittest.TestCase):
                     ):
                         main()
                     self.assertEqual(database.execute(stored).fetchone(), (geometry,))
-                client.get_object.assert_called_once_with(Bucket="test", Key="s130.zip")
+                client.get_object.assert_called_once_with(Bucket="worldatlas", Key=key)
 
 
 class AreaTests(unittest.TestCase):

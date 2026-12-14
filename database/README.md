@@ -8,6 +8,8 @@ Apply [`schema.sql`](schema.sql) with `psql` to a new PostgreSQL database that h
 
 ### Editing and replay
 
+Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for raw files. Main maintains the dataset registry. The database derives each file’s dataset from its R2 key and requires a registered prefix, matching digest, and one filename.
+
 Raw identity, storage location, size, checksum and capture time are immutable; correctable descriptive metadata remains editable. Changed source bytes require a new source ID. Construction settings, geometry and geographic rules are editable. Released input archives retain their exact earlier values and code.
 
 `construction_records.method` selects the importer, `basis` stores the required explanation, and `arguments` stores the method's named inputs as JSONB. Each construction must cite at least one raw source through those arguments. The database maintains `construction_sources` from them. The importer registry and typed Python signatures define the argument and source-reference checks. Regenerate those checks after changing a constructor:
@@ -33,14 +35,14 @@ For an existing database, back up its data, rehearse the transition locally, the
 | File | Tables and responsibilities |
 | --- | --- |
 | [`construction_contracts.sql`](schema/construction_contracts.sql) | Generated nonblank check, construction argument validation, and source-reference extraction. |
-| [`sources.sql`](schema/sources.sql) | `source_assets`: one immutable raw-file capture; `construction_records`: typed editable import settings; `construction_sources`: generated raw-source links. |
+| [`sources.sql`](schema/sources.sql) | `source_datasets`: approved provider and dataset prefixes. `source_assets`: one immutable raw-file capture per SHA-256. `construction_records`: typed editable import settings; `construction_sources`: generated raw-source links. |
 | [`source_features.sql`](schema/source_features.sql) | Imported geometry and its producing construction. |
 | [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities, and entity/physical-class map codes. |
 | [`geographic_rule_contracts.sql`](schema/geographic_rule_contracts.sql) | Generated geometry types by feature role, and settings and link limits by operation. |
 | [`geographic_rules.sql`](schema/geographic_rules.sql) | Parent-division rules and their feature, child-target and supporting-source links. |
 | [`releases.sql`](schema/releases.sql) | Immutable R2 bundle identity and publication-state flags. |
 
-These twelve tables have distinct purposes. A feature stores geometry; its construction describes how raw sources produce it. A rule explains how geometry assigns parent cells to children. Category bindings encode the resulting owner and physical class; display colors do not determine ownership.
+A feature stores geometry; its construction describes how raw sources produce it. A rule explains how geometry assigns parent cells to children. Category bindings encode the resulting owner and physical class; display colors do not determine ownership.
 
 Required nonblank text must contain at least one character outside Unicode's `White_Space` set, which includes tabs, nonbreaking spaces and ideographic spaces. The shared [text validation module](../src/worldatlas/shared/text.py) defines the rule used for build settings, typed construction arguments, and SQL text columns.
 

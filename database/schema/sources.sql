@@ -1,5 +1,11 @@
 -- Immutable raw-file identities and editable construction settings.
 
+CREATE TABLE atlas.source_datasets (
+    id text PRIMARY KEY CHECK (id ~ '^[a-z0-9]+(-[a-z0-9]+)*/[a-z0-9]+(-[a-z0-9]+)*$'),
+    name text NOT NULL UNIQUE CHECK (atlas.nonblank(name)),
+    publisher_url text NOT NULL CHECK (publisher_url ~ '^https?://[^[:space:]]+$')
+);
+
 CREATE TABLE atlas.source_assets (
     id text,
     title text NOT NULL,
@@ -13,19 +19,31 @@ CREATE TABLE atlas.source_assets (
     sha256 text NOT NULL,
     size_bytes bigint NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
+    dataset_id text GENERATED ALWAYS AS
+      (split_part(r2_key, '/', 2) || '/' || split_part(r2_key, '/', 3))
+      STORED REFERENCES atlas.source_datasets(id),
+    CONSTRAINT source_assets_checksum_unique UNIQUE (sha256),
+    CONSTRAINT source_assets_path_check CHECK (
+        r2_bucket = 'worldatlas'
+        AND r2_key = 'sources/' || dataset_id || '/' || sha256 || '/' || split_part(r2_key, '/', 5)
+        AND atlas.nonblank(split_part(r2_key, '/', 5))
+        AND split_part(r2_key, '/', 5) NOT IN ('.', '..')
+        AND strpos(r2_key, chr(92)) = 0
+    ),
+    CONSTRAINT source_assets_no_working_names CHECK (
+        (id || '/' || split_part(r2_key, '/', 5)) !~*
+        '(^|[-_./])((pass|draft|round)[-_]?[0-9]+|recheck|scratch|tmp|pilot)([-_./]|$)'
+    ),
     CONSTRAINT source_assets_attribution_check CHECK (atlas.nonblank(attribution)),
     CONSTRAINT source_assets_license_name_check CHECK (atlas.nonblank(license_name)),
     CONSTRAINT source_assets_license_uri_check CHECK (atlas.nonblank(license_uri)),
     CONSTRAINT source_assets_provider_check CHECK (atlas.nonblank(provider)),
-    CONSTRAINT source_assets_r2_bucket_check CHECK (atlas.nonblank(r2_bucket)),
-    CONSTRAINT source_assets_r2_key_check CHECK (atlas.nonblank(r2_key)),
     CONSTRAINT source_assets_sha256_check CHECK ((sha256 ~ '^[0-9a-f]{64}$'::text)),
     CONSTRAINT source_assets_size_bytes_check CHECK ((size_bytes >= 0)),
     CONSTRAINT source_assets_id_check CHECK (atlas.nonblank(id)),
     CONSTRAINT source_assets_source_uri_check CHECK (atlas.nonblank(source_uri)),
     CONSTRAINT source_assets_title_check CHECK (atlas.nonblank(title)),
-    CONSTRAINT source_assets_pkey PRIMARY KEY (id),
-    CONSTRAINT source_assets_r2_bucket_r2_key_key UNIQUE (r2_bucket, r2_key)
+    CONSTRAINT source_assets_pkey PRIMARY KEY (id)
 );
 
 CREATE FUNCTION atlas.guard_source_identity() RETURNS trigger

@@ -14,6 +14,7 @@ from unittest.mock import patch
 import psycopg
 from psycopg.types.json import Jsonb
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.contracts import (
     main,
     parameters,
@@ -100,11 +101,7 @@ class DatabaseContractTests(unittest.TestCase):
         self.database = psycopg.connect(os.environ["WORLDATLAS_TEST_DATABASE_URL"])
         self.addCleanup(self.database.close)
         self.addCleanup(self.database.rollback)
-        self.database.execute(
-            "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) "
-            "VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','test','raw',%s,1)",
-            ("a" * 64,),
-        )
+        insert_source(self.database, 'raw', 'raw', b'raw')
 
     def check(self, method, arguments, expected):
         """Check whether the argument constraint accepts a construction.
@@ -168,11 +165,7 @@ class DatabaseContractTests(unittest.TestCase):
 
     def test_file_and_evidence_sources_are_linked_once(self):
         for ident in ("other", "evidence"):
-            self.database.execute(
-                "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) "
-                "VALUES (%s,'Test','Test','test:raw','Test','test:license','Test','test',%s,%s,1)",
-                (ident, ident, "a" * 64),
-            )
+            insert_source(self.database, ident, ident, ident.encode())
         arguments = dict(
             ARGUMENTS["watershed_boundary"],
             sources={

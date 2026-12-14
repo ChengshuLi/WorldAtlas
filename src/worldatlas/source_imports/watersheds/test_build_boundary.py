@@ -1,6 +1,5 @@
 """Build a small boundary from files and check how the importer saves it."""
 from contextlib import nullcontext
-import hashlib
 import io
 import json
 import os
@@ -18,6 +17,7 @@ from psycopg.types.json import Jsonb
 from pyproj import CRS, Transformer
 from shapely.geometry import box, mapping
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.map_build.core.rle import complete_row
@@ -492,20 +492,12 @@ class StorageTests(unittest.TestCase):
         self.data = {path.name: path.read_bytes() for path in self.files.values()}
         for name, path in self.files.items():
             raw = path.read_bytes()
-            self.db.execute(
-                "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) VALUES (%s,'Test','Test','test:input','Test','test:license','Test','test',%s,%s,%s)",
-                (
-                    "__watershed_" + name,
-                    path.name,
-                    hashlib.sha256(raw).hexdigest(),
-                    len(raw),
-                ),
-            )
+            insert_source(self.db, '__watershed_' + name, path.name, raw)
         self.store()
         self.client = Mock()
         self.enterContext(patch("boto3.client", return_value=self.client))
         self.client.get_object.side_effect = lambda **kw: {
-            "Body": io.BytesIO(self.data[kw["Key"]])
+            "Body": io.BytesIO(self.data[kw["Key"].split("/")[-1]])
         }
 
     def store(self):

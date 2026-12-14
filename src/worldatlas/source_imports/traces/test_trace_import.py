@@ -5,6 +5,7 @@ import os
 import unittest
 import psycopg
 from psycopg.types.json import Jsonb
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import run_import
 
 
@@ -18,10 +19,7 @@ class DatabaseTests(unittest.TestCase):
         self.db = psycopg.connect(os.environ["WORLDATLAS_TEST_DATABASE_URL"])
         self.addCleanup(self.db.close)
         self.addCleanup(self.db.rollback)
-        self.db.execute(
-            "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) VALUES ('raw','Test','Test','test:source','Test','test:license','Test','test','figure.pdf',%s,10)",
-            ("a" * 64,),
-        )
+        insert_source(self.db, 'raw', 'figure.pdf', b'figure')
         self.recipe = dict(
             source_ids=["raw"],
             feature_id="line",

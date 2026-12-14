@@ -1,11 +1,36 @@
 -- Raw-file identity is fixed; source descriptions can be corrected.
 BEGIN;
+INSERT INTO atlas.source_datasets VALUES ('test/files', 'Test files', 'https://example.org');
 DO $$
 DECLARE field text;
 BEGIN
  INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,
  license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes)
- VALUES ('__source','Test','Provider','test:source','Terms','test:terms','Credit','test','file',repeat('a',64),1);
+ VALUES ('__source','Test','Provider','test:source','Terms','test:terms','Credit','worldatlas','sources/test/files/'||repeat('a',64)||'/file',repeat('a',64),1);
+ -- Direct SQL writes follow the same rules as the registration command.
+ BEGIN
+  INSERT INTO atlas.source_datasets VALUES ('OSM/Way IDs','Wrong format','https://example.org');
+  RAISE EXCEPTION 'malformed dataset ID accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ FOREACH field IN ARRAY ARRAY[
+   'sources/test/files/'||repeat('b',64)||'/pass81-map.zip',
+   'sources/test/files/'||repeat('b',64)||'/nested/map.zip',
+   'sources/test/files/'||repeat('a',64)||'/wrong-digest.zip',
+   'sources/test/files/'||repeat('b',64)||'/..'
+ ] LOOP
+  BEGIN
+   INSERT INTO atlas.source_assets SELECT 'bad-key',title,provider,source_uri,license_name,
+    license_uri,attribution,r2_bucket,field,repeat('b',64),size_bytes,created_at
+   FROM atlas.source_assets WHERE id='__source';
+   RAISE EXCEPTION 'malformed key accepted: %',field;
+  EXCEPTION WHEN check_violation THEN NULL; END;
+ END LOOP;
+ BEGIN
+  INSERT INTO atlas.source_assets SELECT 'second-name',title,provider,source_uri,license_name,
+   license_uri,attribution,r2_bucket,r2_key||'.copy',sha256,size_bytes,created_at
+  FROM atlas.source_assets WHERE id='__source';
+  RAISE EXCEPTION 'same bytes accepted under a different key';
+ EXCEPTION WHEN unique_violation THEN NULL; END;
  FOREACH field IN ARRAY ARRAY['id','r2_bucket','r2_key','sha256','size_bytes','created_at'] LOOP
   BEGIN
    EXECUTE CASE field

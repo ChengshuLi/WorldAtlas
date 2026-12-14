@@ -12,6 +12,7 @@ import unittest
 import psycopg
 from psycopg.types.json import Jsonb
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
@@ -139,10 +140,7 @@ class SelectionTests(unittest.TestCase):
             self.writer.execute(
                 "INSERT INTO atlas.geographic_entities(id,name,level_id,parent_id,physical_class,color_rgb) VALUES (0,'World','world',NULL,'mixed',NULL),(2,'Asia','continent',0,'mixed','#123456')"
             )
-            self.writer.execute(
-                "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) VALUES ('__selection_raw','First','Test','test:raw','Test','test:license','Test','test','selected',%s,1)",
-                ("a" * 64,),
-            )
+            self.key = insert_source(self.writer, '__selection_raw', 'selected', b'x', title='First', digest='a' * 64)
             self.writer.execute(
                 "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
                 "VALUES ('__selection_recipe','selected_vector_features',%s,'First')",
@@ -270,7 +268,7 @@ class SelectionTests(unittest.TestCase):
         with psycopg.connect(self.url) as database:
             rows = catalog_sources(database, ['__selection_raw', '__selection_raw'])
             self.assertEqual(list(rows), ['__selection_raw'])
-            self.assertEqual(rows['__selection_raw']['r2_key'], 'selected')
+            self.assertEqual(rows['__selection_raw']['r2_key'], self.key)
             with self.assertRaisesRegex(ValueError, "raw source 'absent' is missing"):
                 catalog_sources(database, ['__selection_raw', 'absent'])
 

@@ -139,7 +139,7 @@ def read_selection(
         }
         construction_ids = {feature["construction_id"] for feature in features}
         rows = database.execute(
-            "SELECT (to_jsonb(a)-'created_at'-'id') || jsonb_build_object('source_id',a.id) "
+            "SELECT (to_jsonb(a)-'created_at'-'id'-'dataset_id') || jsonb_build_object('source_id',a.id) "
             "FROM atlas.source_assets a WHERE id=ANY(%s) ORDER BY id",
             (sorted(references),),
         ).fetchall()

@@ -1,6 +1,5 @@
 """Small raw-source → imported records → physical grid → final map fixture."""
 
-import hashlib
 import io
 import json
 import os
@@ -19,6 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from osgeo import ogr
 
+from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.map_build import compare as comparison_command
 from worldatlas.map_build.division.hierarchy import read_parent_receipts
@@ -123,13 +123,7 @@ class EndToEndTests(unittest.TestCase):
                     "AS fixture(code,entity_id,physical_class) "
                     "WHERE (b.entity_id,b.physical_class)=(fixture.entity_id,fixture.physical_class)"
                 )
-                db.execute(
-                    "INSERT INTO atlas.source_assets(id,title,provider,source_uri,license_name,license_uri,attribution,r2_bucket,r2_key,sha256,size_bytes) VALUES ('__e2e_raw','Fixture','Fixture','test:raw','Test','test:license','Test','test','coast.geojson',%s,%s)",
-                    (
-                        hashlib.sha256(coast.read_bytes()).hexdigest(),
-                        coast.stat().st_size,
-                    ),
-                )
+                insert_source(db, '__e2e_raw', 'coast.geojson', coast.read_bytes())
                 recipe = dict(
                     source_id="__e2e_raw",
                     id_field="id",
