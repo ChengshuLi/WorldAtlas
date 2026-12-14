@@ -59,15 +59,17 @@ Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divi
 
 ## Review the map and the cells
 
-**Look for patterns before fixing points.** Screen every boundary for coarse straight runs, sharp turns and misplaced crossings. Compare both sides with relief and the source line. Group findings by cause, preview alternatives on the same grid and build related corrections together. Fix the upstream line or reference set. Never patch individual cells.
+**Inspect the maps yourself before asking for review.** Use the image viewer to examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings. Inspect unflagged areas too.
+
+For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. Group confirmed errors by cause and correct the source line or reference set. Rebuild and inspect the same views before and after the fix. Never patch individual cells.
 
 - **Mainland.** Find every piece disconnected from its child’s core by land, using shared cell edges. Test whether water assigned to that child reconnects it. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
-- **Islands.** Check every physical island for split ownership. Separately check group membership, fringe islands and nearby nonmembers against geographic sources. One mapped island can span several grid components. For suspect assignments, compare the competing reference shores and distances.
+- **Islands.** Keep islands whole by default. A physical boundary can justify dividing an island at the target scale. Check for accidental splits and for satellites assigned away from their group. One mapped island can span several grid components. Compare the competing shores and distances with independent evidence of group membership.
 - **Regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
 ## Division review checklist
 
-Lead with a numbered map and your recommendation. Give each finding a stable ID and mark it **fixed**, **retained with evidence** or **unresolved**. Show a native-grid close-up and a wider view with the source and terrain. The local `analysis/tools/disconnected-component-review/` tool covers the largest land component. Check islands separately.
+Lead with a numbered map and your recommendation. Give each finding a stable ID, link the two views and record what you saw. Mark it **fixed**, **retained with evidence** or **unresolved**. The local `analysis/tools/disconnected-component-review/` folder has separate mainland and island checks.
 
 For each reported issue, check the whole parent for similar cases. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it. Group material decisions for the reviewer and show how each option changes the map.
 
