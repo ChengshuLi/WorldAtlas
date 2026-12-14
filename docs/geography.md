@@ -49,44 +49,45 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Establish regions and anchor islands.** Use the fewest major islands needed to guide subsequent island assignments.
-   - **If at least one landmass needs an internal boundary**, use `divide_area`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
-   - **If no landmass needs an internal boundary**, use `assign_area`. Assign whole anchor islands directly to their regions using one rule per region with `unit=component`.
-
-   In both cases, use `scope_component` points to select the landmasses and anchor islands.
+1. **Establish regions and anchor islands.** Use `scope_component` points to select the landmasses to divide and the fewest major islands needed to guide subsequent island assignments.
+   - **Splitting at least one landmass.** Use `divide_area`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
+   - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
 
 2. **Assign remaining islands with `nearest_land`.** Reuse the points selecting the divided land and anchors as `distance_reference`. Each remaining island goes to the child with the nearest eligible shore. Only shores assigned before this stage can guide satellites. Test each anchor by removing it and checking which islands change, even if the anchor itself keeps the same owner.
+
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
+
 4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
 
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. Check gaps, overlaps and connectivity across the longitude seam.
 
-Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
-
 ## Review the map and the cells
 
-**Start with the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
+1. **Build the candidate.** Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
 
-**Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
+2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
+   - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
+   - **Islands.** Use `islands.py` to flag suspicious assignments and test anchor removal. Run `island_views.py` to render close-ups and wider terrain views. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
 
-For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
+3. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
 
-- **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
-- **Islands.** Use `islands.py` to flag suspicious assignments and test anchor removal. Run `island_views.py` to render close-ups and wider terrain views. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
-- **Regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
+4. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. For each reported issue, check the whole parent for similar cases.
+
+5. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
+
+6. **Check for regressions.** Verify exact parent coverage, unchanged physical cells and unchanged ownership outside the parent. Compare every changed cell with the previous verified pass. Report land and water separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
 ## Division review checklist
 
-Lead with a numbered map and your recommendation. Give each finding a stable ID, link the two views and record what you saw. Mark it **fixed**, **retained with evidence** or **unresolved**.
+1. **Lead with a numbered map and your recommendation.** Group material decisions for the reviewer and show how each option changes the map.
 
-For each reported issue, check the whole parent for similar cases. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it. Group material decisions for the reviewer and show how each option changes the map.
+2. **Document each finding.** Give it a stable ID, link the two views and record what you saw. Mark it **fixed**, **retained with evidence** or **unresolved**. Explain why the geography supports each retained assignment. A grid artifact or a nearest-shore distance alone only explains how the result arose. Reopen settled cases when new evidence or a regression warrants it.
 
-Keep the supporting detail in a linked report.
+3. **Link the supporting report.** Include the evidence needed to reproduce and verify the division.
+   - **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
+   - **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
+   - **Saved features.** List each Neon feature ID, geometry type, and purpose.
+   - **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
+   - **Results.** Give cell counts by child and physical class. Link the preview, grid comparison, and component checks. Report coverage and any conflicts.
 
-1. **Raw evidence.** List source IDs, providers, editions, and checksums. Identify the exact files, features, raster bounds, or figures and pages. Say what the evidence supports. Record exceptions and open questions.
-2. **Construction.** Give the construction ID, importer, and exact arguments. Explain selections, joins, and coordinate conversions that affect the result.
-3. **Saved features.** List each Neon feature ID, geometry type, and purpose.
-4. **Assignment.** In build order, list each rule's operation, physical class, unit, `unassigned_only` setting, feature IDs and roles, target IDs, and other settings that affect its claims. Note dependencies on earlier rules.
-5. **Results.** Give cell counts by child and physical class. Link the preview, grid comparison, and component checks. Report coverage and any conflicts.
-
-**Handoff.** Keep experiments separate from the latest verified pass. Give the pass number, parent ID, official base, completed run path and checksums for the frozen selection and map. Read back the worker’s Neon records, including source links, and verify they match the selection. Hand off when the checks pass and all material findings are resolved.
+4. **Hand off the verified pass.** Keep experiments separate from the latest verified pass. Give the pass number, parent ID, official base, completed run path and checksums for the frozen selection and map. Read back the worker’s Neon records, including source links, and verify they match the selection. Hand off when the checks pass and all material findings are resolved.
