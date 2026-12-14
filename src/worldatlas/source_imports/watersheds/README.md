@@ -83,7 +83,7 @@ To trace an ocean contour, point a source alias at an original [World Ocean Atla
 
 `depth_m` must match a published column. `level` uses the file's units. Omitting smoothing preserves missing samples. With smoothing, the Gaussian filter wraps in longitude and normalizes by the weight of valid samples. It bridges gaps only where that weight exceeds 10%. Inspect crossings near islands and coasts.
 
-Set `longitude_origin` to `-180` for a standard world grid or `0` for a continuous 0–360° grid across the date line. Keep `near` in standard WGS84. For origin `0`, use only ocean contours with that origin, plain line sections and vertex or intersection endpoints. The importer trims and joins in the continuous grid, then splits crossings into a WGS84 `MultiLineString` at ±180°. Recheck vertex indices if the grid, depth, level or smoothing changes.
+Set `longitude_origin` to `-180` for a standard world grid or `0` for a continuous 0–360° grid across the date line. Keep `near` in standard WGS84. For origin `0`, use only ocean contours with that origin, plain line sections and vertex or intersection endpoints. The importer trims and joins in the continuous grid, then splits crossings into a WGS84 `MultiLineString` at ±180°. A line that touches or follows the date line splits only if it leaves on the opposite side. Recheck vertex indices if the grid, depth, level or smoothing changes.
 
 Optional `evidence_sources` is a list of catalog source-ID strings supporting geographic review. They are linked to the boundary but are not downloaded during construction. Files read by the calculation belong in `sources`.
 

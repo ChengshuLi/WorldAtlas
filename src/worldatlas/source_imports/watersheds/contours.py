@@ -2,18 +2,20 @@
 
 import gzip
 import math
+from functools import partial
 from pathlib import Path
-from typing import Annotated, Literal, NotRequired
+from typing import Annotated, NotRequired
 
 import numpy as np
 from osgeo import gdal, ogr
 from pydantic import Field, FiniteFloat
 from pyproj import Transformer
-from scipy.ndimage import gaussian_filter, gaussian_filter1d
+from scipy.ndimage import gaussian_filter
 from shapely.geometry import LineString, Point
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
+from worldatlas.geodesy.wgs84 import LongitudeOrigin, longitude_in_range
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
@@ -21,14 +23,14 @@ from worldatlas.source_imports.watersheds.terrain import (
 )
 
 
-class OceanContour(TypedDict, closed=True):
+class OceanContourSettings(TypedDict, closed=True):
     """Select a value at one published depth of a World Ocean Atlas field."""
 
     source: NonEmptyText
     depth_m: Annotated[int, Field(ge=0)]
     level: FiniteFloat
     near: Position
-    longitude_origin: Literal[-180, 0]
+    longitude_origin: LongitudeOrigin
     smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
 
 
@@ -151,7 +153,7 @@ def _read_profiles(path: Path, depths: set[int]) -> dict[int, np.ndarray]:
     return grids
 
 
-def _smooth(values: np.ndarray, sigma: float) -> np.ndarray:
+def _smooth_ocean_grid(values: np.ndarray, sigma: float) -> np.ndarray:
     """Smooth over longitude periodically and stop at the poles.
 
     Args:
@@ -161,19 +163,14 @@ def _smooth(values: np.ndarray, sigma: float) -> np.ndarray:
     Returns:
         Weighted means where observed cells contribute over 10% of the kernel.
     """
-
-    def blur(grid: np.ndarray) -> np.ndarray:
-        """Apply the same Gaussian kernel to measurements and valid weights.
-
-        Args:
-            grid: Values or weights on the global grid.
-
-        Returns:
-            Smoothed grid of the same shape.
-        """
-        rows = gaussian_filter1d(grid, sigma, axis=0, mode='nearest')
-        return gaussian_filter1d(rows, sigma, axis=1, mode='wrap')
-
+    # SciPy accepts a mode per axis, though Pyright infers a single string
+    # from the default. Only longitude wraps.
+    blur = partial(
+        gaussian_filter,
+        sigma=sigma,
+        mode=('nearest', 'wrap'),  # pyright: ignore[reportArgumentType]
+    )
+    # A gap contributes neither a measurement nor a weight.
     weights = blur(np.isfinite(values).astype(float))
     sums = blur(np.nan_to_num(values))
     return np.divide(
@@ -182,7 +179,7 @@ def _smooth(values: np.ndarray, sigma: float) -> np.ndarray:
 
 
 def trace_ocean_contours(
-    path: Path, selections: dict[str, OceanContour]
+    path: Path, selections: dict[str, OceanContourSettings]
 ) -> dict[str, LineString]:
     """Trace selected lines from one World Ocean Atlas file.
 
@@ -203,7 +200,7 @@ def trace_ocean_contours(
         if west == 0:
             values = np.roll(values, columns // 2, axis=1)
         if 'smoothing_sigma_cells' in item:
-            values = _smooth(values, item['smoothing_sigma_cells'])
+            values = _smooth_ocean_grid(values, item['smoothing_sigma_cells'])
         if not np.isfinite(values).any():
             raise ValueError('no measurements at the requested depth')
         raster = gdal.GetDriverByName('MEM').Create(
@@ -214,6 +211,6 @@ def trace_ocean_contours(
         band.SetNoDataValue(np.nan)
         band.WriteArray(values)
         lon, lat = item['near']
-        hint = Point(lon + 360 if lon < west else lon, lat)
+        hint = Point(longitude_in_range(lon, west), lat)
         lines[name] = _nearest_contour(raster, item['level'], hint)
     return lines

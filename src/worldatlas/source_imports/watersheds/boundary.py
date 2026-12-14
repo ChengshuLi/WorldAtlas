@@ -14,11 +14,16 @@ from shapely import get_coordinates, linestrings, remove_repeated_points
 from shapely import intersection as intersect_geometries
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
-from shapely.ops import split, substring
+from shapely.ops import substring
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString, Geometry
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, geodesic_distances
+from worldatlas.geodesy.wgs84 import (
+    LongitudeOrigin,
+    geodesic,
+    geodesic_distance,
+    geodesic_distances,
+)
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -593,22 +598,33 @@ type BoundaryGeometry = (
 )
 
 
-def _split_dateline(line: LineString) -> BoundaryGeometry:
+def _split_dateline(points: list[list[float]]) -> BoundaryGeometry:
     """Return a line traced in 0–360 degrees as standard WGS84 GeoJSON.
 
     Args:
-        line: Continuous line after trimming and checking all joins.
+        points: Continuous longitude and latitude pairs after checking all joins.
 
     Returns:
         One line or ordered parts meeting at exactly the same latitude at ±180°.
     """
-    seam = LineString([(180, -90), (180, 90)])
-    parts = []
-    for piece in split(line, seam).geoms:
-        coords = get_coordinates(piece)
-        if piece.bounds[0] >= 180:
-            coords[:, 0] -= 360
-        parts.append(coords.tolist())
+    # Keep vertices on the date line with the incoming part. At the start
+    # use the first vertex off the line to choose between +180 and −180.
+    dateline = LineString([(180, -90), (180, 90)])
+    shifted = next((x > 180 for x, _ in points if x != 180), False)
+    parts: list[list[list[float]]] = [[]]
+    for i, (x, y) in enumerate(points):
+        if x != 180 and (x > 180) != shifted:
+            previous = points[i - 1]
+            edge = -180 if shifted else 180
+            if previous[0] == 180:
+                latitude = previous[1]
+            else:
+                segment = LineString([previous, (x, y)])
+                latitude = cast(Point, segment.intersection(dateline)).y
+                parts[-1].append([edge, latitude])
+            parts.append([[-edge, latitude]])
+            shifted = not shifted
+        parts[-1].append([x - 360 if shifted else x, y])
     if len(parts) == 1:
         return {'type': 'LineString', 'coordinates': parts[0]}
     return {'type': 'MultiLineString', 'coordinates': parts}
@@ -624,7 +640,7 @@ def assemble_boundary_line(
     arc_points: Mapping[int, Sequence[float]] | None = None,
     connections: dict[str, StreamHeadConnection | WaypointConnection] | None = None,
     source_sections: Collection[int] = (),
-    longitude_origin: Literal[-180, 0] = -180,
+    longitude_origin: LongitudeOrigin = -180,
 ) -> tuple[BoundaryGeometry, list[LineString]]:
     """Trim each section at its joins and put the pieces together.
 
@@ -703,7 +719,7 @@ def assemble_boundary_line(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
     if longitude_origin == 0:
-        return _split_dateline(line), followed_sources
+        return _split_dateline(values.tolist()), followed_sources
     return {'type': 'LineString', 'coordinates': values.tolist()}, followed_sources
 
 

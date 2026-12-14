@@ -6,13 +6,21 @@ import unittest
 import numpy as np
 from pyproj import Geod
 
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, geodesic_distances
+from worldatlas.geodesy.wgs84 import (
+    geodesic, geodesic_distance, geodesic_distances, longitude_in_range,
+)
 
 REFERENCE_GEOD = Geod(ellps="WGS84")
 
 
 class GeodesicTests(unittest.TestCase):
     """Cover segment spacing, longitude wrapping, and invalid inputs."""
+
+    def test_longitude_conversion_preserves_points_already_in_range(self):
+        self.assertEqual(longitude_in_range(-170, 0), 190)
+        self.assertEqual(longitude_in_range(190, -180), -170)
+        for lon in (-180, 1e-15, 180):
+            self.assertEqual(longitude_in_range(lon, -180), lon)
 
     def test_geodesic_distance_on_the_equator(self):
         self.assertAlmostEqual(geodesic_distance((0, 0), (1, 0)), pi * REFERENCE_GEOD.a / 180, places=6)

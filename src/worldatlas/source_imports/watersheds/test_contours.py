@@ -89,7 +89,7 @@ class OceanTests(unittest.TestCase):
     def test_smoothing_wraps_longitude_and_preserves_constant_water_across_gaps(self):
         data = np.full((16, 16), np.nan)
         data[0, -1] = 8
-        smoothed = contours._smooth(data, 1)
+        smoothed = contours._smooth_ocean_grid(data, 1)
         self.assertAlmostEqual(smoothed[0, 0], 8.)
         self.assertTrue(np.isnan(smoothed[-1, -1]))
         self.assertTrue(np.isnan(smoothed[0, 5]))
@@ -121,6 +121,25 @@ class OceanTests(unittest.TestCase):
                 construct_boundary({}, line_selections={'x': x, 'y': y},
                                    sections=[section], joins=[], start=start,
                                    end={'line': 'x', 'vertex': 1})
+
+    def test_following_the_dateline_does_not_split_a_line(self):
+        for points in [
+            [(180, 0), (180, 1), (180, 2)],
+            [(179, 0), (180, 1), (180, 2), (179, 3)],
+        ]:
+            result, _ = assemble_boundary_line(
+                [LineString(points)], [], points[0], points[-1], longitude_origin=0,
+            )
+            self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, points))})
+
+    def test_crossing_after_following_the_dateline_splits_only_on_departure(self):
+        points = [(181, 0), (180, 1), (180, 2), (179, 3)]
+        result, _ = assemble_boundary_line(
+            [LineString(points)], [], points[0], points[-1], longitude_origin=0,
+        )
+        self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
+            [[-179, 0], [-180, 1], [-180, 2]], [[180, 2], [179, 3]],
+        ]})
 
     def test_multiple_crossings_retain_order_and_exact_contacts(self):
         line = LineString([(179, 0), (181, 2), (179, 4)])

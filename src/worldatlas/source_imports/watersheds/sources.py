@@ -27,7 +27,7 @@ from worldatlas.source_imports.vector.features import (
 )
 from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
 from worldatlas.source_imports.watersheds.contours import (
-    OceanContour,
+    OceanContourSettings,
     trace_elevation_contour,
     trace_ocean_contours,
 )
@@ -84,7 +84,7 @@ class SharedBasinEdge(VectorSelection, closed=True):
     basin_groups: tuple[BasinIds, BasinIds]
 
 
-class ContourSettings(TypedDict, closed=True):
+class ElevationContourSettings(TypedDict, closed=True):
     """Trace one elevation level from native rasters in a WGS84 crop."""
 
     rasters: Annotated[list[NonEmptyText], Field(min_length=1)]
@@ -94,16 +94,16 @@ class ContourSettings(TypedDict, closed=True):
     smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
 
 
-class ContourLine(TypedDict, closed=True):
+class ElevationContourLine(TypedDict, closed=True):
     """Use the connected elevation contour closest to a reviewed point."""
 
-    contour: ContourSettings
+    contour: ElevationContourSettings
 
 
-class OceanLine(TypedDict, closed=True):
+class OceanContourLine(TypedDict, closed=True):
     """Select a connected line of equal ocean measurements."""
 
-    woa_contour: OceanContour
+    woa_contour: OceanContourSettings
 
 
 class OsmWayLine(TypedDict):
@@ -132,8 +132,8 @@ SourceLine = (
     GeoJSONLine
     | VectorLine
     | SharedBasinEdge
-    | ContourLine
-    | OceanLine
+    | ElevationContourLine
+    | OceanContourLine
     | OsmWayLine
     | OsmRiverLine
 )
@@ -502,7 +502,9 @@ class Sources:
             tuple[Path, str | None, str | None, str],
             dict[str, VectorLine | SharedBasinEdge],
         ] = defaultdict(dict)
-        ocean_files: defaultdict[Path, dict[str, OceanContour]] = defaultdict(dict)
+        ocean_files: defaultdict[Path, dict[str, OceanContourSettings]] = defaultdict(
+            dict
+        )
         for name, selection in selections.items():
             if 'woa_contour' in selection:
                 field = selection['woa_contour']
@@ -549,7 +551,7 @@ class Sources:
         return {name: lines[name] for name in selections}
 
     def _read_individual_line(
-        self, part: ContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
+        self, part: ElevationContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
     ) -> LineString:
         """Read a contour, positional GeoJSON line, or OSM line.
 

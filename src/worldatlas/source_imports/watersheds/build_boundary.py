@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
-from typing import Literal, NamedTuple, NotRequired, cast
+from typing import NamedTuple, NotRequired, cast
 
 import numpy as np
 import pyproj
@@ -20,7 +20,12 @@ from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance
+from worldatlas.geodesy.wgs84 import (
+    LongitudeOrigin,
+    geodesic,
+    geodesic_distance,
+    longitude_in_range,
+)
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -363,7 +368,7 @@ def _longitude_origin(
     start: BoundaryPoint,
     end: BoundaryPoint,
     terrains: Mapping[str, TerrainSettings] | None,
-) -> Literal[-180, 0]:
+) -> LongitudeOrigin:
     """Check that all inputs share one longitude range before selecting joins.
 
     Args:
@@ -507,7 +512,7 @@ def construct_boundary(
         **details,
         'river_checks': river_checks,
         'joins': [
-            [x - 360 if x > 180 else x, y]
+            [longitude_in_range(x, -180), y]
             for x, y in (join.point for join in chosen_joins)
         ],
         'assembly_seconds': time.monotonic() - phase,
@@ -987,7 +992,7 @@ def _assemble_sections(
     start: BoundaryPoint,
     end: BoundaryPoint,
     report: BoundaryDetails,
-    longitude_origin: Literal[-180, 0],
+    longitude_origin: LongitudeOrigin,
 ) -> tuple[BoundaryGeometry, list[LineString], list[Join]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
