@@ -8,7 +8,7 @@ Work through three phases. Each can take several passes. Number passes consecuti
 
 1. **Granularity exploration.** Compare a few plausible subdivisions side by side on maps of the same parent. Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
-2. **Initial division.** Once the child count, names and geographic scope are settled, follow the subdivision recipe below. For each boundary, name the regions on either side and the physical feature separating them. Use a drainage divide only where the divide itself separates the regions. For a parent with land, establish boundaries and the fewest necessary island anchors, then use `nearest_land` for the remaining islands. Apply `nearest_basin_water` to eligible S-130 basins before using `nearest_water` for the rest.
+2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
 
 3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
 
