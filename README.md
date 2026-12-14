@@ -2,15 +2,9 @@
 
 WorldAtlas builds and publishes versioned maps from raw source data and editable geographic records in Neon.
 
-[Open the live map](https://worldatlas.chengshu-li-web.workers.dev/) · [Read the data strategy](docs/data-strategy.md)
+[Open the live map](https://worldatlas.chengshu-li-web.workers.dev/) · [Read the data strategy](docs/data-strategy.md) · [Plan a geographic division](docs/geography.md)
 
 ## Use
-
-### Plan a geographic division
-
-Start with the [geography guide](docs/geography.md). Before dividing a subcontinent into regions, compare plausible splits side by side. Recommend one and explain which distinctions to save for the next level.
-
-Follow the [assignment order](docs/geography.md#subdivision-recipe), then [check the map and cells](docs/geography.md#review-the-map-and-the-cells) before handing off a verified pass.
 
 ### Pipeline code
 
