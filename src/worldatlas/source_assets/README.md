@@ -74,7 +74,9 @@ Neon validates the dataset and generates the key in the `worldatlas` bucket.
 sources/<provider>/<dataset>/<full-sha256>/<original-filename>
 ```
 
-The command uploads only if absent and verifies the stored size and SHA-256 before committing to the shared catalog. If the branch copy fails, correct the branch issue and retry with `--reuse SOURCE_ID`. Registration alone leaves the published map unchanged.
+The command uploads only if absent and verifies the stored size and SHA-256 before committing to the shared catalog. Registration alone leaves the published map unchanged.
+
+If the branch copy fails, fix the branch issue and rerun the original command. For an unchanged file, the checksum identifies the existing catalog entry and the command skips the upload.
 
 Always open the cataloged `r2_key`. For a [historical replay](../map_releases/README.md#restore-inputs), resolve a retired key by matching both SHA-256 and byte count. Leave the release archive unchanged.
 

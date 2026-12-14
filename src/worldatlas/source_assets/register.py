@@ -158,8 +158,8 @@ def main() -> None:
     if url is None or not is_nonblank(url):
         parser.error("set NEON_CATALOG_URL to the shared catalog on main")
 
-    # Commit the shared registration first. If copying fails, retry with
-    # --reuse without uploading the file again.
+    # Commit the shared registration first so a retry after a failed branch
+    # copy finds the file by checksum and skips the upload.
     with connect_neon(url=url, autocommit=True) as catalog, connect_neon() as branch:
         if path is not None:
             source_id = register_source(
