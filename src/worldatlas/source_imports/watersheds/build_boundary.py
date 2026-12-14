@@ -1046,7 +1046,9 @@ def _assemble_sections(
                 specification['near'],
             )
         else:
-            return sources.resolve_recipe_point(specification, lines)
+            x, y = sources.resolve_recipe_point(specification, lines)
+            # Trim on the same longitude grid as the sampled line.
+            return (longitude_in_range(x, 0), y) if longitude_origin == 0 else (x, y)
         # A connector needs only the coordinate. Routing along the divide
         # also needs to know which edge contains it.
         return join if retain_join else join.point
@@ -1072,9 +1074,17 @@ def _assemble_sections(
             choice = section['geodesic']
             first = cast(tuple[float, float], resolve_section_point(choice['start']))
             last = cast(tuple[float, float], resolve_section_point(choice['end']))
-            section_lines.append(
-                LineString(geodesic(first, last, choice['max_step_m']))
-            )
+            points = geodesic(first, last, choice['max_step_m'])
+            if abs(first[0] - last[0]) > 180:
+                if len(sections) != 1 or divides:
+                    raise ValueError(
+                        'a date-line geodesic requires a single section without terrain'
+                    )
+                # Keep the short path continuous for planar trimming. Assembly
+                # splits it at ±180° after checking the complete line.
+                longitude_origin = 0
+                points = [(longitude_in_range(x, 0), y) for x, y in points]
+            section_lines.append(LineString(points))
             report.setdefault('connectors', {})[str(index)] = {
                 'start': list(first),
                 'end': list(last),

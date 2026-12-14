@@ -282,6 +282,36 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requires one continuous terrain domain'):
                 build_fixture(recipe, files)
 
+    def test_westbound_geodesic_is_trimmed_before_splitting_at_the_date_line(self):
+        connector = {
+            'start': {'point': [-179.75, 0.]},
+            'end': {'point': [179.75, 0.]},
+            'max_step_m': 15000.,
+        }
+        geometry, _ = construct_boundary(
+            {}, line_selections={}, sections=[{'geodesic': connector}], joins=[],
+            start={'point': [-179.8, 0.]}, end={'point': [179.8, 0.]},
+        )
+        self.assertEqual(geometry['coordinates'], [
+            [[-179.8, 0.], [-179.875, 0.], [-180., 0.]],
+            [[180., 0.], [179.875, 0.], [179.8, 0.]],
+        ])
+
+    def test_date_line_connector_rejects_mixed_sections_and_terrain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            start, end = {'point': [179.9, 0.]}, {'point': [-179.9, 0.]}
+            connector = {'geodesic': {'start': start, 'end': end, 'max_step_m': 5000.}}
+            recipe.update(sections=[connector], joins=[], start=start, end=end)
+            with self.assertRaisesRegex(ValueError, 'single section without terrain'):
+                build_fixture(recipe, files)
+            del recipe['terrains'], recipe['drainage']
+            recipe.update(
+                sections=[connector, {'line': 'after'}], joins=[{'near': end['point']}],
+            )
+            with self.assertRaisesRegex(ValueError, 'single section without terrain'):
+                build_fixture(recipe, files)
+
     def test_unknown_boundary_section_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
@@ -569,6 +599,38 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.row()[0]['coordinates'], [
             [0, -.01], [.003, -.01], [.003, .02], [0, .02],
         ])
+
+    def test_geodesic_between_source_vertices_replays_across_the_dateline(self):
+        raw = json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {}, 'geometry': {
+                'type': 'LineString', 'coordinates': [[x, 0.], [x, 1.]],
+            }} for x in (179.99, -179.99)
+        ]}).encode()
+        self.data['edges.geojson'] = raw
+        insert_source(self.db, '__watershed_edges', 'edges.geojson', raw)
+        start = {'line': 'east', 'vertex': 0}
+        end = {'line': 'west', 'vertex': 0}
+        self.recipe = {
+            'feature_id': 'test-divide',
+            'sources': {'edges': '__watershed_edges'},
+            'lines': {name: {'source': 'edges', 'geojson_feature': i}
+                      for i, name in enumerate(('east', 'west'))},
+            'sections': [{'geodesic': {'start': start, 'end': end, 'max_step_m': 5000.}}],
+            'joins': [], 'start': start, 'end': end,
+        }
+        self.store()
+        report = self.build()
+        geometry = self.row()[0]
+        self.assertEqual(geometry, {'type': 'MultiLineString', 'coordinates': [
+            [[179.99, 0.], [180., 0.]], [[-180., 0.], [-179.99, 0.]],
+        ]})
+        self.assertEqual(report['vertices'], 4)
+        connector = report['connectors']['0']
+        self.assertEqual(connector['start'], [179.99, 0.])
+        self.assertEqual(connector['end'], [-179.99, 0.])
+        self.assertAlmostEqual(connector['length_m'], 2226.39, places=2)
+        self.build()
+        self.assertEqual(self.row()[0], geometry)
 
     def test_ocean_contour_replays_across_the_dateline(self):
         data = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
