@@ -30,7 +30,7 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ## Choose and document sources
 
-1. **Reuse cataloged data.** At the start of each division task, read [all dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once. Use targeted searches for later passes. Check Neon for a reusable feature, recipe or raw file. Reuse the same source ID and R2 object across branches. Register new files with `worldatlas-register-source`. If you cannot find a matching dataset, ask Main to verify it before uploading.
+1. **Reuse cataloged data.** Read [the shared dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task. Use targeted searches on later passes. Check your branch for an existing feature or recipe and the shared catalog on `main` for the raw file. Use `worldatlas-register-source --reuse SOURCE_ID` for an existing file or register a new one before a saved import. Both copy the file record to your branch. Ask Main if the dataset is missing from either registry.
 
 2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
