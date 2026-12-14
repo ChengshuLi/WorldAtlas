@@ -116,7 +116,7 @@ Use `<Parent> · Pass <N>` for the title. Count reviewable passes, not failed tr
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
 3. **Water.** Show each named basin, its source and the remaining-water rule where applicable. For water-only parents, review the actual dividing lines or assigned extents.
 
-Keep the details in the viewer. Write a separate report only if requested.
+Keep the details in the viewer. Do not write a separate report.
 
 ---
 
