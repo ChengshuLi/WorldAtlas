@@ -37,13 +37,13 @@ The R2 prefixes below are in the `worldatlas` bucket. Use the Neon record's `r2_
 
 ## Build with production methods
 
-Every boundary must replay from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
+1. Every boundary must replay from pinned publisher files through checked-in importers, Neon records and division rules to map cells. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
 
-1. Never place boundary coordinates by hand. Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
+2. Never place boundary coordinates by hand. Select source vertices, shared endpoints or actual intersections, or compute the line from raw data with a production method. A coordinate hint may select a junction, arc or route. The importer must determine the actual coordinates, including both ends. [Boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings)
 
-2. Record provenance as you go. Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
+3. Record provenance as you go. Number the stretches. Save source IDs, selectors, clips and joins. Distinguish original geometry from calculated lines, including connectors. Report lengths and shares with the denominator. Replay each join. [Source imports](../src/worldatlas/source_imports/README.md#run-one-construction)
 
-3. If a production method falls short, test existing selectors and other publisher formats first. Send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
+4. If a production method falls short, test existing selectors and other publisher formats first. Send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
 ## Subdivision recipe
 
