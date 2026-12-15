@@ -38,7 +38,7 @@ A **dataset** is a published product. A **source** is one exact file from that p
 
 3. **Compare complete routes.** Before recommending a boundary, look for competing routes in the default sources. Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain the geographic convention through gradual transitions.
 
-4. **Justify each calculated connector.** For every gap, first look for a continuous route through published geometry, including routes that move the junctions. Keep a connector only if no geographically sound route closes the gap or the connector fits the geography substantially better. Explain why each retained connector is needed.
+4. **Justify each calculated connector.** First look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. If you keep a short, reproducible connector, explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
 
 ### Default sources
 
