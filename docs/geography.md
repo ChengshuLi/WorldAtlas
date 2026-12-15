@@ -6,7 +6,9 @@ Record the parent entity, completed official build, physical grid and target lev
 
 Work through three phases. Each can take several passes. Number passes consecutively from 1 across all three.
 
-1. **Granularity exploration.** Compare a few plausible subdivisions side by side on maps of the same parent. Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+1. **Granularity exploration.** Use the shared Phase 1 viewer to compare a few plausible subdivisions of the same parent side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed region’s extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
+
+   Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
 2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
 
@@ -108,12 +110,14 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 Use `<Parent> · Pass <N>` for the title. Count reviewable passes, not failed trials. Keep the final chat update brief. Include the visual and any open decision in the final reply even if you shared them earlier.
 
-1. **Visual.** During exploration, show the options side by side at the same scale. For every initial division and refinement pass, **include a clickable link to your updated `division-review.html` in the final chat response**. Use the absolute file path with `#<parent_id>` appended. Give each updated parent its own link labeled with the parent name and pass number. Add a close-up when it helps explain a decision.
+1. **Visual.** In the final reply, give each updated parent a clickable link labeled with its name and pass number. Append `#<parent_id>` to the viewer’s absolute file path.
+   - **Granularity exploration.** Link to `granularity-review.html` and include one representative comparison map inline.
+   - **Initial division and refinement.** Link to `division-review.html`. Add a close-up when it helps explain a decision.
 2. **Changes.** Name the physical feature, the reason for the choice and any important tradeoff. Call out new source exceptions.
-3. **Verification.** Summarize coverage, connectivity, unresolved findings and missing checks. For refinements, give changed land and water cell counts separately. If the region definitions changed, explain how they correspond before comparing counts.
+3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, give changed land and water cell counts separately. If the region definitions changed, explain how they correspond before comparing counts.
 4. **Next step.** Recommend a correction or finalization. Identify any decision that needs the user.
 
-### What the viewer should show
+### What the division viewer should show
 
 1. **Boundaries.** Give each group of consecutive segments with the same source, edition and job a unique map number. Check the line, individual segment lengths, selection settings and joins. Confirm the suggested default against the intended job and edition. Resolve unrated uses and justify every exception against the default on the same reach.
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
