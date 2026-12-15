@@ -36,7 +36,9 @@ A **dataset** is a published product. A **source** is one exact file from that p
 
 2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
-3. **Prefer a continuous boundary.** Compare complete routes before stitching fragments. Among equally sound routes, use the fewest sources and segments. Try a longer original arc or the shared edge of basin groups before joining individual edges. Explain the geographic convention through gradual transitions.
+3. **Compare complete routes.** Before recommending a boundary, look for competing routes in the default sources. Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain the geographic convention through gradual transitions.
+
+4. **Justify each calculated connector.** First look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. For each one, explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
 
 ### Default sources
 
@@ -75,7 +77,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Preview before building.** Overlay proposed boundaries on terrain across the parent. Inspect junctions and compare alternative routes before running a full build. Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
+1. **Preview before building.** Compare alternatives side by side over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits. Two routes can both pass coverage and connectivity checks while dividing the landscape very differently. Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
 
 2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
    - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
