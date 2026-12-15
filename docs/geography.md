@@ -8,11 +8,20 @@ Work through three phases. Each can take several passes. Number passes consecuti
 
 1. **Granularity exploration.** Use the shared Phase 1 viewer to compare a few plausible subdivisions of the same parent side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed region’s extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
 
-   Give each option’s child count, short names, defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+   Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
 2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
 
 3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
+
+### Name the divisions
+
+Apply these principles in priority order when proposing names. Revisit them when boundaries change.
+
+1. **Match the geography.** Choose a name that describes the area the division actually covers. Check what it includes and leaves out.
+2. **Prefer established usage.** Use the conventional geographic name when it fits the extent. Follow established usage for directional terms.
+3. **Make each name clear and unambiguous on its own.** Read it in a worldwide list at the same level with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. When integrating workers’ divisions, Main checks the combined worldwide list at each level for duplicate or ambiguous names.
+4. **Keep it short.** Choose the shortest name that meets the first three principles.
 
 ### Subdivision recipe
 
