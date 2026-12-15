@@ -13,6 +13,7 @@ from worldatlas.source_imports.watersheds.boundary import (
     cell_containing_point,
     choose_intersection_join,
     connect_divide_to_stream_head,
+    continuous_longitudes,
     route_line_through_waypoints,
 )
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -271,6 +272,41 @@ class BoundaryTests(unittest.TestCase):
         ):
             with self.subTest(last=last, through=through), self.assertRaisesRegex(ValueError, 'arc_through'):
                 assemble_boundary_line([line], [], start, last, arc_points={0: through})
+
+    def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
+        left = LineString([(179, 0), (180, 1)])
+        right = LineString([(-180, 1), (-179, 2)])
+        (a, b), origin = continuous_longitudes([left, right])
+        join = choose_intersection_join(a, b, (-180, 1))
+        result, _ = assemble_boundary_line(
+            [a, b], [join], (179, 0), (-179, 2), longitude_origin=origin,
+        )
+        self.assertEqual(result['coordinates'], [
+            [[179, 0], [180, 1]], [[-180, 1], [-179, 2]],
+        ])
+        offset = LineString([(-180, 1.001), (-179, 2)])
+        (a, b), _ = continuous_longitudes([left, offset])
+        with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
+            choose_intersection_join(a, b, (180, 1))
+
+    def test_ring_hint_on_the_western_side_selects_the_intended_arc(self):
+        ring = LineString([(179, 0), (-179, 0), (-179, 1), (179, 1), (179, 0)])
+        lines, origin = continuous_longitudes([ring])
+        result, _ = assemble_boundary_line(
+            lines, [], (179, 0), (179, 1), arc_points={0: (-179, .5)},
+            longitude_origin=origin,
+        )
+        self.assertEqual(result['coordinates'], [
+            [[179, 0], [180, 0]], [[-180, 0], [-179, 0], [-179, 1], [-180, 1]],
+            [[180, 1], [179, 1]],
+        ])
+
+    def test_shift_cannot_invent_an_intersection_or_move_a_native_grid(self):
+        line = LineString([(179, 0), (-179, 1)])
+        with self.assertRaisesRegex(ValueError, 'Greenwich'):
+            continuous_longitudes([line, LineString([(-1, 1), (1, 1)])])
+        with self.assertRaisesRegex(ValueError, 'native terrain'):
+            continuous_longitudes([line, Divide()])
 
     def test_invalid_latitude_and_uncut_longitude_discontinuity_are_rejected(self):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:

@@ -1,6 +1,7 @@
 """Check elevation contours and ocean contours from synthetic NOAA profiles."""
 
 import gzip
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -110,17 +111,39 @@ class OceanTests(unittest.TestCase):
             with self.subTest(error), self.assertRaisesRegex(ValueError, error):
                 self.write(data, title).read_source_lines({'x': selector(100)})
 
-    def test_reject_mixed_longitudes_and_unshifted_points(self):
-        x = selector(west=0)
-        first = {'line': 'x', 'vertex': 0}
-        for y, section, start in [(selector(), {'line': 'x'}, first),
-                                  (x, {'line': 'x', 'arc_through': [1., 2.]}, first),
-                                  (x, {'line': 'x'}, {'point': [-1., 0.]})]:
-            with self.subTest(y=y, section=section, start=start), self.assertRaisesRegex(
-                    ValueError, 'matching contour'):
-                construct_boundary({}, line_selections={'x': x, 'y': y},
-                                   sections=[section], joins=[], start=start,
-                                   end={'line': 'x', 'vertex': 1})
+    def test_one_wrapped_contour_between_signed_vector_intersections(self):
+        self.write(''.join(f'{lat},{lon},{v}\n' for lat, v in [(-.5, 2), (.5, 8)]
+                           for lon in (178.5, 179.5, -179.5, -178.5)))
+        path = self.path.with_suffix('.geojson')
+        path.write_text(json.dumps({'features': [{'geometry': {
+            'type': 'LineString', 'coordinates': [[x, -1], [x, 1]],
+        }} for x in [179.25, -179.25]]}))
+        lines = {'front': selector(west=0, near=(180., 0.)),
+                 'east': {'source': 'ridges', 'geojson_feature': 0},
+                 'west': {'source': 'ridges', 'geojson_feature': 1}}
+        first = {'intersection': ['east', 'front'], 'near': [179., 0.]}
+        last = {'intersection': ['front', 'west'], 'near': [-179., 0.]}
+        def crossing(start, end):
+            geom, _ = construct_boundary(
+                {'ocean': self.path, 'ridges': path}, line_selections=lines,
+                sections=[{'line': 'front'}], joins=[], start=start, end=end,
+            )
+            self.assertEqual(geom['type'], 'MultiLineString')
+            return geom['coordinates']
+
+        east, west = crossing(first, last)
+        self.assertEqual([east[0][0], east[-1][0], west[0][0], west[-1][0]],
+                         [179.25, 180, -180, -179.25])
+        self.assertEqual(east[-1][1], west[0][1])
+        self.assertEqual(crossing(last, first), [west[::-1], east[::-1]])
+
+        # The same ridge can continue the boundary beyond the intersection.
+        geom, _ = construct_boundary(
+            {'ocean': self.path, 'ridges': path}, line_selections=lines,
+            sections=[{'line': 'front'}, {'line': 'west'}],
+            joins=[{'near': [-179., 0.]}], start=first, end={'line': 'west', 'vertex': 1},
+        )
+        self.assertEqual(geom['coordinates'], [east, [*west, [-179.25, 1.]]])
 
     def test_following_the_dateline_does_not_split_a_line(self):
         for points in [

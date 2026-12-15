@@ -599,36 +599,51 @@ type BoundaryGeometry = (
 )
 
 
-def geodesic_section(
-    first: tuple[float, float],
-    last: tuple[float, float],
-    max_step_m: float,
-    *,
-    standalone: bool,
-) -> tuple[LineString, LongitudeOrigin]:
-    """Sample a geodesic on a continuous longitude grid for planar trimming.
+def continuous_longitudes(
+    lines: Sequence[LineString | Divide],
+) -> tuple[Sequence[LineString | Divide], LongitudeOrigin]:
+    """Use one continuous longitude range for planar operations on these lines.
+
+    A source vertex at −179° and an ocean contour at 181° must meet before
+    we intersect or trim either line. Never move a break to Greenwich and
+    silently create a new segment across the globe.
 
     Args:
-        first: Starting WGS84 longitude and latitude in degrees.
-        last: Ending WGS84 longitude and latitude in degrees.
-        max_step_m: Maximum spacing between samples in metres.
-        standalone: Whether the connector is the only section and uses no terrain.
+        lines: Selected lines, sampled connectors or native divide graphs.
 
     Returns:
-        The sampled line and the western edge of its longitude grid in degrees.
+        Lines in their original order and the western edge in degrees.
 
     Raises:
-        ValueError: A crossing would put the connector on a different grid
-            from the other sections or terrain.
+        ValueError: The lines cannot share a continuous working grid.
     """
-    points = geodesic(first, last, max_step_m)
-    if abs(first[0] - last[0]) <= 180:
-        return LineString(points), -180
-    if not standalone:
-        raise ValueError(
-            'a date-line geodesic requires a single section without terrain'
-        )
-    return LineString([(longitude_in_range(x, 0), y) for x, y in points]), 0
+    # Two separate lines may end at +180 and -180 without either one
+    # jumping across the date line. They share the same meridian.
+    west, east = 180.0, -180.0
+    for line in lines:
+        if isinstance(line, Divide):
+            continue
+        low, _, high, _ = line.bounds
+        west, east = min(west, low), max(east, high)
+        if east > 180 or (west == -180 and east == 180):
+            break
+        if high - low > 180 and np.any(
+            np.abs(np.diff(get_coordinates(line)[:, 0])) > 180
+        ):
+            break
+    else:
+        return lines, -180
+    shifted: list[LineString | Divide] = []
+    for line in lines:
+        if isinstance(line, Divide):
+            raise ValueError('a native terrain divide requires signed longitudes')
+        xy = get_coordinates(line)
+        x = xy[:, 0]
+        x[x < 0] += 360
+        if np.any(np.abs(np.diff(x)) > 180):
+            raise ValueError('a date-line boundary cannot also cross Greenwich')
+        shifted.append(LineString(xy))
+    return shifted, 0
 
 
 def _split_dateline(
@@ -732,6 +747,8 @@ def assemble_boundary_line(
             start_distance = section.project(Point(first.point))
             end_distance = section.project(Point(last.point))
             through = arc_points.get(index) if arc_points else None
+            if through is not None and longitude_origin == 0:
+                through = (longitude_in_range(through[0], 0), through[1])
             cut = (
                 substring(section, start_distance, end_distance)
                 if through is None

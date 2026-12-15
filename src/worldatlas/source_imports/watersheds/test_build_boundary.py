@@ -328,20 +328,38 @@ class ConstructionTests(unittest.TestCase):
             'type': 'LineString', 'coordinates': [[180., 0.], [179.99, 0.]],
         })
 
-    def test_date_line_connector_rejects_mixed_sections_and_terrain(self):
+    def test_date_line_connector_rejects_native_drainage_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
             start, end = {'point': [179.9, 0.]}, {'point': [-179.9, 0.]}
             connector = {'geodesic': {'start': start, 'end': end, 'max_step_m': 5000.}}
             recipe.update(sections=[connector], joins=[], start=start, end=end)
-            with self.assertRaisesRegex(ValueError, 'single section without terrain'):
+            with self.assertRaisesRegex(ValueError, 'terrain drainage'):
                 build_fixture(recipe, files)
-            del recipe['terrains'], recipe['drainage']
-            recipe.update(
-                sections=[connector, {'line': 'after'}], joins=[{'near': end['point']}],
+
+    def test_mixed_sections_cross_the_date_line_at_a_geodesic(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'coasts.json'
+            path.write_text(json.dumps({'features': [{'geometry': {
+                'type': 'LineString', 'coordinates': coords,
+            }} for coords in ([[179, 1], [179.5, 0]], [[-179.5, 0], [-179, 1]])]}))
+            start = {'line': 'east', 'vertex': 1}
+            end = {'line': 'west', 'vertex': 0}
+            geometry, report = construct_boundary(
+                {'coasts': path},
+                line_selections={name: {'source': 'coasts', 'geojson_feature': n}
+                                 for n, name in enumerate(('east', 'west'))},
+                sections=[{'line': 'east'}, {'geodesic': {
+                    'start': start, 'end': end, 'max_step_m': 150000.,
+                }}, {'line': 'west'}],
+                joins=[{'near': [179.5, 0]}, {'near': [-179.5, 0]}],
+                start={'line': 'east', 'vertex': 0},
+                end={'line': 'west', 'vertex': 1},
             )
-            with self.assertRaisesRegex(ValueError, 'single section without terrain'):
-                build_fixture(recipe, files)
+            self.assertEqual(report['joins'], [[179.5, 0], [-179.5, 0]])
+            self.assertEqual(geometry, {'type': 'MultiLineString', 'coordinates': [
+                [[179, 1], [179.5, 0], [180, 0]], [[-180, 0], [-179.5, 0], [-179, 1]],
+            ]})
 
     def test_unknown_boundary_section_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

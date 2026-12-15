@@ -83,7 +83,7 @@ To trace an ocean contour, point a source alias at an original [World Ocean Atla
 
 `depth_m` must match a published column. `level` uses the file's units. Omitting smoothing preserves missing samples. With smoothing, the Gaussian filter wraps in longitude and normalizes by the weight of valid samples. It bridges gaps only where that weight exceeds 10%. Inspect crossings near islands and coasts.
 
-Set `longitude_origin` to `-180` for a standard world grid or `0` for a continuous 0–360° grid across the date line. Keep `near` in standard WGS84. For origin `0`, use only ocean contours with that origin, plain line sections and vertex or intersection endpoints. The importer trims and joins in the continuous grid, then splits crossings into a WGS84 `MultiLineString` at ±180°. A line that touches or follows the date line splits only if it leaves on the opposite side. Recheck vertex indices if the grid, depth, level or smoothing changes.
+Set `longitude_origin` to `-180` for a standard world grid or `0` to trace an ocean contour continuously across the date line. This setting controls the source raster. Keep coordinate hints in standard WGS84. Recheck vertex indices if the grid, depth, level or smoothing changes.
 
 Optional `evidence_sources` is a list of catalog source-ID strings supporting geographic review. They are linked to the boundary but are not downloaded during construction. Files read by the calculation belong in `sources`.
 
@@ -139,7 +139,13 @@ To end a terrain divide where it meets another line, use an endpoint such as `{"
 
 An explicit point endpoint cuts its source line at the nearest position and retains the exact chosen endpoint coordinate. Use a geodesic section for a deliberate connection between separated source sections.
 
-For a geodesic crossing the date line, import the connector as a separate boundary with one `geodesic` section and no terrain. Use the same source selectors for the section and boundary endpoints. The importer follows the short route and saves the crossing as two line parts that meet at the same latitude on +180° and −180°.
+### Crossing the date line
+
+Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
+
+The constructor aligns source lines and geodesic connectors before intersecting and trimming them. It splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°. Opposite signs at the same latitude meet directly. A real gap still needs a justified connector.
+
+Use a single continuous longitude range for each construction. A source that also crosses Greenwich needs a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
 
 ## Code and tests
 
