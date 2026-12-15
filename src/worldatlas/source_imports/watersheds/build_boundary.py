@@ -21,7 +21,7 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
 from worldatlas.geodesy.wgs84 import (
-    LongitudeOrigin,
+    geodesic,
     geodesic_distance,
     longitude_in_range,
 )
@@ -41,7 +41,7 @@ from worldatlas.source_imports.watersheds.boundary import (
     cell_containing_point,
     choose_intersection_join,
     connect_divide_to_stream_head,
-    geodesic_section,
+    continuous_longitudes,
 )
 from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.drainage import (
@@ -362,49 +362,6 @@ def runtime_versions() -> WatershedRuntime:
     }
 
 
-def _longitude_origin(
-    line_selections: Mapping[str, SourceLine],
-    sections: Sequence[BoundarySection],
-    start: BoundaryPoint,
-    end: BoundaryPoint,
-    terrains: Mapping[str, TerrainSettings] | None,
-) -> LongitudeOrigin:
-    """Check that all inputs share one longitude range before selecting joins.
-
-    Args:
-        line_selections: Source lines and their coordinate settings.
-        sections: Ordered boundary sections.
-        start: First endpoint selector.
-        end: Last endpoint selector.
-        terrains: Terrain settings, which use standard longitudes.
-
-    Returns:
-        Western edge of the longitude grid in degrees.
-    """
-    origins = {
-        line['woa_contour']['longitude_origin'] if 'woa_contour' in line else -180
-        for line in line_selections.values()
-    }
-    if 0 not in origins:
-        return -180
-    if (
-        -180 in origins
-        or terrains
-        or any(
-            'line' not in section or 'arc_through' in section for section in sections
-        )
-        or any(
-            'vertex' not in point and 'intersection' not in point
-            for point in (start, end)
-        )
-    ):
-        raise ValueError(
-            '0–360 contours require only matching contour lines '
-            'and vertex or intersection endpoints'
-        )
-    return 0
-
-
 def construct_boundary(
     files: Mapping[str, Path],
     *,
@@ -441,7 +398,6 @@ def construct_boundary(
     """
     started = time.monotonic()
     sources = Sources(files)
-    origin = _longitude_origin(line_selections, sections, start, end, terrains)
     lines = sources.read_source_lines(line_selections)
     details: BoundaryDetails = {
         'terrain': {},
@@ -495,7 +451,6 @@ def construct_boundary(
         start,
         end,
         details,
-        origin,
     )
     followed_source_line = (
         shapely.union_all(followed_sources) if followed_sources else None
@@ -992,7 +947,6 @@ def _assemble_sections(
     start: BoundaryPoint,
     end: BoundaryPoint,
     report: BoundaryDetails,
-    longitude_origin: LongitudeOrigin,
 ) -> tuple[BoundaryGeometry, list[LineString], list[Join]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
@@ -1006,7 +960,6 @@ def _assemble_sections(
         start: Selection for the first boundary point.
         end: Selection for the last boundary point.
         report: Report holding stream-head details and receiving geodesic details.
-        longitude_origin: Western edge of the line coordinate range in degrees.
 
     Returns:
         The joined GeoJSON line, stretches that follow a source line, and
@@ -1072,13 +1025,9 @@ def _assemble_sections(
             choice = section['geodesic']
             first = cast(tuple[float, float], resolve_section_point(choice['start']))
             last = cast(tuple[float, float], resolve_section_point(choice['end']))
-            connector, longitude_origin = geodesic_section(
-                first,
-                last,
-                choice['max_step_m'],
-                standalone=len(sections) == 1 and not divides,
+            section_lines.append(
+                LineString(geodesic(first, last, choice['max_step_m']))
             )
-            section_lines.append(connector)
             report.setdefault('connectors', {})[str(index)] = {
                 'start': list(first),
                 'end': list(last),
@@ -1090,13 +1039,16 @@ def _assemble_sections(
         raise ValueError(
             'one geographic join selection is required between adjacent sections'
         )
+    continuous, longitude_origin = continuous_longitudes(section_lines)
+    if longitude_origin == 0 and divides:
+        raise ValueError('terrain drainage checks require signed longitudes')
     # Turn each nearby hint into a real intersection before trimming the lines.
     chosen_joins = [
         choose_intersection_join(a, b, choice['near'])
-        for (a, b), choice in zip(pairwise(section_lines), joins, strict=True)
+        for (a, b), choice in zip(pairwise(continuous), joins, strict=True)
     ]
     geometry, followed_sources = assemble_boundary_line(
-        section_lines,
+        continuous,
         chosen_joins,
         resolve_section_point(start, retain_join=True),
         resolve_section_point(end, retain_join=True),

@@ -17,6 +17,7 @@ from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, validate_geometry
+from worldatlas.geodesy.wgs84 import longitude_in_range
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
@@ -25,7 +26,10 @@ from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
 )
-from worldatlas.source_imports.watersheds.boundary import choose_intersection_join
+from worldatlas.source_imports.watersheds.boundary import (
+    choose_intersection_join,
+    continuous_longitudes,
+)
 from worldatlas.source_imports.watersheds.contours import (
     OceanContourSettings,
     trace_elevation_contour,
@@ -461,7 +465,7 @@ class Sources:
             if not 0 <= vertex < len(coordinates):
                 raise ValueError(f'vertex {vertex} is out of range for line {name!r}')
             longitude, latitude = coordinates[vertex]
-            return longitude, latitude
+            return longitude_in_range(longitude, -180), latitude
         if 'node' in specification:
             source, node = specification['source'], str(specification['node'])
             path = self.files[source]
@@ -477,10 +481,11 @@ class Sources:
             first, second = specification['intersection']
             # When a river meets a coastline twice, near tells us which
             # of the two meeting points the recipe intends to use.
+            (left, right), _ = continuous_longitudes((lines[first], lines[second]))
             longitude, latitude = choose_intersection_join(
-                lines[first], lines[second], specification['near']
+                left, right, specification['near']
             ).point
-            return longitude, latitude
+            return longitude_in_range(longitude, -180), latitude
         raise ValueError('unknown source point selection')
 
     def read_source_lines(
