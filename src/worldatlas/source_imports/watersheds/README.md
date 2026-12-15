@@ -143,9 +143,9 @@ An explicit point endpoint cuts its source line at the nearest position and reta
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns source lines and geodesic connectors before intersecting and trimming them. It splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°. Opposite signs at the same latitude meet directly. A real gap still needs a justified connector.
+The constructor aligns source lines and geodesic connectors before intersecting and trimming them. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. A real gap still needs a justified connector. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
 
-Use a single continuous longitude range for each construction. A source that also crosses Greenwich needs a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
+Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
 
 ## Code and tests
 

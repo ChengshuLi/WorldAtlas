@@ -601,55 +601,87 @@ type BoundaryGeometry = (
 
 def continuous_longitudes(
     lines: Sequence[LineString | Divide],
-    *,
-    points: Sequence[Sequence[float] | Join] = (),
 ) -> tuple[Sequence[LineString | Divide], LongitudeOrigin]:
-    """Use one continuous longitude range for planar operations on these lines.
+    """Find one continuous longitude range for intersections and trimming.
 
-    A source vertex at −179° and an ocean contour at 181° must meet before
-    we intersect or trim either line. Never move a break to Greenwich and
-    silently create a new segment across the globe.
+    Prefer signed longitudes. For a crossing at 180°, try the 0–360° grid
+    instead. A line can touch or follow a grid edge from either side, so
+    try both representations of that meridian before changing grids.
 
     Args:
         lines: Selected lines, sampled connectors or native divide graphs.
-        points: Endpoints and arc hints used to trim these lines.
 
     Returns:
-        Lines in their original order and the western edge in degrees.
+        Lines in source order and the western edge of the working grid.
 
     Raises:
         ValueError: The lines cannot share a continuous working grid.
     """
-    # An intersection may resolve to +180 even when the only section
-    # being trimmed ends at -180. Both must use the same meridian.
-    west, east = 180.0, -180.0
-    for point in points:
-        x = point.point[0] if isinstance(point, Join) else point[0]
-        west, east = min(west, x), max(east, x)
+    for origin in (-180, 0):
+        for edge in (origin, origin + 360):
+            aligned = _lines_on_grid(lines, origin, edge)
+            if aligned is not None:
+                return aligned, origin
+    raise ValueError('a date-line boundary cannot also cross Greenwich')
+
+
+def _lines_on_grid(
+    lines: Sequence[LineString | Divide], origin: LongitudeOrigin, edge: int
+) -> list[LineString | Divide] | None:
+    """Align all source vertices without changing the path between them.
+
+    Args:
+        lines: Original source lines and native divide graphs.
+        origin: Western edge of the grid in degrees.
+        edge: Common longitude for vertices on either edge of the grid.
+
+    Returns:
+        Aligned lines, or None if a segment would jump across the grid.
+    """
+    aligned: list[LineString | Divide] = []
     for line in lines:
         if isinstance(line, Divide):
+            if origin == 0:
+                raise ValueError('a native terrain divide requires signed longitudes')
+            aligned.append(line)
             continue
         low, _, high, _ = line.bounds
-        west, east = min(west, low), max(east, high)
-        if east > 180 or (west == -180 and east == 180):
-            break
-        if high - low > 180 and np.any(
-            np.abs(np.diff(get_coordinates(line)[:, 0])) > 180
-        ):
-            break
-    else:
-        return lines, -180
-    shifted: list[LineString | Divide] = []
-    for line in lines:
-        if isinstance(line, Divide):
-            raise ValueError('a native terrain divide requires signed longitudes')
+        if origin < low and high < origin + 360 and high - low <= 180:
+            aligned.append(line)
+            continue
         xy = get_coordinates(line)
-        longitudes = xy[:, 0]
-        longitudes[longitudes < 0] += 360
-        if np.any(np.abs(np.diff(longitudes)) > 180):
-            raise ValueError('a date-line boundary cannot also cross Greenwich')
-        shifted.append(LineString(xy))
-    return shifted, 0
+        x = xy[:, 0]
+        x[x < origin] += 360
+        x[x > origin + 360] -= 360
+        x[(x == origin) | (x == origin + 360)] = edge
+        if np.any(np.abs(np.diff(x)) > 180):
+            return None
+        aligned.append(LineString(xy))
+    return aligned
+
+
+def _point_on_grid(
+    point: Sequence[float], section: LineString | Divide, origin: LongitudeOrigin
+) -> tuple[float, float]:
+    """Use the same representation of a meridian as the line being trimmed.
+
+    Args:
+        point: Source endpoint or arc hint as longitude and latitude.
+        section: Line or divide in the working grid.
+        origin: Western edge of that grid in degrees.
+
+    Returns:
+        Longitude and latitude on the section's side of the grid edge.
+    """
+    x = longitude_in_range(point[0], origin)
+    if isinstance(section, LineString) and x in (origin, origin + 360):
+        # An arc hint can lie just off the line. Use the closer copy of
+        # the meridian for the same planar projection used when trimming.
+        x = min(
+            (origin, origin + 360),
+            key=lambda edge: section.distance(Point(edge, point[1])),
+        )
+    return x, point[1]
 
 
 def _split_dateline(
@@ -733,17 +765,17 @@ def assemble_boundary_line(
     """
     if not sections or len(joins) != len(sections) - 1:
         raise ValueError('one join is required between each pair of sections')
-    # Intersections are already on the working grid. Source endpoints can
-    # still use signed longitudes even when the line runs from 179° to 181°.
-    ends: list[Join] = []
-    for endpoint in (start, *joins, end):
-        if isinstance(endpoint, Join):
-            ends.append(endpoint)
-        else:
-            x, y = endpoint
-            if longitude_origin == 0:
-                x = longitude_in_range(x, 0)
-            ends.append(Join((x, y)))
+    # Interior joins were computed on this grid. Endpoints can come from
+    # a different pair of source lines or a named vertex on another grid.
+    ends = [
+        start
+        if isinstance(start, Join)
+        else Join(_point_on_grid(start, sections[0], longitude_origin)),
+        *joins,
+        end
+        if isinstance(end, Join)
+        else Join(_point_on_grid(end, sections[-1], longitude_origin)),
+    ]
     coordinates, followed_sources = [], []
     for index, section in enumerate(sections):
         first, last = ends[index], ends[index + 1]
@@ -753,8 +785,8 @@ def assemble_boundary_line(
             start_distance = section.project(Point(first.point))
             end_distance = section.project(Point(last.point))
             through = arc_points.get(index) if arc_points else None
-            if through is not None and longitude_origin == 0:
-                through = (longitude_in_range(through[0], 0), through[1])
+            if through is not None:
+                through = _point_on_grid(through, section, longitude_origin)
             cut = (
                 substring(section, start_distance, end_distance)
                 if through is None

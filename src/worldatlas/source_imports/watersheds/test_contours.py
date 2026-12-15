@@ -111,6 +111,30 @@ class OceanTests(unittest.TestCase):
             with self.subTest(error), self.assertRaisesRegex(ValueError, error):
                 self.write(data, title).read_source_lines({'x': selector(100)})
 
+    def test_greenwich_endpoint_matches_on_both_ocean_grids(self):
+        for side in (-1, 1):
+            self.write(''.join(f'{lat},{side * lon},{v}\n' for lat, v in [(-.5, 2), (.5, 8)]
+                               for lon in (.5, 1.5, 2.5)))
+            files = {'ocean': self.path}
+            results = []
+            for origin in (-180, 0):
+                lines = {'front': selector(west=origin, near=(side, 0.))}
+                source = Sources(files).read_source_lines(lines)['front']
+                first = {'line': 'front', 'vertex': 0}
+                last = {'line': 'front', 'vertex': len(source.coords) - 1}
+                for start, end in [(first, last), (last, first)]:
+                    geom, _ = construct_boundary(
+                        files, line_selections=lines, sections=[{'line': 'front'}],
+                        joins=[], start=start, end=end,
+                    )
+                    self.assertEqual(geom['type'], 'LineString')
+                    results.append(geom['coordinates'])
+            forward, reverse, wrapped, wrapped_reverse = results
+            self.assertEqual(forward, wrapped)
+            self.assertEqual(reverse, wrapped_reverse)
+            self.assertEqual(forward, reverse[::-1])
+            self.assertEqual({forward[0][0], forward[-1][0]}, {0., side * 3.})
+
     def test_one_wrapped_contour_between_signed_vector_intersections(self):
         self.write(''.join(f'{lat},{lon},{v}\n' for lat, v in [(-.5, 2), (.5, 8)]
                            for lon in (178.5, 179.5, -179.5, -178.5)))
