@@ -20,7 +20,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 1. **Match the geography.** Choose a name that describes the area the division actually covers. Check what it includes and leaves out.
 2. **Prefer established usage.** Use the conventional geographic name when it fits the extent. Follow established usage for directional terms.
-3. **Make each name clear and unambiguous on its own.** Read it in a worldwide list at the same level with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort.
+3. **Make each name clear and unambiguous on its own.** Read it in a worldwide list at the same level with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. When integrating workers’ divisions, Main checks the combined worldwide list at each level for duplicate or ambiguous names.
 4. **Keep it short.** Choose the shortest name that meets the first three principles.
 
 ### Subdivision recipe
