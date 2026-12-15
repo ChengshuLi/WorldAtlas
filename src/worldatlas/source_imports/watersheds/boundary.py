@@ -601,6 +601,8 @@ type BoundaryGeometry = (
 
 def continuous_longitudes(
     lines: Sequence[LineString | Divide],
+    *,
+    points: Sequence[Sequence[float] | Join] = (),
 ) -> tuple[Sequence[LineString | Divide], LongitudeOrigin]:
     """Use one continuous longitude range for planar operations on these lines.
 
@@ -610,6 +612,7 @@ def continuous_longitudes(
 
     Args:
         lines: Selected lines, sampled connectors or native divide graphs.
+        points: Endpoints and arc hints used to trim these lines.
 
     Returns:
         Lines in their original order and the western edge in degrees.
@@ -617,9 +620,12 @@ def continuous_longitudes(
     Raises:
         ValueError: The lines cannot share a continuous working grid.
     """
-    # Two separate lines may end at +180 and -180 without either one
-    # jumping across the date line. They share the same meridian.
+    # An intersection may resolve to +180 even when the only section
+    # being trimmed ends at -180. Both must use the same meridian.
     west, east = 180.0, -180.0
+    for point in points:
+        x = point.point[0] if isinstance(point, Join) else point[0]
+        west, east = min(west, x), max(east, x)
     for line in lines:
         if isinstance(line, Divide):
             continue
@@ -638,9 +644,9 @@ def continuous_longitudes(
         if isinstance(line, Divide):
             raise ValueError('a native terrain divide requires signed longitudes')
         xy = get_coordinates(line)
-        x = xy[:, 0]
-        x[x < 0] += 360
-        if np.any(np.abs(np.diff(x)) > 180):
+        longitudes = xy[:, 0]
+        longitudes[longitudes < 0] += 360
+        if np.any(np.abs(np.diff(longitudes)) > 180):
             raise ValueError('a date-line boundary cannot also cross Greenwich')
         shifted.append(LineString(xy))
     return shifted, 0

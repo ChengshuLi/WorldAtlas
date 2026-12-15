@@ -1039,7 +1039,11 @@ def _assemble_sections(
         raise ValueError(
             'one geographic join selection is required between adjacent sections'
         )
-    continuous, longitude_origin = continuous_longitudes(section_lines)
+    first_endpoint = resolve_section_point(start, retain_join=True)
+    last_endpoint = resolve_section_point(end, retain_join=True)
+    continuous, longitude_origin = continuous_longitudes(
+        section_lines, points=(first_endpoint, last_endpoint, *arc_points.values())
+    )
     if longitude_origin == 0 and divides:
         raise ValueError('terrain drainage checks require signed longitudes')
     # Turn each nearby hint into a real intersection before trimming the lines.
@@ -1050,8 +1054,8 @@ def _assemble_sections(
     geometry, followed_sources = assemble_boundary_line(
         continuous,
         chosen_joins,
-        resolve_section_point(start, retain_join=True),
-        resolve_section_point(end, retain_join=True),
+        first_endpoint,
+        last_endpoint,
         waypoints=waypoints,
         arc_points=arc_points,
         connections=report['connections'],

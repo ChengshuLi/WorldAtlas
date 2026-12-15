@@ -328,6 +328,27 @@ class ConstructionTests(unittest.TestCase):
             'type': 'LineString', 'coordinates': [[180., 0.], [179.99, 0.]],
         })
 
+    def test_date_line_intersection_can_trim_either_source_line(self):
+        # Only one of the intersecting lines is used as a section.
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'ridges.json'
+            ridges = [[[179, 1], [180, 0]], [[-179, -1], [-180, 0]]]
+            path.write_text(json.dumps({'features': [{'geometry': {
+                'type': 'LineString', 'coordinates': coords,
+            }} for coords in ridges]}))
+            lines = {name: {'source': 'ridges', 'geojson_feature': i}
+                     for i, name in enumerate(('east', 'west'))}
+            contact = {'intersection': ['east', 'west'], 'near': [-180, 0]}
+            for name, ridge in zip(lines, ridges, strict=True):
+                tip = {'line': name, 'vertex': 0}
+                for start, end, expected in [(tip, contact, ridge), (contact, tip, ridge[::-1])]:
+                    with self.subTest(name=name, start=start):
+                        geometry, _ = construct_boundary(
+                            {'ridges': path}, line_selections=lines,
+                            sections=[{'line': name}], joins=[], start=start, end=end,
+                        )
+                        self.assertEqual(geometry, {'type': 'LineString', 'coordinates': expected})
+
     def test_date_line_connector_rejects_native_drainage_checks(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
