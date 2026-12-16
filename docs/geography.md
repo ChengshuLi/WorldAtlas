@@ -112,15 +112,18 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    PYTHONPATH=src "$work/runtime/env/bin/python" "$work/analysis/tools/division-review/build.py" RUN
    ```
 
-   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified.
+   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** shows the available audits. A missing audit file leaves that check unverified.
 
-4. **Visually inspect the rendered maps yourself.** Open the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including where no check fired. For mainland cuts, use the shared tool to render the viewer’s boundary lines and ownership colors over shaded elevation. Inspect the overview and each overlapping view.
+   The viewer automatically screens shared land edges using only Copernicus elevations and the ownership grid. Review the highlighted stretches from the first build. Look for split high or low ground, short climbs or dips, and departures from nearby ridges, valleys or steep slopes. Check the reported coverage. A crossing may be intentional, and a quiet stretch may still be misplaced.
+
+4. **Visually inspect the rendered maps yourself.** Open the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including where no check fired. For mainland cuts, use the shared tool to render the viewer’s boundary lines and ownership colors over shaded elevation. The first command renders the whole route in overlapping views. The second renders both scales for every terrain flag.
 
    ```sh
    node "$work/analysis/tools/division-review/terrain.cjs" WORKER PARENT_ID
+   node "$work/analysis/tools/division-review/terrain.cjs" WORKER PARENT_ID checks
    ```
 
-5. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view. For land, append `LONGITUDE LATITUDE` to the command above to render both. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
+5. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view. For any other land location, replace `checks` with `LONGITUDE LATITUDE` to render both views. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
 
 6. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
 
