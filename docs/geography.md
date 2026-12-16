@@ -10,7 +10,7 @@ Work through three phases. Each can take several passes. Number passes consecuti
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
-2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
+2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. From the first draft, overlay every proposed mainland boundary on shaded elevation to see which summits, ridges, plateaus and valley floors it splits. Use the recipe below to build the first complete division.
 
 3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
 
@@ -45,11 +45,13 @@ A **dataset** is a published product. A **source** is one exact file from that p
 
 1. **Reuse cataloged data.** Read [the dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task, then search as needed. Check your branch for an existing feature or recipe. Before downloading from the publisher, [search the file catalog on Neon `main`](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Use `worldatlas-register-source --reuse SOURCE_ID` for a matching file. Otherwise, [register the original file](../src/worldatlas/source_assets/README.md#register-a-new-file) before a saved import. Both commands copy the file record to your branch. If no dataset fits, ask Main to register it and sync the registry across active branches.
 
-2. **Prove each exception.** Start with the default source and edition listed in the table below. For each exception, name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
+2. **Match the source to the feature.** Use the default source and edition below for each job. Keep a published landform edge, drainage divide or river channel where it defines the boundary, even if a nearby slope is steeper. Prefer a [terrain contour](../src/worldatlas/source_imports/watersheds/README.md#construction-settings) where a consistent elevation marks the transition.
 
-3. **Compare complete routes.** Before recommending a boundary, look for competing routes in the default sources. Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain the geographic convention through gradual transitions.
+3. **Prove each exception.** Name the default and show why the alternative fits the same stretch substantially better. If the default lacks coverage, document the gap and check the primary source that defines the feature against the physical grid. Limit the exception to the area the evidence supports.
 
-4. **Justify each calculated connector.** First look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. For each one, explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
+4. **Compare complete routes.** Before recommending a boundary, look for competing routes in the default sources. Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain the geographic convention through gradual transitions.
+
+5. **Justify each calculated connector.** First look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. For each one, explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
 
 ### Default sources
 
@@ -90,7 +92,11 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Preview before building.** Compare alternatives side by side over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits. Two routes can both pass coverage and connectivity checks while dividing the landscape very differently. Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
+1. **Preview before building.** Compare complete routes side by side over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits.
+
+   For elevation contours, try nearby heights and vary smoothing separately. If the route jumps to another slope, cuts across a drainage divide or moves a whole landform between regions, check independent evidence such as mapped rivers or mountain outlines. Keep the contour only if that evidence supports the choice.
+
+   Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
 
 2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
    - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
@@ -108,9 +114,13 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
    Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified.
 
-4. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
+4. **Visually inspect the rendered maps yourself.** Open the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including where no check fired. For mainland cuts, use the shared tool to render the viewer’s boundary lines and ownership colors over shaded elevation. Inspect the overview and each overlapping view.
 
-5. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
+   ```sh
+   node "$work/analysis/tools/division-review/terrain.cjs" WORKER PARENT_ID
+   ```
+
+5. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view. For land, append `LONGITUDE LATITUDE` to the command above to render both. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
 
 6. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
 
