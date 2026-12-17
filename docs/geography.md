@@ -92,9 +92,9 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 1. **Build the division.** Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Start visual review with the first completed ownership grid.
 
-2. **Run mainland and island audits where applicable.** Follow `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md`. Save results in the current pass’s review folder. Ask Main to add recurring checks to the shared tools.
+2. **Run mainland and island audits where applicable.** Follow `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md`. Save audit results under `WorldAtlas-work/analysis/workers/<worker>/<parent_id>/review-<pass>/`. Ask Main to add recurring checks to the shared tools.
 
-3. **Regenerate the review page after each completed build.** Follow `WorldAtlas-work/analysis/tools/division-review/README.md` for the commands, check details and limitations. Include `notes.json` for every initial division and refinement pass, even when there are no annotations. Keep experimental builds separate. The viewer runs the applicable terrain, water and previously reviewed location checks automatically.
+3. **Regenerate the review page after each completed build.** Follow `WorldAtlas-work/analysis/tools/division-review/README.md` for the commands, check details and limitations. Save `notes.json` in the pass’s review folder for every initial division and refinement pass, even when there are no annotations. Keep experimental builds separate. The viewer runs the applicable terrain, water and previously reviewed location checks automatically.
 
    Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. Confirm the pass and run in **Build info**, inspect each rule and use **Compare** to review changes. Open **Checks** for findings and coverage. A missing audit leaves that check unverified.
 
