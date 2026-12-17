@@ -90,29 +90,26 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Preview before building.** Compare alternatives side by side over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits. Two routes can both pass coverage and connectivity checks while dividing the landscape very differently. Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
+1. **Build the division.** Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Start visual review with the first completed ownership grid.
 
-2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` in the local workspace for commands. Run the applicable checks before writing additional diagnostics.
-   - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
-   - **Island anchors.** Use `islands.py --test-anchor FEATURE_ID` when a single unscoped `nearest_land` rule assigns whole components and another eligible reference shore remains. Test all anchors in one run by repeating `--test-anchor`. Reuse previous audit results when changes cannot affect island assignments. For each explicit anchor, check which child would receive the island without its explicit assignment and which other islands depend on its shore. For scoped rules, replay the comparison within each rule’s scope.
-   - **Island groups.** Inspect flagged cases with `island_views.py`. Keep islands whole unless a physical boundary justifies a split at this scale. One mapped island can span several grid components. Check satellites against independent evidence of group membership and compare competing shore distances.
+2. **Run mainland and island audits where applicable.** Follow `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md`. Give each tool the completed run. It finds the worker, parent and pass, saves the results and prints the review folder. Ask Main to add recurring checks to the shared tools.
 
-3. **Regenerate your review page.** For every completed initial division or refinement pass, save `WorldAtlas-work/analysis/workers/<worker>/<parent_id>/review-<pass>/notes.json` beside the audits. Write `{}` if there are no annotations. Use `labels` for feature names and `segments` for source decisions keyed by feature ID and one-based segment number. Give every exception its job ID and a justification. See `WorldAtlas-work/analysis/tools/division-review/README.md` for the format.
+3. **Regenerate the review page for each pass.** Give the viewer the same run. Follow `WorldAtlas-work/analysis/tools/division-review/README.md` for commands, check details and limitations. Include `notes.json` in the review folder even when there are no annotations. Keep experiments separate. The viewer loads matching audits and runs the applicable terrain, water and previously reviewed location checks automatically.
 
-   Run the shared viewer from the WorldAtlas checkout. Replace `RUN` with the completed run directory or its name under `runs/`. The viewer finds the notes automatically from the parent and `pass-<N>` in the run name. Give the previous verified run first if the page does not yet contain it. Keep experimental builds separate.
+   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. Confirm the pass and run in **Build info**, inspect each rule and use **Compare** to review changes. Open **Checks** for findings and coverage. A missing audit leaves that check unverified.
 
-   ```sh
-   work=../WorldAtlas-work
-   PYTHONPATH=src "$work/runtime/env/bin/python" "$work/analysis/tools/division-review/build.py" RUN
-   ```
+4. **Inspect the whole map yourself.** Open the rendered images and follow every boundary, including stretches with no warnings. Viewer findings are advisory. Check each applicable item.
 
-   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. This one page covers all your parents. For each updated parent, verify that the displayed pass number and the run name in **Build info** match the latest completed build. Inspect each applicable rule. **Compare** links the two map views. **Checks** opens findings from matching mainland and island audits. A missing audit file leaves that check unverified.
+   - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
+   - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
+   - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For scoped rules, replay each scope separately.
+   - **Island groups.** Check membership and competing shore distances independently. One mapped island can span several grid components. Keep it whole unless geography justifies a split at this scale.
+   - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
+   - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
 
-4. **Visually inspect the rendered maps yourself.** Use your multimodal capabilities to open and examine the images. Generating maps or reading numerical diagnostics alone does not count as visual review. Examine the whole parent, then follow every boundary looking for coarse straight runs, sharp turns and misplaced crossings, including in areas the automated checks missed.
+5. **Inspect each suspect area at two scales.** For every flag and anything suspicious you spot yourself, compare a native-grid close-up with a wider view showing ownership, the source line and relief. Keep the assignment when the geography explains it. If a river or shore looks misplaced, check [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download). A low reading alone cannot rule out a narrow or vegetated channel.
 
-5. **Inspect each suspect area at two scales.** For every flagged or visually suspicious area, open a native-grid close-up and a wider view with ownership colors, the exact source boundary and terrain relief. Compare both sides with the intended physical feature. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel. Look for similar issues across the parent.
-
-6. **Fix the cause and rebuild.** Group confirmed errors by cause and correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
+6. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Compare complete alternatives before rebuilding. For contours, vary height and smoothing separately and check unstable routes against independent evidence. Correct the source line or reference set. Never patch individual cells. Visually compare the same views before and after each fix.
 
 7. **Check for regressions.** Compare every build with the official parent. Verify that the children exactly cover the parent, the physical grid is unchanged and ownership outside the parent is preserved. When a previous verified pass exists, also compare every changed cell against it. Count land and water changes separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
@@ -137,4 +134,4 @@ Keep the details in the viewer. Do not write a separate report.
 
 ---
 
-**Hand off to Main.** Resolve material findings, pass all checks and verify Neon records and source links against the frozen selection. Send Main the pass number, parent ID, official base, run path and selection and map checksums. Main runs the same viewer with `--combine`, checks the displayed passes against the handoffs and independently reviews the combined page before integration.
+**Hand off to Main.** Complete the build and regression checks, resolve confirmed geographic errors and verify Neon records and source links against the frozen selection. Reviewed warnings may remain when the geography supports the result. Send Main the pass number, parent ID, official base, run path and selection and map checksums. Main runs the same viewer with `--combine`, checks the displayed passes against the handoffs and independently reviews the combined page before integration.
