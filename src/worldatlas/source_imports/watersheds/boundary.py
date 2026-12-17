@@ -848,8 +848,7 @@ def cell_containing_point(
     x, y = Transformer.from_crs(4326, grid.crs, always_xy=True).transform(
         longitude, latitude, errcheck=True
     )
-    left, a, _, top, _, e = grid.transform
-    row, column = math.floor((y - top) / e), math.floor((x - left) / a)
+    row, column = grid.cell_indices(x, y)
     if not (
         0 <= row < grid.elevation.shape[0] and 0 <= column < grid.elevation.shape[1]
     ):
