@@ -133,6 +133,98 @@ class TerrainTests(unittest.TestCase):
         grid = prepare_elevation_grid([first, second], [0, 0, 4, 2])
         np.testing.assert_array_equal(grid.elevation, [[1, 2, 5, 6], [3, 4, 7, 8]])
 
+    def test_point_grid_tiles_meet_at_independently_rounded_origins(self):
+        """Read both sides of a seam, including crops starting or ending on it."""
+        step = 1 / 3600
+        half = step / 2
+        heights = np.arange(3600)
+        for horizontal in (True, False):
+            values = heights[None, :] if horizontal else heights[:, None]
+            tiles = []
+            for i in range(2):
+                x, y = (32 + i, 3) if horizontal else (33, 4 - i)
+                transform = (x - half, step, 0, y + half, 0, -step)
+                tiles.append(self.raster(f'tile-{i}.tif', values, transform))
+
+            seam = 33 - half if horizontal else 3 + half
+            direction = 1 if horizontal else -1
+            before = np.nextafter(seam, -direction * np.inf)
+            after = np.nextafter(seam, direction * np.inf)
+            start = seam - direction * half
+            stop = seam + direction * half
+            for lo, hi, expected in (
+                (start, stop, [3599, 0]),
+                (seam, stop, [0]),
+                (before, stop, [3599, 0]),
+                (after, stop, [0]),
+                (start, seam, [3599]),
+                (start, before, [3599]),
+                (start, after, [3599, 0]),
+            ):
+                bounds = ((lo, 3 - half / 2, hi, 3) if horizontal
+                          else (33, hi, 33 + half / 2, lo))
+                with self.subTest(horizontal=horizontal, bounds=bounds):
+                    forward = prepare_elevation_grid(tiles, bounds)
+                    reverse = prepare_elevation_grid(tiles[::-1], bounds)
+                    self.assertEqual(forward.transform, reverse.transform)
+                    self.assertEqual(forward.native_origin, reverse.native_origin)
+                    self.assertEqual(forward.window_offset, reverse.window_offset)
+                    np.testing.assert_array_equal(forward.elevation, reverse.elevation)
+                    np.testing.assert_array_equal(forward.elevation.ravel(), expected)
+                    if lo == seam:
+                        self.assertEqual(forward.transform[0 if horizontal else 3], seam)
+
+    def test_overlap_keeps_the_last_valid_sample_in_input_order(self):
+        west = self.raster('west.tif', [[1, 2, 3, 4]], (0, 1, 0, 1, 0, -1))
+        east = self.raster('east.tif', [[5, np.nan, 7, 8]], (1, 1, 0, 1, 0, -1))
+        bounds = (0, 0, 5, 1)
+        a = prepare_elevation_grid([west, east], bounds)
+        b = prepare_elevation_grid([east, west], bounds)
+        self.assertEqual(a.transform, b.transform)
+        np.testing.assert_array_equal(a.elevation, [[1, 5, 3, 7, 8]])
+        np.testing.assert_array_equal(b.elevation, [[1, 2, 3, 4, 8]])
+
+    def test_shift_of_either_point_tile_is_rejected(self):
+        """One floating-point step can disappear when adding the tile width."""
+        step = 1 / 3600
+        for tile in (0, 1):
+            for toward in (-np.inf, np.inf):
+                edges = [32 - step / 2, 33 - step / 2]
+                edges[tile] = np.nextafter(edges[tile], toward)
+                tiles = [
+                    self.raster(f'tile-{i}.tif', [[1]], (x, step, 0, 1, 0, -step))
+                    for i, x in enumerate(edges)
+                ]
+                for order in (tiles, tiles[::-1]):
+                    with self.subTest(tile=tile, toward=toward, order=order):
+                        with self.assertRaisesRegex(ValueError, 'not aligned'):
+                            read_native_elevation_crop(order, (32, 1 - step, 33, 1))
+
+    def test_decimal_area_grid_keeps_exact_edges_and_bounds(self):
+        west = self.raster('west.tif', [[1, 2, 3]], (0, .1, 0, .1, 0, -.1))
+        east = self.raster('east.tif', [[4, 5, 6]], (.3, .1, 0, .1, 0, -.1))
+        bounds = (.3, 0., .6, .1)
+        for order in ([west, east], [east, west]):
+            grid = prepare_elevation_grid(order, bounds)
+            np.testing.assert_array_equal(grid.elevation, [[4, 5, 6]])
+            self.assertEqual(grid.geographic_bounds(), bounds)
+
+    def test_projected_tiles_preserve_their_local_affine_grid(self):
+        # Subtracting a tile width from the next tile's edge loses precision.
+        origin = .02
+        step = 30.
+        tiles = [
+            self.raster(f'tile-{i}-{j}.tif', [[2 * i + j]],
+                        (origin + j * step, step, 0, origin - i * step, 0, -step), 3857)
+            for i in range(2) for j in range(2)
+        ]
+        for order in (tiles, tiles[::-1]):
+            grid = read_native_elevation_crop(
+                order, (origin, origin - 60, origin + 60, origin), bounds_crs=3857
+            )
+            np.testing.assert_array_equal(grid.elevation, [[0, 1], [2, 3]])
+            self.assertEqual(grid.transform, (origin, step, 0, origin, 0, -step))
+
     def test_misaligned_primary_tiles_are_rejected(self):
         first = self.raster('first.tif', [[1, 2], [3, 4]])
         for shifted_origin in (.5, np.nextafter(2.0, np.inf)):

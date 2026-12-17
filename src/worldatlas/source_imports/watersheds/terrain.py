@@ -1,6 +1,5 @@
 """Read the source's grid of heights and fill gaps from another elevation map."""
 
-import math
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,7 +19,7 @@ def native_terrain_coverage(
     """Find the WGS84 envelope needed by vector data sampled on the native grid.
 
     Args:
-        primary: Aligned elevation tiles, with the first defining the grid.
+        primary: Aligned elevation tiles with a shared spacing and CRS.
         domains: Requested boxes in west, south, east, north order and their CRSs.
 
     Returns:
@@ -60,6 +59,93 @@ def native_terrain_coverage(
     )
 
 
+@dataclass(frozen=True)
+class _GridAxis:
+    """Locate native cell edges along one axis with a signed cell step."""
+
+    origin: float
+    step: float
+
+    def _registration(self) -> tuple[int, int, float] | None:
+        """Identify a grid with a whole number of samples per coordinate unit.
+
+        Returns:
+            Signed sample count, first sample index and edge shift, or
+            None for a grid defined by its local affine transform.
+        """
+        samples = round(1 / self.step)
+        if not samples or 1 / samples != self.step:
+            return None
+        # Area tiles may start on a whole step. For point tiles GDAL
+        # subtracts half a cell from each tile's first sample independently.
+        for shift in (0.0, self.step / 2):
+            first = round((self.origin + shift) * samples)
+            if first / samples - shift == self.origin:
+                return samples, first, shift
+        return None
+
+    def edge(self, index: float | np.ndarray) -> float | np.ndarray:
+        """Reconstruct an edge from its native row or column number.
+
+        Args:
+            index: Native row or column, with half steps for cell centers.
+
+        Returns:
+            Coordinates measured from the grid's first edge.
+        """
+        registration = self._registration()
+        if registration is None:
+            return self.origin + index * self.step
+        # Adding a tile width to an already rounded edge can miss the
+        # next tile's origin. Reconstruct each edge from its own index.
+        samples, first, shift = registration
+        return (first + index) / samples - shift
+
+    def index(self, coordinate: float, *, stop: bool = False) -> int:
+        """Locate a cell or the exclusive end of a crop.
+
+        Args:
+            coordinate: Position in the native coordinate system.
+            stop: Round outward at the far edge of a crop.
+
+        Returns:
+            The containing cell index, or the exclusive stop index.
+        """
+        # Division can round onto an edge from either side. Compare the
+        # original coordinate to the edge before deciding which cell owns it.
+        nearest = round((coordinate - self.origin) / self.step)
+        delta = coordinate - float(self.edge(nearest))
+        if self.step < 0:
+            delta = -delta
+        return nearest + int(delta > 0) if stop else nearest - int(delta < 0)
+
+    def tile_offset(self, start: float) -> int:
+        """Find a tile's signed offset in whole native cells.
+
+        Args:
+            start: The tile's outer edge coordinate.
+
+        Returns:
+            The row or column at which the tile starts.
+
+        Raises:
+            ValueError: The tile does not begin exactly on a cell edge.
+        """
+        offset = round((start - self.origin) / self.step)
+        # Adding a tile width can hide a shift in the reference tile.
+        # Both origins must agree on the same grid registration.
+        reference = self._registration()
+        other = _GridAxis(start, self.step)._registration()
+        if reference is None:
+            aligned = other is None and self.edge(offset) == start
+        else:
+            samples, first, shift = reference
+            aligned = other == (samples, first + offset, shift)
+        if not aligned:
+            raise ValueError('primary tile origins are not aligned')
+        return offset
+
+
 @dataclass
 class TerrainGrid:
     """Keep the heights and map positions of a rectangular piece of terrain.
@@ -86,18 +172,33 @@ class TerrainGrid:
         Returns:
             West, south, east, and north in degrees.
         """
-        left, x_step, _, top, _, y_step = self.transform
         height, width = self.elevation.shape
+        left, top = self.cell_coordinates(0, 0, center=False)
+        right, bottom = self.cell_coordinates(height, width, center=False)
         # Project points along the edges as well as the corners because the
         # edges of a projected raster can curve in longitude and latitude.
         return Transformer.from_crs(self.crs, 4326, always_xy=True).transform_bounds(
-            left,
-            top + height * y_step,
-            left + width * x_step,
-            top,
+            float(left),
+            float(bottom),
+            float(right),
+            float(top),
             densify_pts=21,
             errcheck=True,
         )
+
+    def cell_indices(self, x: float, y: float) -> tuple[int, int]:
+        """Locate a position on the native grid relative to this crop.
+
+        Args:
+            x: Easting or longitude in the grid's coordinate system.
+            y: Northing or latitude in the grid's coordinate system.
+
+        Returns:
+            Row and column, possibly outside the crop.
+        """
+        left, dx, _, top, _, dy = self.native_origin or self.transform
+        row, column = self.window_offset
+        return _GridAxis(top, dy).index(y) - row, _GridAxis(left, dx).index(x) - column
 
     def cell_coordinates(
         self,
@@ -118,16 +219,20 @@ class TerrainGrid:
         Returns:
             The x and y coordinates in the grid's coordinate reference.
         """
-        offset = 0.5 if center else 0.0
         # Local (0, 0) in a crop starting at (100, 200) means full-grid
         # (100, 200). A different crop must get the same coordinates there.
         left, x_per_column, x_per_row, top, y_per_column, y_per_row = (
             self.native_origin or self.transform
         )
         rows, columns = rows + self.window_offset[0], columns + self.window_offset[1]
+        if center:
+            return (
+                left + (columns + 0.5) * x_per_column + (rows + 0.5) * x_per_row,
+                top + (columns + 0.5) * y_per_column + (rows + 0.5) * y_per_row,
+            )
         return (
-            left + (columns + offset) * x_per_column + (rows + offset) * x_per_row,
-            top + (columns + offset) * y_per_column + (rows + offset) * y_per_row,
+            _GridAxis(left, x_per_column).edge(columns) + rows * x_per_row,
+            _GridAxis(top, y_per_row).edge(rows) + columns * y_per_column,
         )
 
 
@@ -165,35 +270,29 @@ def read_native_elevation_crop(
     ):
         raise ValueError('invalid WGS84 analysis bounds')
     datasets = [gdal.Open(str(path)) for path in paths]
-    first = datasets[0]
-    crs = first.GetProjection()
+    crs = datasets[0].GetProjection()
     reference = CRS.from_user_input(crs)
-    origin = first.GetGeoTransform()
+    transforms = [tile.GetGeoTransform() for tile in datasets]
+    _, dx, rotation_x, _, rotation_y, dy = transforms[0]
     if (
-        not np.isfinite(origin).all()
-        or origin[1] <= 0
-        or origin[5] >= 0
-        or origin[2]
-        or origin[4]
+        not np.isfinite(transforms).all()
+        or dx <= 0
+        or dy >= 0
+        or rotation_x
+        or rotation_y
     ):
         raise ValueError('a finite north-up native grid is required')
+    # Count rows south and columns east from the mosaic's northwest corner.
+    # Only the order of overlapping samples depends on the input order.
+    x = _GridAxis(min(t[0] for t in transforms), dx)
+    y = _GridAxis(max(t[3] for t in transforms), dy)
+    origin = (x.origin, dx, 0.0, y.origin, 0.0, dy)
     left, bottom, right, top = Transformer.from_crs(
         bounds_crs, reference, always_xy=True
     ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
-    # If the crop starts partway through column 10, keep column 10.
-    # Round the far edge outward too so we keep every cell the crop touches.
-    col0 = math.floor((left - origin[0]) / origin[1])
-    col1 = math.ceil((right - origin[0]) / origin[1])
-    row0 = math.floor((top - origin[3]) / origin[5])
-    row1 = math.ceil((bottom - origin[3]) / origin[5])
-    transform = (
-        origin[0] + col0 * origin[1],
-        origin[1],
-        0.0,
-        origin[3] + row0 * origin[5],
-        0.0,
-        origin[5],
-    )
+    col0, col1 = x.index(left), x.index(right, stop=True)
+    row0, row1 = y.index(top), y.index(bottom, stop=True)
+    transform = (float(x.edge(col0)), x.step, 0.0, float(y.edge(row0)), 0.0, y.step)
     elevation = np.full((row1 - row0, col1 - col0), np.nan, dtype='float64')
     for dataset in datasets:
         _copy_native_tile(dataset, reference, origin, (row0, col0), elevation)
@@ -214,7 +313,7 @@ def _copy_native_tile(
     Args:
         dataset: GDAL elevation raster with its original grid metadata.
         reference: Coordinate reference of the crop's native grid.
-        origin: GDAL transform of the tile that defines that grid.
+        origin: GDAL transform of the full mosaic.
         crop_offset: Row and column of the crop's first cell on that grid.
         elevation: Two-dimensional crop array to update in place.
 
@@ -229,16 +328,8 @@ def _copy_native_tile(
         or actual[4:] != origin[4:]
     ):
         raise ValueError('primary tiles must share one native grid and CRS')
-    native_column = round((actual[0] - origin[0]) / origin[1])
-    native_row = round((actual[3] - origin[3]) / origin[5])
-    # A tile may start 20 cells over. A shift of 20.5 would put its
-    # cell centers between the primary grid's centers.
-    if (actual[0], actual[3]) != (
-        origin[0] + native_column * origin[1],
-        origin[3] + native_row * origin[5],
-    ):
-        raise ValueError('primary tile origins are not aligned')
-    column, row = native_column - col0, native_row - row0
+    column = _GridAxis(origin[0], origin[1]).tile_offset(actual[0]) - col0
+    row = _GridAxis(origin[3], origin[5]).tile_offset(actual[3]) - row0
     x0, y0 = max(0, column), max(0, row)
     x1 = min(elevation.shape[1], column + dataset.RasterXSize)
     y1 = min(elevation.shape[0], row + dataset.RasterYSize)

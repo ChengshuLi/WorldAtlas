@@ -381,6 +381,17 @@ class BoundaryTests(unittest.TestCase):
                                              waypoints={0: {'points': [point], 'max_step_m': 40.}})
         self.assertIn(point, geometry['coordinates'])
 
+    def test_point_on_a_tile_seam_belongs_to_the_east_and_south_cell(self):
+        step = 1 / 3600
+        origin = (32 - step / 2, step, 0, 4 + step / 2, 0, -step)
+        x, y = 33 - step / 2, 3 + step / 2
+        grid = TerrainGrid(np.zeros((2, 2)), (x - step, step, 0, y + step, 0, -step),
+                           'EPSG:4326', native_origin=origin, window_offset=(3599, 3599))
+        self.assertEqual(grid.cell_coordinates(1, 1, center=False), (x, y))
+        self.assertEqual(cell_containing_point(grid, (x, y)), (1, 1))
+        self.assertEqual(cell_containing_point(grid, (np.nextafter(x, -np.inf), y)), (1, 0))
+        self.assertEqual(cell_containing_point(grid, (x, np.nextafter(y, np.inf))), (0, 1))
+
     def test_required_stream_head_must_be_inside_its_grid_and_group(self):
         grid = TerrainGrid(np.zeros((1, 2)), (0., .01, 0., .01, 0., -.01), 'EPSG:4326')
         with self.assertRaisesRegex(ValueError, 'outside the terrain domain'):
