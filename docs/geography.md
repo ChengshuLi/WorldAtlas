@@ -10,7 +10,7 @@ Work through three phases. Each can take several passes. Number passes consecuti
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
 
-2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Review each proposed mainland route over shaded relief before the first build. Use the recipe below to build the first complete division.
+2. **Initial division.** Once the child count, names and geographic scope are settled, identify the regions on either side of each boundary and the physical feature separating them. Use the recipe below to build the first complete division.
 
 3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
 
@@ -90,11 +90,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Preview complete routes.** Compare alternatives side by side over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits. A ridge crest may separate drainage basins even when the plain ends at the foot of the ridge.
-
-   Use an elevation contour when a consistent height marks the transition. Vary height and smoothing separately. If a small change moves the line to another slope or changes which region contains a landform, use independent evidence to choose between routes.
-
-   Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`.
+1. **Build the division.** Run [`worldatlas-build`](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Start visual review with the first completed ownership grid.
 
 2. **Use the shared review tools.** Read `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md` for commands. Use existing checks first. Ask Main to add recurring checks to the shared tools. Keep local scripts for case-specific investigations.
    - **Mainland.** Use `review.py` to find detached pieces on the largest landmass and render the review page. Check connectivity by shared land edges, then through water assigned to the same child. Inspect river crossings, reservoirs and corner contacts. A lower fragment count alone does not justify moving a boundary.
@@ -131,7 +127,11 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
    Confirm heights and contours with the [default terrain source](#default-sources) for that latitude, including ArcticDEM at or north of 60°N. If a river or shore looks misplaced, use [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download) to check how often satellites saw open water there. A low reading alone cannot rule out a narrow or vegetated channel.
 
-6. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Correct the source line or reference set. Never patch individual cells. Rebuild and compare the same views side by side before and after each fix. Verify the results visually before requesting user review.
+6. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Before rebuilding a boundary, compare complete routes over relief and published feature outlines. Inspect junctions up close, then zoom out to see which features each route keeps together or splits.
+
+   Use an elevation contour when a consistent height marks the transition. Vary height and smoothing separately. If a small change moves the line to another slope or changes which region contains a landform, use independent evidence to choose between routes.
+
+   Correct the source line or reference set. Never patch individual cells. Rebuild and visually compare the same views before and after each fix.
 
 7. **Check for regressions.** Compare every build with the official parent. Verify that the children exactly cover the parent, the physical grid is unchanged and ownership outside the parent is preserved. When a previous verified pass exists, also compare every changed cell against it. Count land and water changes separately and investigate changes outside the intended area. Recheck prior findings, new fragments and water affected by changed shores. Require identical assignments for recipe-only simplifications.
 
