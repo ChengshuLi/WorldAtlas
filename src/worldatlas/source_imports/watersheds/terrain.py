@@ -202,6 +202,38 @@ def read_native_elevation_crop(
     )
 
 
+def _native_offset(origin: float, start: float, step: float) -> int:
+    """Find a tile's signed offset along one grid axis.
+
+    Args:
+        origin: First tile's outer edge coordinate.
+        start: Incoming tile's outer edge coordinate.
+        step: Signed coordinate change per column or row.
+
+    Returns:
+        The number of whole cells from the first tile to the incoming tile.
+
+    Raises:
+        ValueError: The two edges cannot be placed on the same grid.
+    """
+    offset = round((start - origin) / step)
+    if origin + offset * step == start:
+        return offset
+
+    # On a point grid, GDAL subtracts half a cell from each tile's first
+    # sample independently. Moving an already rounded edge by one tile can
+    # give a different float. Reconstruct both edges from sample indices
+    # relative to coordinate zero and require exact matches.
+    samples_per_unit = 1 / step
+    first = round(origin * samples_per_unit + 0.5)
+    if (
+        first / samples_per_unit - step / 2 != origin
+        or (first + offset) / samples_per_unit - step / 2 != start
+    ):
+        raise ValueError('primary tile origins are not aligned')
+    return offset
+
+
 def _copy_native_tile(
     dataset: gdal.Dataset,
     reference: CRS,
@@ -229,16 +261,8 @@ def _copy_native_tile(
         or actual[4:] != origin[4:]
     ):
         raise ValueError('primary tiles must share one native grid and CRS')
-    native_column = round((actual[0] - origin[0]) / origin[1])
-    native_row = round((actual[3] - origin[3]) / origin[5])
-    # A tile may start 20 cells over. A shift of 20.5 would put its
-    # cell centers between the primary grid's centers.
-    if (actual[0], actual[3]) != (
-        origin[0] + native_column * origin[1],
-        origin[3] + native_row * origin[5],
-    ):
-        raise ValueError('primary tile origins are not aligned')
-    column, row = native_column - col0, native_row - row0
+    column = _native_offset(origin[0], actual[0], origin[1]) - col0
+    row = _native_offset(origin[3], actual[3], origin[5]) - row0
     x0, y0 = max(0, column), max(0, row)
     x1 = min(elevation.shape[1], column + dataset.RasterXSize)
     y1 = min(elevation.shape[0], row + dataset.RasterYSize)

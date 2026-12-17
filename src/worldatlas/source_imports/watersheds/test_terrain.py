@@ -133,6 +133,37 @@ class TerrainTests(unittest.TestCase):
         grid = prepare_elevation_grid([first, second], [0, 0, 4, 2])
         np.testing.assert_array_equal(grid.elevation, [[1, 2, 5, 6], [3, 4, 7, 8]])
 
+    def test_point_grid_tiles_meet_at_independently_rounded_origins(self):
+        """Read the last sample of one tile and the first of its neighbor."""
+        step = 1 / 3600
+        half = step / 2
+        heights = np.arange(3600)
+        for horizontal in (True, False):
+            with self.subTest(horizontal=horizontal):
+                values = heights[None, :] if horizontal else heights[:, None]
+                tiles = []
+                for i in range(2):
+                    x, y = (32 + i, 3) if horizontal else (33, 4 - i)
+                    transform = (x - half, step, 0, y + half, 0, -step)
+                    tiles.append(self.raster(f'tile-{i}.tif', values, transform))
+                west = 33 - step if horizontal else 33
+                north = 3 if horizontal else 3 + step
+                bounds = (west, 3 - half / 2, 33 + half / 2, north)
+                for order in (tiles, tiles[::-1]):
+                    grid = prepare_elevation_grid(order, bounds)
+                    expected = [[3599, 0]] if horizontal else [[3599], [0]]
+                    np.testing.assert_array_equal(grid.elevation, expected)
+
+    def test_point_grid_with_a_shifted_second_tile_is_rejected(self):
+        step = 1 / 3600
+        west = 32 - step / 2
+        shifted = np.nextafter(33 - step / 2, -np.inf)
+        first = self.raster('first.tif', [[1]], (west, step, 0, 1, 0, -step))
+        second = self.raster('second.tif', [[2]], (shifted, step, 0, 1, 0, -step))
+        for order in ([first, second], [second, first]):
+            with self.assertRaisesRegex(ValueError, 'not aligned'):
+                read_native_elevation_crop(order, (32, 1 - step, 33, 1))
+
     def test_misaligned_primary_tiles_are_rejected(self):
         first = self.raster('first.tif', [[1, 2], [3, 4]])
         for shifted_origin in (.5, np.nextafter(2.0, np.inf)):
