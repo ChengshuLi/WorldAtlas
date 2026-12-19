@@ -102,7 +102,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
-   - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For scoped rules, replay each scope separately. When replacing a selector, check the selected component, label and distance reference together. Explain any changes to nearby land or water with geographic evidence.
+   - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For scoped rules, replay each scope separately. After changing an anchor point, verify that it still selects the intended island, assigns it to the right region and uses its shore where intended.
    - **Island groups.** Check membership and competing shore distances independently. One mapped island can span several grid components. Keep it whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
