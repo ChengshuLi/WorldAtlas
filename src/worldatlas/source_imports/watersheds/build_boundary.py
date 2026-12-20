@@ -507,6 +507,9 @@ def _read_terrain_drainage(
         ValueError: A stream that affects a crop has an unresolved route.
     """
     domains = terrain_settings['domains']
+    # Drainage also samples basin and river vectors in the signed grid.
+    if any(d['bounds'][0] > d['bounds'][2] for d in domains):
+        raise ValueError('a native terrain divide requires increasing bounds')
     geographic_bounds = [
         Transformer.from_crs(
             domain.get('crs', 4326), 4326, always_xy=True

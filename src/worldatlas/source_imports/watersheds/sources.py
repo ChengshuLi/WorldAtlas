@@ -575,10 +575,14 @@ class Sources:
                 [self.files[raster] for raster in contour['rasters']],
                 contour['bounds'],
             )
+            west, _, east, _ = contour['bounds']
+            near = contour['near']
+            if west > east:
+                near = (longitude_in_range(near[0], 0), near[1])
             return trace_elevation_contour(
                 grid,
                 contour['elevation_m'],
-                contour['near'],
+                near,
                 contour.get('smoothing_sigma_cells'),
             )
         if 'way' in part:  # An OsmWayLine selects one OSM way.
