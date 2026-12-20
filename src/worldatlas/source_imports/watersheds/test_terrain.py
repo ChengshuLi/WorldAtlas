@@ -33,7 +33,7 @@ class TerrainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not open the terrain array'):
                 terrain.wrap_array_as_raster(cells, grid)
 
-    def raster(self, name, values, transform=(0., 1., 0., 2., 0., -1.), crs=4326):
+    def raster(self, name, values, transform=(0., 1., 0., 2., 0., -1.), crs=4326, metadata=None):
         """Write a georeferenced test raster.
 
         Args:
@@ -41,6 +41,7 @@ class TerrainTests(unittest.TestCase):
             values: Rows of raster values.
             transform: GDAL coefficients for the fixture grid.
             crs: Coordinate reference of the raster.
+            metadata: Optional publisher metadata for a tile.
 
         Returns:
             The path of the written raster.
@@ -51,6 +52,8 @@ class TerrainTests(unittest.TestCase):
                                                     values.shape[0], 1, gdal.GDT_Float64)
         dataset.SetGeoTransform(transform)
         dataset.SetProjection(CRS.from_user_input(crs).to_wkt())
+        if metadata:
+            dataset.SetMetadata(metadata)
         dataset.GetRasterBand(1).SetNoDataValue(float('nan'))
         dataset.GetRasterBand(1).WriteArray(values)
         dataset = None
@@ -109,10 +112,17 @@ class TerrainTests(unittest.TestCase):
         # GEBCO 15" stores the east edge at 180 and computes the column
         # width from a west edge rounded down by one ULP at the seam.
         step = 1 / 240
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': str(step),
+            'NC_GLOBAL#geospatial_lat_resolution': str(step),
+        }
         values = np.arange(21600)[None, :]
         east = self.raster('east.tif', values, (-180., step, 0., step, 0., -step))
         west = self.raster('west.tif', values,
-                           (89.99999999999997, .004166666666666668, 0., step, 0., -step))
+                           (89.99999999999997, .004166666666666668, 0., step, 0., -step),
+                           metadata=metadata)
         bounds = (179., 0., -179., step)
         for order in ([west, east], [east, west]):
             grid = prepare_elevation_grid(order, bounds)
@@ -128,6 +138,36 @@ class TerrainTests(unittest.TestCase):
                                   (start, width, 0., step, 0., -step))
             with self.assertRaisesRegex(ValueError, 'not aligned|share one native grid'):
                 read_native_elevation_crop([east, shifted], bounds)
+
+    def test_four_tiles_meet_at_equator_and_date_line(self):
+        # Horizontal and vertical spacing are independent. The tiny
+        # latitude offset in the southern tiles comes from GEBCO 2026.
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': '1',
+            'NC_GLOBAL#geospatial_lat_resolution': '0.5',
+        }
+        paths = []
+        for y in (np.nextafter(.5, 0.), 1.8947517166356675e-15):
+            for x in (179., -180.):
+                i = len(paths)
+                paths.append(self.raster(f'{i}.tif', [[i]], (x, 1, 0, y, 0, -.5),
+                                         metadata=metadata))
+        bounds = (179., -.5, -179., .5)
+        for order in (paths, paths[::-1]):
+            grid = prepare_elevation_grid(order, bounds)
+            self.assertEqual(grid.transform, (179., 1., 0., .5, 0., -.5))
+            np.testing.assert_array_equal(grid.elevation, [[0, 1], [2, 3]])
+
+        for x, dx in [(179.01, 1.), (179., 1.01)]:
+            bad = self.raster('bad.tif', [[0]], (x, dx, 0, .5, 0, -.5), metadata=metadata)
+            with self.assertRaisesRegex(ValueError, 'tile edges'):
+                read_native_elevation_crop([bad, *paths[1:]], bounds)
+        metadata['NC_GLOBAL#geospatial_lat_resolution'] = '0'
+        bad = self.raster('bad.tif', [[0]], (179., 1, 0, .5, 0, -.5), metadata=metadata)
+        with self.assertRaisesRegex(ValueError, 'invalid geographic grid metadata'):
+            read_native_elevation_crop([bad, *paths[1:]], bounds)
 
     def test_global_crop_preserves_column_count_and_outward_rounding(self):
         # Multiplying the stored width back by 39 does not give exactly 360.

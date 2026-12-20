@@ -122,6 +122,32 @@ class _GridAxis:
             delta = -delta
         return nearest + int(delta > 0) if stop else nearest - int(delta < 0)
 
+    def tile_start(self, start: float, step: float, count: int) -> float:
+        """Check both edges of a tile against the declared grid.
+
+        Args:
+            start: First edge in the tile transform.
+            step: Signed spacing in that transform.
+            count: Number of columns or rows along this axis.
+
+        Returns:
+            First edge on the published grid.
+
+        Raises:
+            ValueError: Either edge differs by more than one floating-point
+                step at the scale of the grid coordinates.
+        """
+        index = round((start - self.origin) / self.step)
+        first = float(self.edge(index))
+        last = float(self.edge(index + count))
+        precision = ulp(max(abs(self.origin), abs(first), abs(last)))
+        if (
+            abs(start - first) > precision
+            or abs(start + count * step - last) > precision
+        ):
+            raise ValueError('tile edges do not match the declared geographic grid')
+        return first
+
     def tile_offset(self, start: float) -> int:
         """Find a tile's signed offset in whole native cells.
 
@@ -242,31 +268,43 @@ class TerrainGrid:
         )
 
 
-def _dateline_transform(
+def _mosaic_transform(
     tile: gdal.Dataset,
 ) -> tuple[float, float, float, float, float, float]:
-    """Recover square pixels when a tile stores a rounded western edge.
+    """Place a WGS84 area tile on its published grid when assembling a mosaic.
 
     Args:
-        tile: WGS84 raster in a crop crossing the date line.
+        tile: Geographic raster with an optional global grid declaration.
 
     Returns:
-        GDAL transform anchored at the exact eastern edge when the recorded
-        width comes from the rounded extent. Otherwise use the original grid.
+        The GDAL transform, using the published spacing on each axis only
+        when both outer edges agree to floating-point precision.
     """
-    west, dx, rx, top, ry, dy = tile.GetGeoTransform()
-    columns = tile.RasterXSize
-    # Some area grids derive dx from two stored edges. Require an exact
-    # seam and independent confirmation from the north-south spacing.
-    expected_west = 180 + columns * dy
+    transform = tile.GetGeoTransform()
+    # GDAL preserves global NetCDF attributes in some tiled GeoTIFF exports.
+    # Without independent grid metadata, keep the exact native transform.
+    metadata = tile.GetMetadata()
+    keys = (
+        'NC_GLOBAL#geospatial_lon_min',
+        'NC_GLOBAL#geospatial_lat_max',
+        'NC_GLOBAL#geospatial_lon_resolution',
+        'NC_GLOBAL#geospatial_lat_resolution',
+    )
+    if metadata.get('AREA_OR_POINT') != 'Area' or not all(k in metadata for k in keys):
+        return transform
+    left, top, width, height = (float(metadata[k]) for k in keys)
     if (
-        dx != -dy
-        and west + columns * dx == 180
-        and dx == (180 - west) / columns
-        and abs(expected_west - west) <= ulp(180.0)
+        not np.isfinite((*transform, left, top, width, height)).all()
+        or width <= 0
+        or height <= 0
     ):
-        return expected_west, -dy, rx, top, ry, dy
-    return west, dx, rx, top, ry, dy
+        raise ValueError('invalid geographic grid metadata')
+    x, dx, rx, y, ry, dy = transform
+    horizontal = _GridAxis(left, width)
+    vertical = _GridAxis(top, -height)
+    west = horizontal.tile_start(x, dx, tile.RasterXSize)
+    north = vertical.tile_start(y, dy, tile.RasterYSize)
+    return west, width, rx, north, ry, -height
 
 
 def read_native_elevation_crop(
@@ -308,16 +346,15 @@ def read_native_elevation_crop(
     datasets = [gdal.Open(str(path)) for path in paths]
     crs = datasets[0].GetProjection()
     reference = CRS.from_user_input(crs)
-    if crosses_dateline:
-        if not reference.equals(wgs84, ignore_axis_order=True):
-            raise ValueError('a date-line crop requires a native WGS84 grid')
-        transforms = [_dateline_transform(tile) for tile in datasets]
-        left, bottom, right, top = bounds
+    native_wgs84 = reference.equals(wgs84, ignore_axis_order=True)
+    if crosses_dateline and not native_wgs84:
+        raise ValueError('a date-line crop requires a native WGS84 grid')
+    # A single raster defines its own grid. Only a mosaic needs to
+    # reconcile the independently stored transforms of adjacent tiles.
+    if native_wgs84 and len(datasets) > 1:
+        transforms = [_mosaic_transform(tile) for tile in datasets]
     else:
         transforms = [tile.GetGeoTransform() for tile in datasets]
-        left, bottom, right, top = Transformer.from_crs(
-            bounds_crs, reference, always_xy=True
-        ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
     _, dx, rotation_x, _, rotation_y, dy = transforms[0]
     if (
         not np.isfinite(transforms).all()
@@ -332,6 +369,9 @@ def read_native_elevation_crop(
     x = _GridAxis(min(t[0] for t in transforms), dx)
     y = _GridAxis(max(t[3] for t in transforms), dy)
     origin = (x.origin, dx, 0.0, y.origin, 0.0, dy)
+    left, bottom, right, top = Transformer.from_crs(
+        bounds_crs, reference, always_xy=True
+    ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
     period = 0
     if crosses_dateline:
         period = round(360 / dx)
