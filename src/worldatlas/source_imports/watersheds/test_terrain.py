@@ -139,6 +139,36 @@ class TerrainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'not aligned|share one native grid'):
                 read_native_elevation_crop([east, shifted], bounds)
 
+    def test_published_grid_is_independent_of_outside_tiles(self):
+        # A rounded tile origin used to include an extra row at 57 degrees
+        # when only one file was opened. A different origin can also change
+        # the coordinates of cell centers used to resolve drainage paths.
+        step = 1 / 240
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': str(step),
+            'NC_GLOBAL#geospatial_lat_resolution': str(step),
+        }
+        tile = self.raster('tile.tif', [[1, 2], [3, 4]],
+                           (159., step, 0., np.nextafter(57., 0.), 0., -step),
+                           metadata=metadata)
+        outside = self.raster('outside.tif', [[9]],
+                              (-180., step, 0., 90., 0., -step), metadata=metadata)
+        bounds = (159., 57 - 2 * step, 159 + 2 * step, 57.)
+        for paths in ([tile], [tile, outside], [outside, tile]):
+            grid = prepare_elevation_grid(paths, bounds)
+            np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
+            self.assertEqual(grid.native_origin, (-180., step, 0., 90., 0., -step))
+            self.assertEqual(grid.window_offset, (33 * 240, 339 * 240))
+            self.assertEqual(grid.cell_indices(159., 57.), (0, 0))
+
+        metadata['NC_GLOBAL#geospatial_lat_resolution'] = '1'
+        other = self.raster('other.tif', [[9]], (-180., step, 0., 90., 0., -1.),
+                            metadata=metadata)
+        with self.assertRaisesRegex(ValueError, 'different geographic grids'):
+            read_native_elevation_crop([tile, other], bounds)
+
     def test_four_tiles_meet_at_equator_and_date_line(self):
         # Horizontal and vertical spacing are independent. The tiny
         # latitude offset in the southern tiles comes from GEBCO 2026.
