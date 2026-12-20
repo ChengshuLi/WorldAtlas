@@ -228,6 +228,13 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'outside every analysis domain'):
                 build_fixture(recipe, files)
 
+    def test_drainage_domains_still_require_increasing_bounds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            recipe['terrains']['ridge']['domains'][0]['bounds'] = [179, 0, -179, 1]
+            with self.assertRaisesRegex(ValueError, 'requires increasing bounds'):
+                build_fixture(recipe, files)
+
     def test_terrain_requires_a_domain_and_known_sink_groups(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))

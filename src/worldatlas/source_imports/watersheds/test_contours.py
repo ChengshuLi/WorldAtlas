@@ -27,6 +27,17 @@ def selector(depth=0, west=-180, near=(0., 0.)):
 
 
 class ElevationTests(unittest.TestCase):
+    def test_signed_hint_selects_the_western_peak_on_a_projected_grid(self):
+        cells = np.zeros((7, 11))
+        cells[3, [2, 8]] = 10
+        # Peaks at -900 m and -300 m. Adding 360 to the projected
+        # easting would select the wrong peak.
+        grid = TerrainGrid(cells, (-1150, 100, 0, 350, 0, -100), 'EPSG:3857')
+        line = contours.trace_elevation_contour(grid, 5, (-.008085, 0.), None)
+        self.assertTrue(line.is_ring)
+        self.assertAlmostEqual(line.centroid.x, -.008085, places=6)
+        self.assertAlmostEqual(line.centroid.y, 0., places=6)
+
     def test_gaussian_smoothing_removes_a_single_elevation_spike(self):
         cells = np.zeros((7, 7))
         cells[3, 3] = 10

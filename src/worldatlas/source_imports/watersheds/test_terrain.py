@@ -10,6 +10,8 @@ from osgeo import gdal
 from pyproj import CRS
 
 from worldatlas.source_imports.watersheds import terrain
+from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
+from worldatlas.source_imports.watersheds.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
     read_native_elevation_crop,
@@ -31,7 +33,7 @@ class TerrainTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'could not open the terrain array'):
                 terrain.wrap_array_as_raster(cells, grid)
 
-    def raster(self, name, values, transform=(0., 1., 0., 2., 0., -1.), crs=4326):
+    def raster(self, name, values, transform=(0., 1., 0., 2., 0., -1.), crs=4326, metadata=None):
         """Write a georeferenced test raster.
 
         Args:
@@ -39,6 +41,7 @@ class TerrainTests(unittest.TestCase):
             values: Rows of raster values.
             transform: GDAL coefficients for the fixture grid.
             crs: Coordinate reference of the raster.
+            metadata: Optional publisher metadata for a tile.
 
         Returns:
             The path of the written raster.
@@ -49,6 +52,8 @@ class TerrainTests(unittest.TestCase):
                                                     values.shape[0], 1, gdal.GDT_Float64)
         dataset.SetGeoTransform(transform)
         dataset.SetProjection(CRS.from_user_input(crs).to_wkt())
+        if metadata:
+            dataset.SetMetadata(metadata)
         dataset.GetRasterBand(1).SetNoDataValue(float('nan'))
         dataset.GetRasterBand(1).WriteArray(values)
         dataset = None
@@ -57,7 +62,166 @@ class TerrainTests(unittest.TestCase):
     def test_crop_preserves_native_values_and_alignment(self):
         path = self.raster('primary.tif', [[1, 2], [3, 4]])
         grid = read_native_elevation_crop([path], [.4, .4, 1.6, 1.6])
+        self.assertEqual(grid.longitude_origin, -180)
         np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
+
+    def test_dateline_contour_matches_one_continuous_grid_after_smoothing(self):
+        values = np.arange(36).reshape(6, 6)
+        paths = [self.raster('west.tif', values[:, :3], (177., 1., 0., 3., 0., -1.)),
+                 self.raster('east.tif', values[:, 3:], (-180., 1., 0., 3., 0., -1.))]
+        bounds = (177., -3., -177., 3.)
+        for order in (paths, paths[::-1]):
+            grid = prepare_elevation_grid(order, bounds)
+            np.testing.assert_array_equal(grid.elevation, values)
+            self.assertEqual(grid.transform, (177., 1., 0., 3., 0., -1.))
+
+        # Compare against the same heights away from the date line.
+        recipe = {'contour': {'bounds': bounds, 'rasters': ['w', 'e'],
+                  'near': (-179., 0.), 'elevation_m': 17.5, 'smoothing_sigma_cells': 1.}}
+        files = {'w': paths[0], 'e': paths[1]}
+        line = Sources(files).read_source_lines({'level': recipe})['level']
+        reference = self.raster('reference.tif', values, (0., 1., 0., 3., 0., -1.))
+        other = {'contour': {**recipe['contour'], 'bounds': (0., -3., 6., 3.),
+                             'near': (4., 0.), 'rasters': ['dem']}}
+        expected = Sources({'dem': reference}).read_source_lines({'level': other})['level']
+        np.testing.assert_allclose(line.coords, np.array(expected.coords) + [177, 0],
+                                   rtol=0, atol=1e-12)
+        geometry, _ = construct_boundary(
+            files, line_selections={'level': recipe}, sections=[{'line': 'level'}],
+            joins=[], start={'line': 'level', 'vertex': 0},
+            end={'line': 'level', 'vertex': len(line.coords) - 1})
+        self.assertEqual(geometry['type'], 'MultiLineString')
+        first, second = geometry['coordinates']
+        self.assertEqual({first[-1][0], second[0][0]}, {-180, 180})
+        self.assertEqual(first[-1][1], second[0][1])
+
+    def test_dateline_hint_selects_between_disconnected_contours(self):
+        path = self.raster('world.tif', [[0, 8, 0, 0, 8, 0]] * 2, (-180., 60., 0., 2., 0., -1.))
+        bounds = (60., 0., -60., 2.)
+        grid = prepare_elevation_grid([path], bounds)
+        self.assertEqual(grid.longitude_origin, 0)
+        np.testing.assert_array_equal(grid.elevation, [[8, 0, 0, 8]] * 2)
+        lines = Sources({'dem': path}).read_source_lines({
+            name: {'contour': {'bounds': bounds, 'rasters': ['dem'],
+                               'near': (lon, 1.), 'elevation_m': 4.}}
+            for name, lon in [('left', 120.), ('right', -120.)]})
+        self.assertTrue(90 < lines['left'].bounds[0] < 150)
+        self.assertTrue(210 < lines['right'].bounds[0] < 270)
+
+    def test_dateline_tiles_with_rounded_extent_keep_native_columns(self):
+        # GEBCO 15" stores the east edge at 180 and computes the column
+        # width from a west edge rounded down by one ULP at the seam.
+        step = 1 / 240
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': str(step),
+            'NC_GLOBAL#geospatial_lat_resolution': str(step),
+        }
+        values = np.arange(21600)[None, :]
+        east = self.raster('east.tif', values, (-180., step, 0., step, 0., -step))
+        west = self.raster('west.tif', values,
+                           (89.99999999999997, .004166666666666668, 0., step, 0., -step),
+                           metadata=metadata)
+        bounds = (179., 0., -179., step)
+        for order in ([west, east], [east, west]):
+            grid = prepare_elevation_grid(order, bounds)
+            self.assertEqual(grid.transform, (179., step, 0., step, 0., -step))
+            np.testing.assert_array_equal(grid.elevation,
+                                          np.hstack((values[:, -240:], values[:, :240])))
+
+        # A shifted origin or a different spacing anchored to the same
+        # seam is not a rounding artifact.
+        for start, width in [(np.nextafter(90., 0.), step),
+                             (90.01, (180 - 90.01) / 21600)]:
+            shifted = self.raster('shift.tif', values,
+                                  (start, width, 0., step, 0., -step))
+            with self.assertRaisesRegex(ValueError, 'not aligned|share one native grid'):
+                read_native_elevation_crop([east, shifted], bounds)
+
+    def test_published_grid_is_independent_of_outside_tiles(self):
+        # A rounded tile origin used to include an extra row at 57 degrees
+        # when only one file was opened. A different origin can also change
+        # the coordinates of cell centers used to resolve drainage paths.
+        step = 1 / 240
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': str(step),
+            'NC_GLOBAL#geospatial_lat_resolution': str(step),
+        }
+        tile = self.raster('tile.tif', [[1, 2], [3, 4]],
+                           (159., step, 0., np.nextafter(57., 0.), 0., -step),
+                           metadata=metadata)
+        outside = self.raster('outside.tif', [[9]],
+                              (-180., step, 0., 90., 0., -step), metadata=metadata)
+        bounds = (159., 57 - 2 * step, 159 + 2 * step, 57.)
+        for paths in ([tile], [tile, outside], [outside, tile]):
+            grid = prepare_elevation_grid(paths, bounds)
+            np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
+            self.assertEqual(grid.native_origin, (-180., step, 0., 90., 0., -step))
+            self.assertEqual(grid.window_offset, (33 * 240, 339 * 240))
+            self.assertEqual(grid.cell_indices(159., 57.), (0, 0))
+
+        metadata['NC_GLOBAL#geospatial_lat_resolution'] = '1'
+        other = self.raster('other.tif', [[9]], (-180., step, 0., 90., 0., -1.),
+                            metadata=metadata)
+        with self.assertRaisesRegex(ValueError, 'different geographic grids'):
+            read_native_elevation_crop([tile, other], bounds)
+
+    def test_four_tiles_meet_at_equator_and_date_line(self):
+        # Horizontal and vertical spacing are independent. The tiny
+        # latitude offset in the southern tiles comes from GEBCO 2026.
+        metadata = {
+            'NC_GLOBAL#geospatial_lon_min': '-180',
+            'NC_GLOBAL#geospatial_lat_max': '90',
+            'NC_GLOBAL#geospatial_lon_resolution': '1',
+            'NC_GLOBAL#geospatial_lat_resolution': '0.5',
+        }
+        paths = []
+        for y in (np.nextafter(.5, 0.), 1.8947517166356675e-15):
+            for x in (179., -180.):
+                i = len(paths)
+                paths.append(self.raster(f'{i}.tif', [[i]], (x, 1, 0, y, 0, -.5),
+                                         metadata=metadata))
+        bounds = (179., -.5, -179., .5)
+        for order in (paths, paths[::-1]):
+            grid = prepare_elevation_grid(order, bounds)
+            self.assertEqual(grid.transform, (179., 1., 0., .5, 0., -.5))
+            np.testing.assert_array_equal(grid.elevation, [[0, 1], [2, 3]])
+
+        for x, dx in [(179.01, 1.), (179., 1.01)]:
+            bad = self.raster('bad.tif', [[0]], (x, dx, 0, .5, 0, -.5), metadata=metadata)
+            with self.assertRaisesRegex(ValueError, 'tile edges'):
+                read_native_elevation_crop([bad, *paths[1:]], bounds)
+        metadata['NC_GLOBAL#geospatial_lat_resolution'] = '0'
+        bad = self.raster('bad.tif', [[0]], (179., 1, 0, .5, 0, -.5), metadata=metadata)
+        with self.assertRaisesRegex(ValueError, 'invalid geographic grid metadata'):
+            read_native_elevation_crop([bad, *paths[1:]], bounds)
+
+    def test_global_crop_preserves_column_count_and_outward_rounding(self):
+        # Multiplying the stored width back by 39 does not give exactly 360.
+        width = 360 / 39
+        path = self.raster('world.tif', [range(39)], (-180., width, 0., 1., 0., -1.))
+        stop = -180 + width
+        for east, expected in [(stop, [38, 0]), (np.nextafter(stop, 0), [38, 0, 1])]:
+            grid = prepare_elevation_grid([path], (179., 0., east, 1.))
+            np.testing.assert_array_equal(grid.elevation, [expected])
+
+    def test_point_registered_seam_keeps_one_sample_and_rejects_missing_tiles(self):
+        a = self.raster('a.tif', [[1, 2]], (178.5, 1., 0., 1., 0., -1.))
+        b = self.raster('b.tif', [[3, 4]], (-180.5, 1., 0., 1., 0., -1.))
+        bounds = (179., 0., -179., 1.)
+        grid = prepare_elevation_grid([a, b], bounds)
+        np.testing.assert_array_equal(grid.elevation, [[1, 3, 4]])
+        with self.assertRaisesRegex(ValueError, '1 missing cells'):
+            prepare_elevation_grid([a], bounds)
+
+    def test_date_line_needs_a_geographic_grid_with_whole_columns_per_turn(self):
+        for step, crs, message in [(1., 3857, 'WGS84 grid'), (7., 4326, 'whole native columns')]:
+            path = self.raster('tile.tif', [[1]], (179., step, 0., 1., 0., -1.), crs)
+            with self.assertRaisesRegex(ValueError, message):
+                read_native_elevation_crop([path], (179., 0., -179., 1.))
 
     def test_invalid_crop_requests_are_rejected(self):
         path = self.raster('primary.tif', [[1, 2], [3, 4]])

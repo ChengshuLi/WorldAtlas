@@ -2,11 +2,14 @@
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from math import ulp
 from pathlib import Path
 
 import numpy as np
 from osgeo import gdal, gdal_array
 from pyproj import CRS, Transformer
+
+from worldatlas.geodesy.wgs84 import LongitudeOrigin
 
 gdal.UseExceptions()
 
@@ -119,6 +122,32 @@ class _GridAxis:
             delta = -delta
         return nearest + int(delta > 0) if stop else nearest - int(delta < 0)
 
+    def published_offset(self, start: float, step: float, count: int) -> int:
+        """Check both edges of a tile against the declared grid.
+
+        Args:
+            start: First edge in the tile transform.
+            step: Signed spacing in that transform.
+            count: Number of columns or rows along this axis.
+
+        Returns:
+            Index of the first tile edge on the published grid.
+
+        Raises:
+            ValueError: Either edge differs by more than one floating-point
+                step at the scale of the grid coordinates.
+        """
+        index = round((start - self.origin) / self.step)
+        first = float(self.edge(index))
+        last = float(self.edge(index + count))
+        precision = ulp(max(abs(self.origin), abs(first), abs(last)))
+        if (
+            abs(start - first) > precision
+            or abs(start + count * step - last) > precision
+        ):
+            raise ValueError('tile edges do not match the declared geographic grid')
+        return index
+
     def tile_offset(self, start: float) -> int:
         """Find a tile's signed offset in whole native cells.
 
@@ -157,6 +186,8 @@ class TerrainGrid:
         secondary_cells: Number of primary heights filled from secondary terrain.
         native_origin: The transform for the full grid, when known.
         window_offset: Row and column where this crop starts in the full grid.
+        longitude_origin: Western limit of the WGS84 longitude range for
+            lookup points. Crops crossing 180° use 0 to 360 degrees.
     """
 
     elevation: np.ndarray
@@ -165,6 +196,7 @@ class TerrainGrid:
     secondary_cells: int = 0
     native_origin: tuple[float, float, float, float, float, float] | None = None
     window_offset: tuple[int, int] = (0, 0)
+    longitude_origin: LongitudeOrigin = -180
 
     def geographic_bounds(self) -> tuple[float, float, float, float]:
         """Project the crop edges to WGS84.
@@ -236,6 +268,77 @@ class TerrainGrid:
         )
 
 
+def _published_grid(tile: gdal.Dataset) -> tuple[_GridAxis, _GridAxis] | None:
+    """Read the global grid declaration retained in some NetCDF exports.
+
+    Args:
+        tile: WGS84 raster with optional geospatial metadata.
+
+    Returns:
+        Longitude and latitude axes, or None without a full area grid declaration.
+    """
+    metadata = tile.GetMetadata()
+    keys = (
+        'NC_GLOBAL#geospatial_lon_min',
+        'NC_GLOBAL#geospatial_lat_max',
+        'NC_GLOBAL#geospatial_lon_resolution',
+        'NC_GLOBAL#geospatial_lat_resolution',
+    )
+    if metadata.get('AREA_OR_POINT') != 'Area' or not all(k in metadata for k in keys):
+        return None
+    left, top, width, height = (float(metadata[k]) for k in keys)
+    if not np.isfinite((left, top, width, height)).all() or width <= 0 or height <= 0:
+        raise ValueError('invalid geographic grid metadata')
+    return _GridAxis(left, width), _GridAxis(top, -height)
+
+
+def _native_grid(
+    datasets: Sequence[gdal.Dataset], reference: CRS
+) -> tuple[_GridAxis, _GridAxis, list[tuple[int, int]]]:
+    """Locate each tile on the shared native grid before cropping.
+
+    Args:
+        datasets: Open primary rasters in compositing order.
+        reference: Coordinate system of the first raster.
+
+    Returns:
+        Horizontal and vertical axes and each tile's (row, column) offset.
+    """
+    transforms = [tile.GetGeoTransform() for tile in datasets]
+    if not np.isfinite(transforms).all() or any(
+        dx <= 0 or dy >= 0 or rx or ry for _, dx, rx, _, ry, dy in transforms
+    ):
+        raise ValueError('a finite north-up native grid is required')
+    geographic = reference.equals(CRS.from_epsg(4326), ignore_axis_order=True)
+    declarations = [_published_grid(tile) if geographic else None for tile in datasets]
+    # A global origin keeps all cell coordinates independent of which tiles
+    # were opened. Without one, count from the mosaic's northwest corner.
+    declared = next((axes for axes in declarations if axes is not None), None)
+    if declared is None:
+        x = _GridAxis(min(t[0] for t in transforms), transforms[0][1])
+        y = _GridAxis(max(t[3] for t in transforms), transforms[0][5])
+    else:
+        x, y = declared
+
+    offsets = []
+    for tile, transform, axes in zip(datasets, transforms, declarations, strict=True):
+        if CRS.from_user_input(tile.GetProjection()) != reference:
+            raise ValueError('primary tiles must share one native grid and CRS')
+        left, dx, _, top, _, dy = transform
+        if axes is not None:
+            if axes != declared:
+                raise ValueError('primary tiles declare different geographic grids')
+            column = x.published_offset(left, dx, tile.RasterXSize)
+            row = y.published_offset(top, dy, tile.RasterYSize)
+        else:
+            if dx != x.step or dy != y.step:
+                raise ValueError('primary tiles must share one native grid and CRS')
+            column = x.tile_offset(left)
+            row = y.tile_offset(top)
+        offsets.append((row, column))
+    return x, y, offsets
+
+
 def read_native_elevation_crop(
     paths: Sequence[str | Path],
     bounds: tuple[float, float, float, float],
@@ -246,7 +349,9 @@ def read_native_elevation_crop(
 
     If the crop limits already use the source grid's coordinates, use
     those limits directly. In an overlap, take the last usable height in
-    the tile list.
+    the tile list. For a WGS84 crop across 180°, give a positive west
+    and negative east longitude. The result uses continuous longitudes
+    eastward from the west edge, with no interpolation at the date line.
 
     Args:
         paths: Aligned primary raster dataset paths, in compositing order.
@@ -263,73 +368,65 @@ def read_native_elevation_crop(
         raise ValueError('source tiles and finite analysis bounds are required')
     west, south, east, north = bounds
     bounds_crs = CRS.from_user_input(bounds_crs)
-    if not (west < east and south < north):
+    wgs84 = CRS.from_epsg(4326)
+    geographic = bounds_crs.equals(wgs84, ignore_axis_order=True)
+    crosses_dateline = geographic and 0 < west < 180 and -180 < east < 0
+    if south >= north or (west >= east and not crosses_dateline):
         raise ValueError('invalid analysis bounds')
-    if bounds_crs.equals(CRS.from_epsg(4326), ignore_axis_order=True) and not (
-        -180 <= west < east <= 180 and -90 <= south < north <= 90
-    ):
+    if geographic and (west < -180 or east > 180 or south < -90 or north > 90):
         raise ValueError('invalid WGS84 analysis bounds')
     datasets = [gdal.Open(str(path)) for path in paths]
     crs = datasets[0].GetProjection()
     reference = CRS.from_user_input(crs)
-    transforms = [tile.GetGeoTransform() for tile in datasets]
-    _, dx, rotation_x, _, rotation_y, dy = transforms[0]
-    if (
-        not np.isfinite(transforms).all()
-        or dx <= 0
-        or dy >= 0
-        or rotation_x
-        or rotation_y
-    ):
-        raise ValueError('a finite north-up native grid is required')
-    # Count rows south and columns east from the mosaic's northwest corner.
-    # Only the order of overlapping samples depends on the input order.
-    x = _GridAxis(min(t[0] for t in transforms), dx)
-    y = _GridAxis(max(t[3] for t in transforms), dy)
-    origin = (x.origin, dx, 0.0, y.origin, 0.0, dy)
+    if crosses_dateline and not reference.equals(wgs84, ignore_axis_order=True):
+        raise ValueError('a date-line crop requires a native WGS84 grid')
+    x, y, offsets = _native_grid(datasets, reference)
+    origin = (x.origin, x.step, 0.0, y.origin, 0.0, y.step)
     left, bottom, right, top = Transformer.from_crs(
         bounds_crs, reference, always_xy=True
     ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
-    col0, col1 = x.index(left), x.index(right, stop=True)
+    period = 0
+    if crosses_dateline:
+        period = round(360 / x.step)
+        if not period or x.step != 360 / period:
+            raise ValueError('a full longitude turn must span whole native columns')
+    # Locate both edges in their original coordinates. Adding 360 to a
+    # longitude first can round a point just beyond an edge back onto it.
+    col0, col1 = x.index(left), x.index(right, stop=True) + period
     row0, row1 = y.index(top), y.index(bottom, stop=True)
     transform = (float(x.edge(col0)), x.step, 0.0, float(y.edge(row0)), 0.0, y.step)
     elevation = np.full((row1 - row0, col1 - col0), np.nan, dtype='float64')
-    for dataset in datasets:
-        _copy_native_tile(dataset, reference, origin, (row0, col0), elevation)
+    for dataset, (row, column) in zip(datasets, offsets, strict=True):
+        row -= row0
+        column -= col0
+        _copy_native_tile(dataset, row, column, elevation)
+        if crosses_dateline:
+            # A single global file can contribute to both ends of the crop.
+            _copy_native_tile(dataset, row, column + period, elevation)
     return TerrainGrid(
-        elevation, transform, crs, native_origin=origin, window_offset=(row0, col0)
+        elevation,
+        transform,
+        crs,
+        native_origin=origin,
+        window_offset=(row0, col0),
+        longitude_origin=0 if crosses_dateline else -180,
     )
 
 
 def _copy_native_tile(
     dataset: gdal.Dataset,
-    reference: CRS,
-    origin: tuple[float, float, float, float, float, float],
-    crop_offset: tuple[int, int],
+    row: int,
+    column: int,
     elevation: np.ndarray,
 ) -> None:
     """Copy valid heights from one tile into the part of the crop it covers.
 
     Args:
-        dataset: GDAL elevation raster with its original grid metadata.
-        reference: Coordinate reference of the crop's native grid.
-        origin: GDAL transform of the full mosaic.
-        crop_offset: Row and column of the crop's first cell on that grid.
+        dataset: GDAL elevation raster aligned to the crop.
+        row: First tile row relative to the crop.
+        column: First tile column relative to the crop.
         elevation: Two-dimensional crop array to update in place.
-
-    Raises:
-        ValueError: The tile cannot be placed exactly on the crop's grid.
     """
-    row0, col0 = crop_offset
-    actual = dataset.GetGeoTransform()
-    if (
-        CRS.from_user_input(dataset.GetProjection()) != reference
-        or actual[1:3] != origin[1:3]
-        or actual[4:] != origin[4:]
-    ):
-        raise ValueError('primary tiles must share one native grid and CRS')
-    column = _GridAxis(origin[0], origin[1]).tile_offset(actual[0]) - col0
-    row = _GridAxis(origin[3], origin[5]).tile_offset(actual[3]) - row0
     x0, y0 = max(0, column), max(0, row)
     x1 = min(elevation.shape[1], column + dataset.RasterXSize)
     y1 = min(elevation.shape[0], row + dataset.RasterYSize)
