@@ -88,7 +88,10 @@ def trace_elevation_contour(
         heights = gaussian_filter(heights, smoothing_sigma_cells)
     raster = wrap_array_as_raster(heights, grid)
     from_wgs84 = Transformer.from_crs(4326, grid.crs, always_xy=True)
-    hint = Point(from_wgs84.transform(*near, errcheck=True))
+    lon, lat = near
+    # Choose the longitude before projecting into native raster units.
+    lon = longitude_in_range(lon, grid.longitude_origin)
+    hint = Point(from_wgs84.transform(lon, lat, errcheck=True))
     contour = _nearest_contour(raster, elevation_m, hint, unit='m')
     to_wgs84 = Transformer.from_crs(grid.crs, 4326, always_xy=True)
     x, y = contour.xy

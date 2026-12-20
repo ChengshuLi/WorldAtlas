@@ -9,6 +9,8 @@ import numpy as np
 from osgeo import gdal, gdal_array
 from pyproj import CRS, Transformer
 
+from worldatlas.geodesy.wgs84 import LongitudeOrigin
+
 gdal.UseExceptions()
 
 type Bounds = tuple[float, float, float, float]
@@ -158,6 +160,8 @@ class TerrainGrid:
         secondary_cells: Number of primary heights filled from secondary terrain.
         native_origin: The transform for the full grid, when known.
         window_offset: Row and column where this crop starts in the full grid.
+        longitude_origin: Western limit of the WGS84 longitude range for
+            lookup points. Crops crossing 180° use 0 to 360 degrees.
     """
 
     elevation: np.ndarray
@@ -166,6 +170,7 @@ class TerrainGrid:
     secondary_cells: int = 0
     native_origin: tuple[float, float, float, float, float, float] | None = None
     window_offset: tuple[int, int] = (0, 0)
+    longitude_origin: LongitudeOrigin = -180
 
     def geographic_bounds(self) -> tuple[float, float, float, float]:
         """Project the crop edges to WGS84.
@@ -296,9 +301,9 @@ def read_native_elevation_crop(
     wgs84 = CRS.from_epsg(4326)
     geographic = bounds_crs.equals(wgs84, ignore_axis_order=True)
     crosses_dateline = geographic and 0 < west < 180 and -180 < east < 0
-    if not ((west < east or crosses_dateline) and south < north):
+    if south >= north or (west >= east and not crosses_dateline):
         raise ValueError('invalid analysis bounds')
-    if geographic and not (-180 <= west and east <= 180 and -90 <= south < north <= 90):
+    if geographic and (west < -180 or east > 180 or south < -90 or north > 90):
         raise ValueError('invalid WGS84 analysis bounds')
     datasets = [gdal.Open(str(path)) for path in paths]
     crs = datasets[0].GetProjection()
@@ -307,8 +312,12 @@ def read_native_elevation_crop(
         if not reference.equals(wgs84, ignore_axis_order=True):
             raise ValueError('a date-line crop requires a native WGS84 grid')
         transforms = [_dateline_transform(tile) for tile in datasets]
+        left, bottom, right, top = bounds
     else:
         transforms = [tile.GetGeoTransform() for tile in datasets]
+        left, bottom, right, top = Transformer.from_crs(
+            bounds_crs, reference, always_xy=True
+        ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
     _, dx, rotation_x, _, rotation_y, dy = transforms[0]
     if (
         not np.isfinite(transforms).all()
@@ -328,11 +337,6 @@ def read_native_elevation_crop(
         period = round(360 / dx)
         if not period or dx != 360 / period:
             raise ValueError('a full longitude turn must span whole native columns')
-        left, bottom, right, top = bounds
-    else:
-        left, bottom, right, top = Transformer.from_crs(
-            bounds_crs, reference, always_xy=True
-        ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
     # Locate both edges in their original coordinates. Adding 360 to a
     # longitude first can round a point just beyond an edge back onto it.
     col0, col1 = x.index(left), x.index(right, stop=True) + period
@@ -353,7 +357,12 @@ def read_native_elevation_crop(
             # A single global file can contribute to both ends of the crop.
             _copy_native_tile(dataset, row, column + period, elevation)
     return TerrainGrid(
-        elevation, transform, crs, native_origin=origin, window_offset=(row0, col0)
+        elevation,
+        transform,
+        crs,
+        native_origin=origin,
+        window_offset=(row0, col0),
+        longitude_origin=0 if crosses_dateline else -180,
     )
 
 

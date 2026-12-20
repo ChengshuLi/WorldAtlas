@@ -59,6 +59,7 @@ class TerrainTests(unittest.TestCase):
     def test_crop_preserves_native_values_and_alignment(self):
         path = self.raster('primary.tif', [[1, 2], [3, 4]])
         grid = read_native_elevation_crop([path], [.4, .4, 1.6, 1.6])
+        self.assertEqual(grid.longitude_origin, -180)
         np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
 
     def test_dateline_contour_matches_one_continuous_grid_after_smoothing(self):
@@ -95,6 +96,7 @@ class TerrainTests(unittest.TestCase):
         path = self.raster('world.tif', [[0, 8, 0, 0, 8, 0]] * 2, (-180., 60., 0., 2., 0., -1.))
         bounds = (60., 0., -60., 2.)
         grid = prepare_elevation_grid([path], bounds)
+        self.assertEqual(grid.longitude_origin, 0)
         np.testing.assert_array_equal(grid.elevation, [[8, 0, 0, 8]] * 2)
         lines = Sources({'dem': path}).read_source_lines({
             name: {'contour': {'bounds': bounds, 'rasters': ['dem'],

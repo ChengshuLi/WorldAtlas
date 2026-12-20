@@ -508,7 +508,7 @@ def _read_terrain_drainage(
     """
     domains = terrain_settings['domains']
     # Drainage also samples basin and river vectors in the signed grid.
-    if any(d['bounds'][0] > d['bounds'][2] for d in domains):
+    if any(domain['bounds'][0] >= domain['bounds'][2] for domain in domains):
         raise ValueError('a native terrain divide requires increasing bounds')
     geographic_bounds = [
         Transformer.from_crs(
