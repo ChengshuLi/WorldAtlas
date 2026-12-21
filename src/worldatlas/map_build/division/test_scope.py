@@ -31,9 +31,62 @@ from worldatlas.map_build.division.shores import ShoreGeometry, _reference_spans
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.component_builder import build_components
 from worldatlas.map_build.test_support import open_test_scope_grids
+from worldatlas.map_build.water.test_helpers import rle
 
 
 class ScopeRows(unittest.TestCase):
+    def test_land_references_include_channels_without_raster_water(self):
+        # Independent cell-by-cell oracle for the run-based shore search.
+        # Some dry centres are outside the parent (-1). ID zero is valid.
+        rng = np.random.default_rng(714)
+        height, width = 12, 24
+        ids = rng.integers(-1, 5, (height, width))
+        ids[0] = 0
+        ids[1] = 0
+        ids[1, 0] = 2
+        ids[2] = -1
+        ids[3, 4:16] = 1
+        ids[4, 8:16] = 0
+        ids[-1] = 4
+        ids[-2] = 4
+        owners = np.where(ids >= 0, rng.integers(11, 14, ids.shape), 0)
+        owners[1, 0] = 0
+        physical = np.where((ids == -1) & (rng.random(ids.shape) < 0.5), 1, 17)
+        geometry = ShoreGeometry(rle(physical))
+
+        def runs(y):
+            row = ids[y]
+            starts = np.r_[0, np.flatnonzero(np.diff(row)) + 1]
+            spans = np.column_stack((starts, np.r_[starts[1:], width], row[starts]))
+            return spans[spans[:, 2] >= 0].astype(np.uint32)
+
+        components = SimpleNamespace(row=runs, grid=geometry.grid)
+        for selected in (None, {0, 1, 3, 4}, {2}):
+            expected = np.zeros_like(ids)
+            for y, x in np.ndindex(ids.shape):
+                if not owners[y, x] or selected is not None and ids[y, x] not in selected:
+                    continue
+                for yy, xx in ((y, x - 1), (y, x + 1), (y - 1, x), (y + 1, x)):
+                    if not 0 <= yy < height:
+                        continue
+                    other = ids[yy, xx % width]
+                    if physical[yy, xx % width] == 1 or (
+                        selected is not None and other >= 0 and other != ids[y, x]
+                    ):
+                        expected[y, x] = owners[y, x]
+            result = geometry.label_by_land_owner(
+                rle(owners),
+                reference_components=None if selected is None else (components, selected),
+            )
+            actual = np.zeros_like(ids)
+            for y in range(height):
+                span = result.row_index.run_slice(y)
+                for i in range(span.start, span.stop):
+                    cells = actual[y, result.starts[i]:result.ends[i]]
+                    self.assertFalse(cells.any())
+                    cells[:] = result.owner_entity_ids_by_run[i]
+            np.testing.assert_array_equal(actual, expected)
+
     def test_reference_shore_changes_component_within_a_single_owner(self):
         shores = np.array([[2, 8, 11], [10, 13, 12]], dtype=np.uint32)
         components = np.array([[1, 3, 0], [3, 6, 7], [6, 9, 2], [10, 13, 7]], dtype=np.uint32)
@@ -261,6 +314,7 @@ class ScopeRows(unittest.TestCase):
                         data[2],
                         reference_components=(
                             SimpleNamespace(
+                                grid=grid,
                                 row=lambda _: np.empty((0, 3), dtype=np.uint32)
                             ),
                             {0},

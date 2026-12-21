@@ -49,6 +49,8 @@ For a child division, intersect the [physical polygons](../physical/README.md#ph
 
 For `divide_area` with land points and `unit=cell`, cut the coastal footprint inside the parent. The boundary can continue across inland water. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
 
+For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
+
 A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
 
 GDAL determines which cell centres a polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
