@@ -3,6 +3,7 @@
 import gzip
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
+from functools import partial
 from itertools import batched, pairwise
 from pathlib import Path
 from typing import NamedTuple
@@ -15,9 +16,12 @@ import shapely as shp
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.processes import run_processes
+from worldatlas.map_build.execution.runtime import RunFilePins, RunLock
+from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.map_build.physical.land_topology import Borders, Window, land_tile
-from worldatlas.map_build.physical.sources import open_coastline_layer
+from worldatlas.map_build.physical.sources import open_coastline_layer, open_mask
 from worldatlas.map_build.physical.water import classify_water_subtypes
 from worldatlas.shared.files import FilePin
 
@@ -84,42 +88,84 @@ class LandSources(NamedTuple):
 
 
 def _records(
-    layers: list[LandLayer[FilePin]], water: list[Path], batch_size: int
-) -> Iterator[tuple[int, int, np.ndarray, np.ndarray]]:
+    source: list[LandLayer[FilePin]] | Path, batch_size: int
+) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
     """Read the same selections as the physical rasterizers.
 
     Yields:
-        File, layer or row group, original row identifiers and geometry.
+        Layer or row group, original row identifiers and geometry.
     """
-    for group, spec in enumerate(layers):
-        dataset, layer = open_coastline_layer(spec)
-        for batch in batched(layer, batch_size):
-            ids = np.array([f.GetFID() for f in batch])
-            yield (
-                0,
-                group,
-                ids,
-                shp.from_wkb([bytes(f.GetGeometryRef().ExportToWkb()) for f in batch]),
-            )
-    for file, path in enumerate(water, 1):
-        with pq.ParquetFile(path) as source:
-            for group in range(source.num_row_groups):
-                offset = 0
-                for batch in source.iter_batches(
-                    row_groups=[group],
-                    batch_size=batch_size,
-                    columns=['geometry', 'subtype'],
-                    use_threads=False,
-                ):
-                    selected, _, _ = classify_water_subtypes(batch.column('subtype'))
-                    geometry = batch.column('geometry').filter(pa.array(selected))
-                    yield (
-                        file,
-                        group,
-                        offset + np.flatnonzero(selected),
-                        shp.from_wkb(geometry.to_numpy(zero_copy_only=False)),
-                    )
-                    offset += batch.num_rows
+    if not isinstance(source, Path):
+        for group, spec in enumerate(source):
+            dataset, layer = open_coastline_layer(spec)
+            for batch in batched(layer, batch_size):
+                ids = np.array([f.GetFID() for f in batch])
+                yield (
+                    group,
+                    ids,
+                    shp.from_wkb(
+                        [bytes(f.GetGeometryRef().ExportToWkb()) for f in batch]
+                    ),
+                )
+        return
+    with pq.ParquetFile(source) as parquet:
+        for group in range(parquet.num_row_groups):
+            offset = 0
+            for batch in parquet.iter_batches(
+                row_groups=[group],
+                batch_size=batch_size,
+                columns=['geometry', 'subtype'],
+                use_threads=False,
+            ):
+                selected, _, _ = classify_water_subtypes(batch.column('subtype'))
+                geometry = batch.column('geometry').filter(pa.array(selected))
+                yield (
+                    group,
+                    offset + np.flatnonzero(selected),
+                    shp.from_wkb(geometry.to_numpy(zero_copy_only=False)),
+                )
+                offset += batch.num_rows
+
+
+def _index_source(
+    grid: Grid,
+    scratch: Path,
+    file: int,
+    source: list[LandLayer[FilePin]] | Path,
+    batch_size: int,
+    timing: TaskTiming,
+) -> dict[int, int]:
+    """Record the rows touching each tile in one independent source.
+
+    Returns:
+        Address count per tile.
+    """
+    directory = scratch / str(file)
+    directory.mkdir()
+    with timing.measure('physical', f'index-source/{file}'):
+        tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
+        index = shp.STRtree([tile.polygon(grid) for tile in tiles])
+        counts: dict[int, int] = {}
+        for group, ids, shapes in _records(source, batch_size):
+            check_cancelled()
+            rows, keys = index.query(shapes)
+            # Point features must not puncture land.
+            polygons = shp.get_dimensions(shapes)[rows] == 2
+            rows, keys = rows[polygons], keys[polygons]
+            order = keys.argsort(kind='stable')
+            cuts = np.flatnonzero(np.diff(keys[order])) + 1
+            for start, end in pairwise([0, *cuts, len(order)]):
+                if start == end:
+                    continue
+                key = int(keys[order[start]])
+                counts[key] = counts.get(key, 0) + int(end - start)
+                values = np.empty((end - start, 3), dtype='<i8')
+                values[:, :2] = (file, group)
+                values[:, 2] = ids[rows[order[start:end]]]
+                with gzip.open(directory / str(key), 'ab', compresslevel=1) as stream:
+                    stream.write(values)
+
+    return counts
 
 
 def index_tiles(
@@ -129,48 +175,39 @@ def index_tiles(
     layers: list[LandLayer[FilePin]],
     water: list[Path],
     batch_size: int,
+    timing: Timing,
+    workers: int,
+    lock: RunLock,
 ) -> list[int]:
-    """Save per-tile addresses without duplicating source geometry.
+    """Combine source addresses in stable order without copying geometry.
 
     Returns:
         Tiles intersecting coastal land, largest feature counts first.
     """
-    tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
-    index = shp.STRtree([tile.polygon(grid) for tile in tiles])
-    counts: dict[int, int] = {}
-    for file, group, ids, shapes in _records(layers, water, batch_size):
-        check_cancelled()
-        rows, keys = index.query(shapes)
-        # Point features must not puncture land.
-        polygons = shp.get_dimensions(shapes)[rows] == 2
-        rows, keys = rows[polygons], keys[polygons]
-        order = keys.argsort(kind='stable')
-        cuts = np.flatnonzero(np.diff(keys[order])) + 1
-        for start, end in pairwise([0, *cuts, len(order)]):
-            if start == end:
-                continue
-            key = int(keys[order[start]])
-            if not file:
-                counts.setdefault(key, 0)
-            if key not in counts:
-                continue
-            counts[key] += int(end - start)
-            values = np.empty((end - start, 3), dtype='<i8')
-            values[:, :2] = (file, group)
-            values[:, 2] = ids[rows[order[start:end]]]
-            with gzip.open(scratch / str(key), 'ab', compresslevel=1) as stream:
-                stream.write(values)
-
+    jobs = [
+        partial(_index_source, grid, scratch, i, source, batch_size)
+        for i, source in enumerate([layers, *water])
+    ]
+    if workers > 1 and len(jobs) > 1:
+        per_file = run_processes(jobs, workers, timing, run_lock=lock)
+    else:
+        per_file = [job(timing) for job in jobs]
+    counts = {key: sum(part.get(key, 0) for part in per_file) for key in per_file[0]}
     # Stream one array at a time. Consecutive source rows usually differ by
     # one, so storing the differences compresses well even on dense tiles.
     with ZipFile(index_path, 'w') as archive:
         for key in sorted(counts):
             check_cancelled()
-            path = scratch / str(key)
             records = np.empty((counts[key], 3), dtype='<i8')
-            with gzip.open(path, 'rb') as data:
-                data.readinto(records)
-            path.unlink()
+            offset = 0
+            for file, part in enumerate(per_file):
+                if key in part:
+                    end = offset + part[key]
+                    path = scratch / str(file) / str(key)
+                    with gzip.open(path, 'rb') as data:
+                        data.readinto(records[offset:end])
+                    path.unlink()
+                    offset = end
             records[1:] = np.diff(records, axis=0)
             member = ZipInfo(f'{key}.npy')
             member.compress_type = ZIP_DEFLATED
@@ -179,18 +216,39 @@ def index_tiles(
     return sorted(counts, key=lambda k: -counts[k])
 
 
+class LandMasks(NamedTuple):
+    """Verified dry-land and coastline raster inputs for assigning local IDs."""
+
+    dry: FilePin
+    coast: FilePin
+
+
 def render_tiles(
-    grid: Grid, directory: Path, sources: LandSources, keys: list[int]
+    grid: Grid, directory: Path, sources: LandSources, keys: list[int], masks: LandMasks
 ) -> None:
     """Save the connectivity and edge intervals of each assigned tile."""
     tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
-    with np.load(sources.index_path) as index:
+    files = RunFilePins()
+    with (
+        np.load(sources.index_path) as index,
+        open_mask(masks.dry, grid, files) as dry,
+        open_mask(masks.coast, grid, files) as land,
+    ):
         for key in keys:
             check_cancelled()
             polygons, water = sources.polygons(index[str(key)])
             coast = shp.STRtree(polygons)
-            for name, holes in [('land', water), ('coast', shp.STRtree([]))]:
-                labels, count, borders = land_tile(grid, tiles[key], coast, holes)
+            x, r, y, b = tiles[key]
+            for name, holes, raster in [
+                ('land', water, dry),
+                ('coast', shp.STRtree([]), land),
+            ]:
+                mask = raster.ReadAsArray(x, y, r - x, b - y)
+                # Each GDAL block belongs to just one tile.
+                raster.FlushCache()
+                labels, count, borders = land_tile(
+                    grid, tiles[key], coast, holes, mask=mask
+                )
                 save_tile(directory / f'{name}-{key}.npz', labels, count, borders)
 
 

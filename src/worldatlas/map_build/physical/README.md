@@ -31,6 +31,8 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
+The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. Within each window it draws IDs for all but the most complex polygon, then assigns the remaining land cells to that polygon. Connections between polygons always come from their original geometry.
+
 All divisions reuse three files under `components/`. The two tile archives, `coast.zip` and `land.zip`, store local map cell runs and the intervals where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. `tiles.npz` locates the original coastline features and Parquet rows in the shared source cache. Rebuild the physical grid once if those files are missing.
 
 The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. It checks the joined dry land against the physical grid. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)

@@ -32,7 +32,7 @@ from worldatlas.map_build.inputs.configuration import (
 )
 from worldatlas.map_build.physical import components, composition, land
 from worldatlas.map_build.physical import union as water_union
-from worldatlas.map_build.physical.land_tiles import INDEX
+from worldatlas.map_build.physical.land_tiles import INDEX, LandMasks
 from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
@@ -248,6 +248,13 @@ class PhysicalBuild:
             union_config, water_mask = self._merge_water(water_config, shards)
             compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
             component_directory = self.output / 'components'
+            masks = LandMasks(
+                FilePin(
+                    path=str(self.output / 'physical' / 'physical-dry.tif'),
+                    sha256=output_checksums['physical-dry.tif'],
+                ),
+                land_mask,
+            )
 
             def build_components() -> None:
                 """Resolve the raw files even when raster checkpoints were reused."""
@@ -259,6 +266,7 @@ class PhysicalBuild:
                     component_directory,
                     land_settings['land'],
                     paths,
+                    masks,
                     self.water_batch_size,
                     self.water_workers,
                     self.timing,
@@ -275,6 +283,7 @@ class PhysicalBuild:
                 inputs=[
                     land_config,
                     water_config,
+                    *masks,
                     *self.files.row_streams(self.output / 'physical'),
                 ],
                 includes_downloads=True,

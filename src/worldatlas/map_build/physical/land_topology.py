@@ -215,8 +215,33 @@ def _sample(parts: np.ndarray, grid: Grid, tile: Window, offset: int) -> np.ndar
     return raster.ReadAsArray()
 
 
+def _masked_labels(
+    parts: np.ndarray, grid: Grid, tile: Window, offset: int, mask: np.ndarray
+) -> np.ndarray:
+    """Reuse the physical coverage when assigning polygon IDs.
+
+    Returns:
+        Local labels. The polygon with the most vertices owns the remaining
+        dry cells after all other polygons have been drawn.
+    """
+    if len(parts) == 1:
+        return mask.astype(np.int32) * (offset + 1)
+    largest = int(shp.get_num_coordinates(parts).argmax())
+    labels = _sample(np.delete(parts, largest), grid, tile, 0)
+    labels[labels > largest] += 1
+    labels[labels == 0] = largest + 1
+    labels += offset
+    labels[mask == 0] = 0
+    return labels
+
+
 def land_tile(
-    grid: Grid, window: Window, coastline: shp.STRtree, water: shp.STRtree
+    grid: Grid,
+    window: Window,
+    coastline: shp.STRtree,
+    water: shp.STRtree,
+    *,
+    mask: np.ndarray | None = None,
 ) -> tuple[np.ndarray, int, Borders]:
     """Subtract inland water and connect land across small overlay windows.
 
@@ -225,6 +250,7 @@ def land_tile(
         window: Global extent to process.
         coastline: Index of land polygons before removing inland water.
         water: Index of inland-water polygons selected by the physical build.
+        mask: Existing physical coverage for an uncut tile, by row and column.
 
     Returns:
         Local polygon IDs by row and column, component count including
@@ -246,9 +272,14 @@ def land_tile(
             if not len(parts):
                 continue
             x, r, y, b = tile
-            labels[
+            region = np.s_[
                 y - window.top : b - window.top, x - window.left : r - window.left
-            ] = _sample(parts, grid, tile, graph.count)
+            ]
+            labels[region] = (
+                _sample(parts, grid, tile, graph.count)
+                if mask is None
+                else _masked_labels(parts, grid, tile, graph.count, mask[region])
+            )
             graph.add(tile, len(parts), _contacts(parts, box))
     groups, borders = graph.resolve()
     return groups[labels], int(groups.max()), borders

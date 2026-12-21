@@ -20,6 +20,7 @@ from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.map_build.physical.land_tiles import (
     INDEX,
     TILE_SIDE,
+    LandMasks,
     LandSources,
     index_tiles,
     render_tiles,
@@ -123,11 +124,16 @@ def write_component_grid(
 
 
 def _render(
-    grid: Grid, scratch: Path, sources: LandSources, keys: list[int], timing: TaskTiming
+    grid: Grid,
+    scratch: Path,
+    sources: LandSources,
+    masks: LandMasks,
+    keys: list[int],
+    timing: TaskTiming,
 ) -> None:
     """Give one worker a disjoint set of tiles and a single journal interval."""
     with timing.measure('physical', f'land-tiles/{keys[0]}'):
-        render_tiles(grid, scratch, sources, keys)
+        render_tiles(grid, scratch, sources, keys, masks)
 
 
 def build(
@@ -135,6 +141,7 @@ def build(
     destination: Path,
     layers: list[LandLayer[FilePin]],
     water: list[Path],
+    masks: LandMasks,
     batch_size: int,
     workers: int,
     timing: Timing,
@@ -147,6 +154,7 @@ def build(
         destination: New directory for component grids.
         layers: Verified coastline selections.
         water: Verified inland water shard paths.
+        masks: Rasterized map cell classes before and after removing water.
         batch_size: Features to partition together.
         workers: Maximum simultaneous overlay processes.
         timing: Physical build journal.
@@ -155,11 +163,21 @@ def build(
     with task_scratch(destination) as scratch:
         destination.mkdir()
         sources = LandSources(destination / INDEX, layers, water.__getitem__)
-        keys = index_tiles(grid, scratch, sources.index_path, layers, water, batch_size)
+        keys = index_tiles(
+            grid,
+            scratch,
+            sources.index_path,
+            layers,
+            water,
+            batch_size,
+            timing,
+            workers,
+            lock,
+        )
         if workers > 1 and len(keys) > 1:
             run_processes(
                 [
-                    partial(_render, grid, scratch, sources, keys[i::workers])
+                    partial(_render, grid, scratch, sources, masks, keys[i::workers])
                     for i in range(min(workers, len(keys)))
                 ],
                 workers,
@@ -167,7 +185,7 @@ def build(
                 run_lock=lock,
             )
         else:
-            render_tiles(grid, scratch, sources, keys)
+            render_tiles(grid, scratch, sources, keys, masks)
         pack_tiles(scratch, keys, destination)
 
 

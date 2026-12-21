@@ -18,13 +18,20 @@ from worldatlas.map_build.core.layers import write_layer
 from worldatlas.map_build.execution.runtime import RunLock
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical import components
-from worldatlas.map_build.physical.land_tiles import INDEX, LandSources, index_tiles
+from worldatlas.map_build.physical.land_tiles import (
+    INDEX,
+    LandMasks,
+    LandSources,
+    index_tiles,
+)
 from worldatlas.map_build.physical.land_topology import (
     Window,
     _coverage,
     _overlaps,
     land_tile,
 )
+from worldatlas.map_build.physical.sources import create_mask
+from worldatlas.shared.files import pin_file
 
 
 class LandTopologyTests(unittest.TestCase):
@@ -35,6 +42,28 @@ class LandTopologyTests(unittest.TestCase):
             self.grid, Window(*self.grid.bounds), shp.STRtree(land), shp.STRtree(water)
         )
         return labels
+
+    def test_mask_preserves_the_island_inside_a_lake_and_the_unsampled_bridge(self):
+        west = shp.box(-66, -60, -56, -47)
+        east = shp.box(80, -60, 86, -50)
+        neck = shp.box(-57, -55.2, 81, -55.1)
+        island = shp.box(-64, -54, -62, -51)
+        lake = shp.box(-65, -57, -60, -49).difference(island)
+        args = (
+            self.grid,
+            Window(*self.grid.bounds),
+            shp.STRtree([west, neck, east]),
+            shp.STRtree([lake]),
+        )
+        expected, count, edges = land_tile(*args)
+        mask = (expected != 0).astype(np.uint8)
+        labels, total, borders = land_tile(*args, mask=mask)
+        self.assertEqual((total, borders), (count, edges))
+        np.testing.assert_array_equal(labels, expected)
+        self.assertEqual(labels[144, 121], labels[144, 261])
+        self.assertNotEqual(labels[142, 117], labels[144, 261])
+        self.assertGreater(labels[142, 117], 0)
+        self.assertEqual(labels[140, 118], 0)
 
     def test_completely_submerged_land_has_no_dry_component(self):
         land = shp.box(-50, -5, -45, 5)
@@ -115,7 +144,9 @@ class LandTopologyTests(unittest.TestCase):
             path,
             row_group_size=2,
         )
-        keys = index_tiles(grid, root, root / INDEX, coast, [path], 1)
+        timing = self.enterContext(closing(Timing(root / 'events')))
+        lock = self.enterContext(closing(RunLock(root / 'lock')))
+        keys = index_tiles(grid, root, root / INDEX, coast, [path], 1, timing, 1, lock)
         self.assertEqual(keys, [0])
 
         def get_file(i):
@@ -134,9 +165,10 @@ class LandTopologyTests(unittest.TestCase):
             self.assertEqual((len(polygons), len(empty)), (0, 0))
 
     def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
+        from zipfile import ZipFile
+
         from worldatlas.map_build.physical.land_tiles import save_tile
         from worldatlas.map_build.physical.land_topology import Borders
-        from zipfile import ZipFile
 
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         grid = Grid(4, 1, 90)
@@ -232,6 +264,19 @@ class LandTopologyTests(unittest.TestCase):
             ),
             path,
         )
+
+        def make_mask(name, water):
+            raster = root / f'{name}.tif'
+            labels, _, _ = land_tile(
+                grid, Window(*grid.bounds), shp.STRtree(features), shp.STRtree(water)
+            )
+            with create_mask(raster, grid) as dataset:
+                dataset.GetRasterBand(1).WriteArray((labels != 0).astype(np.uint8))
+            return pin_file(raster)
+
+        masks = LandMasks(
+            make_mask('dry', [shp.box(-177.01, 88, -177, 90)]), make_mask('coast', [])
+        )
         for n in (1, 2):
             directory = root / str(n)
             components.build(
@@ -239,6 +284,7 @@ class LandTopologyTests(unittest.TestCase):
                 directory,
                 [{'dataset': str(land), 'where': None}],
                 [path],
+                masks,
                 1,
                 n,
                 timing,
