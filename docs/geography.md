@@ -27,7 +27,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Establish regions and anchor islands.** Use `scope_component` to select one connected piece of dry land. Selecting the dry mainland leaves river and lake islands for `nearest_land`. Use `scope_landmass` when the assignment should include all dry land inside the coastline, including those islands. Keep only the anchors needed to assign islands and their satellites correctly.
+1. **Establish regions and anchor islands.** [Choose the scope](#choose-the-land-scope) for each land point. Keep only the anchors needed to assign islands and their satellites correctly.
    - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Boundaries cut the coastal footprint across inland water. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). Include whole coastal anchor islands in the same rule, with one label point per island.
    - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
 
@@ -38,6 +38,16 @@ For a parent with land, use these four [assignment stages](../src/worldatlas/map
 4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
 
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. Check gaps, overlaps and connectivity across the longitude seam.
+
+### Choose the land scope
+
+For each land point in `divide_area`, decide whether the boundary should also assign river and lake islands. Both scopes cut the same coastal footprint within the parent. They differ in which dry land receives the result.
+
+1. **Default to `scope_landmass`.** Use the boundary to assign all dry land within the selected coastline, including inland islands. If a line clips an island that belongs on one side, check the mapped banks and main channel. Fix an inaccurate line at its source.
+2. **Use `scope_component` for a specific dry piece.** Choose it when the geography calls for separate assignment across inland water. For example, select both mainland banks and leave intervening islands to `nearest_land` when the nearest bank best determines their region. It also selects an individual inland anchor without claiming its surrounding mainland. State which land should be separate and why.
+3. **Check the outcome.** If both choices seem plausible, compare the affected banks, whole islands, satellite islands and nearby water on the map. Check which shores serve as references for `nearest_land`. Keep the default when the geography is equivalent. Fewer warnings or fewer changed cells alone cannot justify switching scopes.
+
+A single rule can use both roles for different features. Use `scope_area` for a specified geographic extent. Water-only rules do not use either land selector.
 
 ## Choose and document sources
 

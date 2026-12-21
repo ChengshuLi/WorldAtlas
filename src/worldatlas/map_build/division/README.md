@@ -38,7 +38,7 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 
 A rule selects the union of its `scope_area` polygons and point selections within the parent. Without selectors, it uses the entire parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
 
-Land points select connected polygons. Choose the role according to the geographic feature the point identifies.
+Land points select connected polygons. For `divide_area`, [choose the scope per point](../../../../docs/geography.md#choose-the-land-scope). The geographic default is `scope_landmass`. The rule must specify the role explicitly.
 
 | Selection | Scope | Reference for `nearest_land` |
 | --- | --- | --- |
