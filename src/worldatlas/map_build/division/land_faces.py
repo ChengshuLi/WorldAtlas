@@ -218,7 +218,7 @@ def _coastal_terminals(
                 key = str(y // TILE_SIDE * columns + x // TILE_SIDE)
                 if key not in index:
                     continue
-                polygons, _ = sources._replace(water=None).polygons(index[key])
+                polygons, _ = sources.polygons(index[key])
                 tree = shp.STRtree(polygons)
                 centre = (float(grid.longitude(x)), float(grid.latitude(y)))
                 link = shp.LineString([xy, centre])

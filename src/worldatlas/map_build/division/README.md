@@ -47,7 +47,9 @@ Land points select connected polygons. Choose the role according to the geograph
 
 For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
 
-For `divide_area` with land points and `unit=cell`, cut the selected geography before assigning map cells. A landmass scope carries the division across inland water. A dry-only scope keeps the channels open. A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
+For `divide_area` with land points and `unit=cell`, cut the coastal footprint inside the parent. The boundary can continue across inland water. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
+
+A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
 
 GDAL determines which cell centres a polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
 

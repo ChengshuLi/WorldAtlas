@@ -33,6 +33,7 @@ from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     CompiledRule,
     DivisionReuseInputs,
+    cuts_landmass,
 )
 from worldatlas.map_build.division.land_faces import (
     resolve_sources,
@@ -289,15 +290,8 @@ def execute_rule(
                     rule["features"].get("boundary_line", ()),
                     rule["targets"],
                     directory,
-                    land_sources=context.land_sources(dry=not scope.landmass_ids)
-                    if rule["unit"] == "cell"
-                    and (
-                        scope.landmass_ids
-                        or (
-                            rule["physical_class"] == "land"
-                            and "scope_component" in rule["features"]
-                        )
-                    )
+                    land_sources=context.land_sources(dry=False)
+                    if cuts_landmass(rule)
                     else None,
                     world=context.parent_id == 0,
                 )

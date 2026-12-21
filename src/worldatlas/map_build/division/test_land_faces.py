@@ -394,7 +394,44 @@ class LandFacesTests(TestCase):
         self.assertIsNotNone(water_components.component_id_at_cell(110, 82))
         self.assertIsNone(water_components.component_id_at_cell(121, 88))
 
-    def test_dry_cut_uses_the_original_inland_water_and_validates_reuse(self):
+    def test_distant_anchor_does_not_change_the_mainland_cut(self):
+        # A river separates the left label from three cells of its region.
+        # The boundary lies farther east. Both banks are explicitly selected.
+        root = self.root
+        rule = self.rule
+        features = rule["features"]
+        del features["scope_landmass"]
+        features["scope_component"] = [self.left, self.right]
+        island = feature(shp.Point(-41.5, -1.5))
+        for name in ("mainland", "with-island"):
+            if name == "with-island":
+                features["scope_landmass"] = [island]
+                rule["targets"].append(dict(entity_id=11, point=island["geometry"]))
+            result = execute_rule(self.context, rule, root / "empty", root / name)
+            with open_grid(result["directory"], self.grid) as owned:
+                self.assertEqual(
+                    owned.crop(88, 120, 136).tolist(),
+                    [11] * 4 + [0] + [11] * 3 + [12] * 8,
+                )
+                self.assertEqual(
+                    owned.crop(91, 138, 139).tolist(),
+                    [11 if name == "with-island" else 0],
+                )
+
+    def test_only_the_selected_dry_bank_receives_the_cut(self):
+        rule = self.rule
+        del rule["features"]["scope_landmass"]
+        rule["features"]["scope_component"] = [self.right]
+        rule["targets"][0]["point"] = feature(shp.Point(-54.5, 1.5))["geometry"]
+        result = execute_rule(
+            self.context, rule, self.root / "empty", self.root / "bank"
+        )
+        with open_grid(result["directory"], self.grid) as owned:
+            self.assertEqual(
+                owned.crop(88, 120, 136).tolist(), [0] * 5 + [11] * 3 + [12] * 8
+            )
+
+    def test_dry_components_use_inland_water_and_reuse_pins_the_cut_surface(self):
 
         import pyarrow as pa
         import pyarrow.parquet as pq
@@ -442,13 +479,27 @@ class LandFacesTests(TestCase):
         with patch.object(r2, 'make_r2_client'):
             sources = self.context.land_sources(dry=True)
             self.assertIs(sources, self.context.land_sources(dry=True))
-            self.context._clip_components('coast', root / 'scoped-coast')
-            self.context._clip_components('land', root / 'scoped-land')
+            mask = np.zeros((180, 360), np.uint32)
+            mask[85:92, 121:133] = 1
+            write_layer(
+                root / 'parent',
+                self.grid,
+                patch_rows(mask, self.grid.bounds, self.grid),
+            )
+            with open_grid(root / 'parent', self.grid) as parent:
+                scoped_components(self.grid, sources, parent, root / 'scoped-land')
             with ComponentGrid(root / 'scoped-land', self.grid) as g:
+                self.assertIsNone(g.component_id_at_cell(120, 88))
                 self.assertIsNone(g.component_id_at_cell(124, 88))
-                self.assertNotEqual(
-                    g.component_id_at_cell(123, 88), g.component_id_at_cell(125, 88)
-                )
+                west = g.component_id_at_cell(123, 88)
+                east = g.component_id_at_cell(125, 88)
+                self.assertIsNotNone(west)
+                self.assertIsNotNone(east)
+                self.assertNotEqual(west, east)
+            rule['features'] = dict(
+                scope_component=[self.left, self.right],
+                boundary_line=[feature(shp.LineString([(-55.5, -5), (-55.5, 7)]))],
+            )
             args = parent_division_reuse_inputs(
                 0,
                 self.grid,
@@ -460,11 +511,9 @@ class LandFacesTests(TestCase):
             self.assertEqual(
                 args[0]['physical']['inland_water'], pin_file(water)['sha256']
             )
-            # Both dry references are labelled separately. A line across open
-            # water cannot sever either one.
-            rule['features'] = dict(
-                scope_component=[self.left, self.right],
-                boundary_line=[feature(shp.LineString([(-55.5, -5), (-55.5, 7)]))],
+            self.assertEqual(
+                args[0]['physical']['coast.zip'],
+                pin_file(root / 'components' / 'coast.zip')['sha256'],
             )
             result = execute_rule(self.context, rule, root / 'empty', root / 'dry-cut')
             with open_grid(result['directory'], self.grid) as owned:

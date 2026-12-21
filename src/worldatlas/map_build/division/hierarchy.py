@@ -26,6 +26,7 @@ from worldatlas.map_build.division.contracts import (
     DivisionChild,
     DivisionReuseInputs,
     ParentDivisionDefinition,
+    cuts_landmass,
 )
 from worldatlas.map_build.division.engine import (
     OwnershipReceipt,
@@ -118,7 +119,9 @@ def parent_division_reuse_inputs(
         Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
     }
     roles = {role for rule in compiled.rules for role in rule["features"]}
-    uses_landmass = bool({"scope_landmass", "landmass_reference"} & roles)
+    uses_landmass = bool({"scope_landmass", "landmass_reference"} & roles) or any(
+        cuts_landmass(rule) for rule in compiled.rules
+    )
     if uses_landmass or any(
         rule["physical_class"] != "water"
         and (rule["unit"] == "component" or "scope_component" in rule["features"])
