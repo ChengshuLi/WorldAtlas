@@ -30,7 +30,7 @@ from worldatlas.map_build.inputs.configuration import (
     PhysicalConfiguration,
     land_dataset_index,
 )
-from worldatlas.map_build.physical import composition, land
+from worldatlas.map_build.physical import components, composition, land
 from worldatlas.map_build.physical import union as water_union
 from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.map_build.physical.water_shards import (
@@ -65,6 +65,7 @@ class PhysicalReport(TypedDict):
     max_parallel_shards: int
     stage_reports: dict[str, FilePin]
     physical_output_sha256: dict[str, str]
+    component_files: list[FilePin]
     downloaded_shard_count: int
 
 
@@ -243,9 +244,40 @@ class PhysicalBuild:
                 water_config, water_sources, cache=cache
             )
 
-        union_config, water_mask = self._merge_water(water_config, shards)
-        compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
+            union_config, water_mask = self._merge_water(water_config, shards)
+            compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
+            component_directory = self.output / 'components'
 
+            def build_components() -> None:
+                """Resolve the raw files even when raster checkpoints were reused."""
+                for source in coastline_sources:
+                    cache.acquire(source)
+                paths = [cache.acquire(source) for source in water_sources]
+                components.build(
+                    self.grid,
+                    component_directory,
+                    land_settings['land'],
+                    paths,
+                    self.water_batch_size,
+                    self.water_workers,
+                    self.timing,
+                    self.run_lock,
+                )
+                components.verify_coverage(
+                    self.grid, component_directory, self.output / 'physical'
+                )
+
+            self._run_task(
+                'components',
+                build_components,
+                component_directory,
+                inputs=[
+                    land_config,
+                    water_config,
+                    *self.files.row_streams(self.output / 'physical'),
+                ],
+                includes_downloads=True,
+            )
         self.files.verify(
             [self.request, land_config, water_config, union_config, compose_config]
         )
@@ -526,6 +558,11 @@ class PhysicalBuild:
             stage: self.files.pin(self.output / stage / 'report.json')
             for stage in ('land', 'union', 'physical')
         }
+        component_files = [
+            pin
+            for name in ('land', 'coast')
+            for pin in self.files.row_streams(self.output / 'components' / name)
+        ]
         report_path = self.output / 'report.json'
 
         def save_report() -> PhysicalReport:
@@ -548,6 +585,7 @@ class PhysicalBuild:
                 'max_parallel_shards': self.water_workers,
                 'stage_reports': stage_reports,
                 'physical_output_sha256': output_checksums,
+                'component_files': component_files,
                 'downloaded_shard_count': downloaded_shard_count,
             }
             write_json(report_path, report)
@@ -562,6 +600,7 @@ class PhysicalBuild:
                 water_config,
                 *stage_reports.values(),
                 *self.files.row_streams(physical_directory),
+                *component_files,
             ],
         )
 

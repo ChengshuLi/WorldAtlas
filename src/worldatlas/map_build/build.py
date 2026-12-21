@@ -56,6 +56,7 @@ from worldatlas.map_build.reports import (
 )
 from worldatlas.shared.database import connect_neon, neon_connection_url
 from worldatlas.shared.files import (
+    FilePin,
     compact_json_bytes,
     pin_file,
     pin_file_bytes,
@@ -114,6 +115,8 @@ def physical_reference(
     if previous["inland_water"] not in (water_settings, old_water_settings):
         raise ValueError("physical input differs from the source run: inland_water")
 
+    if not report.get("component_files"):
+        raise ValueError("rebuild the physical grid to include vector land components")
     checksums = report["physical_output_sha256"]
     files = {
         "rows.u32le": checksums["rows.u32le"],
@@ -125,9 +128,10 @@ def physical_reference(
         "status": "reused",
         "source_run": str(run),
         "pins": [
-            {"path": str(root / "physical" / name), "sha256": digest}
+            FilePin(path=str(root / "physical" / name), sha256=digest)
             for name, digest in files.items()
-        ],
+        ]
+        + report["component_files"],
     }
 
 
