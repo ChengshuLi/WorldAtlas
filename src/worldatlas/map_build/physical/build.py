@@ -496,6 +496,7 @@ class PhysicalBuild:
                 self.grid,
                 land=land_mask,
                 water=water_mask,
+                water_workers=self.water_workers,
                 water_sources=(
                     cache.acquire(source)
                     for source in self.configuration["inland_water"]["files"]

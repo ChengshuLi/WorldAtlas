@@ -12,7 +12,9 @@ Suppose a rule assigns an island to the closest mainland owner. A reference poin
 
 A narrow strip of dry land can pass between grid centers. Before measuring distances, the builder checks the [physical links](../physical/README.md) across corners and gaps of one missing cell. Both centers must share a continuous dry path inside their local window in the pinned water polygons. For an inland fragment, all its centers must also lie on one dry patch. The search ignores links that leave the parent.
 
-Linked unassigned fragments enter the same distance search. If a group connects to already assigned land with one owner, it takes that owner. Conflicting or unknown bank ownership leaves the original components independent. This step never relabels a previous claim or promotes an island to a distance reference.
+When both fragments lie wholly on one dry patch, they enter the same distance search. If only a tip passes that test, it can follow the component at the other end without affecting that component's search. This matters when the grid joins separate islands across a narrow channel.
+
+A group connected to one assigned bank follows its owner. Conflicting or unknown owners, multiple independent search targets or a mix of both types of contact leave the original components independent. Earlier assignments and distance references stay fixed.
 
 The search picks a starting owner for each component using the shore sample closest to its first cell on a sphere. It then measures WGS84 distances to establish a distance the other owners have to beat. It uses distance bounds to rule out competitors and measures exact WGS84 distances when the bounds leave the winner open. The distance bounds allow an extra millimetre for rounding, and the spatial index rounds its search radius outward. These allowances only keep extra candidates in the search. The smaller measured distance wins, with the lower entity ID winning an exact tie.
 

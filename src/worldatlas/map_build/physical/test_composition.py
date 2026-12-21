@@ -42,9 +42,17 @@ class ComposeTests(unittest.TestCase):
     def build(self, output, **options):
         settings = json.loads(self.p.read_bytes())
         return b.run(
-            sha256_file(self.p), output, Grid(**settings['grid']), land=settings['land'], water=settings['water'],
-            minimum_free_bytes=settings['minimum_free_bytes'], water_sources=(),
-            rows_per_block=settings.get('rows_per_block', 128), files=RunFilePins(), **options,
+            sha256_file(self.p),
+            output,
+            Grid(**settings['grid']),
+            land=settings['land'],
+            water=settings['water'],
+            minimum_free_bytes=settings['minimum_free_bytes'],
+            water_sources=(),
+            water_workers=1,
+            rows_per_block=settings.get('rows_per_block', 128),
+            files=RunFilePins(),
+            **options,
         )
 
     def tearDown(self):
@@ -70,7 +78,9 @@ class ComposeTests(unittest.TestCase):
                 expected_offsets = [0]
                 for row in dry_land:
                     ends = np.flatnonzero(np.r_[row[1:] != row[:-1], True])
-                    expected.extend([int(end + 1), 17 if row[end] else 1] for end in ends)
+                    expected.extend(
+                        [int(end + 1), 17 if row[end] else 1] for end in ends
+                    )
                     expected_offsets.append(len(expected))
                 self.assertEqual(pairs, expected)
                 self.assertEqual(offsets, expected_offsets)
@@ -160,7 +170,10 @@ class ComposeTests(unittest.TestCase):
             self.cfg[name] = {'path': str(p), 'sha256': sha256_file(p)}
             self.p.write_text(json.dumps(self.cfg))
             out = self.d / ('typed-' + name)
-            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'one uint8 band'):
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, 'one uint8 band'),
+            ):
                 self.build(out)
             self.assertFalse(out.exists())
             self.cfg[name] = original
@@ -171,7 +184,9 @@ class ComposeTests(unittest.TestCase):
             p = self.inputs / (name + '-nonbinary.tif')
             with gdal.Open(original['path']) as source:
                 with gdal.GetDriverByName('GTiff').CreateCopy(str(p), source) as mask:
-                    mask.GetRasterBand(1).WriteArray(np.array([[2]], dtype=np.uint8), 0, 0)
+                    mask.GetRasterBand(1).WriteArray(
+                        np.array([[2]], dtype=np.uint8), 0, 0
+                    )
             self.cfg[name] = {'path': str(p), 'sha256': sha256_file(p)}
             self.p.write_text(json.dumps(self.cfg))
             with self.assertRaisesRegex(ValueError, 'nonbinary'):

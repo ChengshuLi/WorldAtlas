@@ -83,6 +83,7 @@ def run(
     land: FilePin,
     water: FilePin,
     water_sources: Iterable[Path],
+    water_workers: int,
     minimum_free_bytes: int,
     rows_per_block: int,
     files: RunFilePins,
@@ -97,6 +98,7 @@ def run(
         land: Pin for the binary coastline land mask.
         water: Pin for the binary inland water mask.
         water_sources: Verified polygons used to produce the water mask.
+        water_workers: Number of workers checking dry paths through inland water.
         minimum_free_bytes: Shared disk reserve in bytes.
         rows_per_block: Number of grid rows to process at a time.
         files: Attempt-local file checksum verifier.
@@ -147,7 +149,7 @@ def run(
     water_mask.Close()
     with (out / 'rows.u32le').open('xb') as f:
         np.asarray(offsets, dtype='<u4').tofile(f)
-    links = land_links(grid, out, land_mask, water_sources)
+    links = land_links(grid, out, land_mask, water_sources, water_workers)
     links.astype("<u4").tofile(out / LAND_LINKS)
     land_mask.Close()
     files.verify(source_masks.values())

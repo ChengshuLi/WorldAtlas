@@ -1,6 +1,9 @@
 """Recover short inland land connections lost by sampling cell centers."""
 
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from itertools import batched
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -184,9 +187,15 @@ def _dry_parts(windows: np.ndarray, water: sh.STRtree) -> tuple[np.ndarray, np.n
     # Rectangle clipping is fast but may create invalid rings at tile edges.
     if not sh.is_valid(clipped).all():
         clipped = sh.intersection(original, tile)
-    # Subtract all water at once. A large island can have thousands of
-    # ponds inside its extent. Recutting the same polygon for each is quadratic.
-    dry = sh.difference(windows, sh.union_all(clipped))
+    # Most small windows intersect only one or two features. For a large
+    # extent with many lakes, union once instead of recutting the same polygon.
+    dry = windows.copy()
+    i, j = sh.STRtree(clipped).query(windows)
+    counts = np.bincount(i, minlength=len(windows))
+    for k in np.flatnonzero(counts > 1):
+        dry[k] = windows[k].difference(sh.union_all(clipped[j[i == k]]))
+    single = counts[i] == 1
+    dry[i[single]] = sh.difference(windows[i[single]], clipped[j[single]])
     return sh.get_parts(dry, return_index=True)
 
 
@@ -242,7 +251,7 @@ def _inland_centers(
 
 
 def land_links(
-    grid: Grid, physical: Path, land: gdal.Dataset, paths: Iterable[Path]
+    grid: Grid, physical: Path, land: gdal.Dataset, paths: Iterable[Path], workers: int
 ) -> np.ndarray:
     """Build sparse inland connections for nearest land without modifying the grid.
 
@@ -251,9 +260,11 @@ def land_links(
         physical: Complete physical row streams.
         land: Coastline mask.
         paths: Inland water shards in the physical selection.
+        workers: Concurrent geometry batches sharing the read-only water index.
 
     Returns:
-        Verified pairs of dry cells as (column, row, column, row).
+        Directed pairs of dry cells as (column, row, column, row).
+        Only the first component is certified to lie on one dry patch.
     """
     with TemporaryDirectory(dir=physical) as temp:
         directory = Path(temp) / "components"
@@ -289,13 +300,28 @@ def land_links(
     water = sh.STRtree(
         np.concatenate([np.empty(0, dtype=object), *_water_polygons(paths, index)])
     )
-    allowed = coastal.copy()
-    for batch in _tiles(extents, grid):
+    allowed = np.zeros_like(coastal)
+
+    def verify_fragment(batch: np.ndarray) -> None:
+        """Mark whole fragments when every center occupies one dry patch.
+
+        Args:
+            batch: Distinct component positions for this tile.
+        """
+        check_cancelled()
         parts, local = _dry_parts(extents[batch], water)
         k = batch[local]
         allowed[ids[k[sh.contains_properly(parts, centers[k])]]] = True
+
     valid = np.zeros(len(pairs), bool)
-    for batch in _tiles(windows, grid):
+
+    def verify_path(batch: np.ndarray) -> None:
+        """Mark pairs sharing a local dry path.
+
+        Args:
+            batch: Distinct contact positions for this tile.
+        """
+        check_cancelled()
         parts, local = _dry_parts(windows[batch], water)
         k = batch[local]
         same = sh.contains_xy(
@@ -304,4 +330,16 @@ def land_links(
         # A window with no mapped water is missing evidence for the gap.
         wet = sh.area(parts) < sh.area(windows[k])
         valid[k[same & wet]] = True
-    return pairs[valid & allowed[a] & allowed[b], :4]
+
+    # GEOS releases the GIL. Each batch writes to distinct array positions.
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for items, verify in ((extents, verify_fragment), (windows, verify_path)):
+            for batch in batched(_tiles(items, grid), 256):
+                tasks = [pool.submit(copy_context().run, verify, i) for i in batch]
+                for task in tasks:
+                    task.result()
+    # Store the direction. A fragment spanning several source islands can
+    # guide an attached tip but must never be moved with that tip.
+    forward = pairs[valid & allowed[a], :4]
+    reverse = pairs[valid & allowed[b], :4][:, [2, 3, 0, 1]]
+    return np.vstack((forward, reverse))

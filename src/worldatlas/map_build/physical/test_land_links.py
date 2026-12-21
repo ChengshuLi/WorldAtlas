@@ -39,13 +39,20 @@ class LandLinkTests(unittest.TestCase):
                 for s in (wet, dry)
             ]
         pq.write_table(pa.table(data), source)
-        return links.land_links(self.grid, physical, self.coast, [source]).tolist()
+        return links.land_links(self.grid, physical, self.coast, [source], 2).tolist()
 
     def test_diagonal_strip_has_a_dry_path(self):
         self.assertEqual(
             self.make_links(sh.LineString([(-155, 65), (-145, 55)]).buffer(2)),
-            [[2, 2, 3, 3]],
+            [[2, 2, 3, 3], [3, 3, 2, 2]],
         )
+
+    def test_water_features_form_one_barrier_together(self):
+        box = sh.box(0, 0, 10, 10)
+        water = sh.STRtree([sh.box(4, -1, 6, 6), sh.box(4, 5, 6, 11)])
+        parts, indices = links._dry_parts(np.array([box]), water)
+        self.assertEqual(indices.tolist(), [0, 0])
+        self.assertEqual(sh.area(parts).tolist(), [40, 40])
 
     def test_missing_water_does_not_prove_continuity(self):
         with patch.object(links, "_water_polygons", return_value=[]):
@@ -63,12 +70,12 @@ class LandLinkTests(unittest.TestCase):
 
     def test_curved_dry_route_can_miss_the_intermediate_center(self):
         path = sh.LineString([(-155, 65), (-145, 69), (-135, 65)]).buffer(0.7)
-        self.assertEqual(self.make_links(path), [[2, 2, 4, 2]])
+        self.assertEqual(self.make_links(path), [[2, 2, 4, 2], [4, 2, 2, 2]])
 
     def test_one_component_spanning_separate_source_islands_is_ambiguous(self):
         strip = sh.LineString([(-155, 65), (-145, 55)]).buffer(2)
         separate = sh.Point(-165, 65).buffer(2)
-        self.assertEqual(self.make_links(strip.union(separate)), [])
+        self.assertEqual(self.make_links(strip.union(separate)), [[3, 3, 2, 2]])
 
     def test_no_crossing_an_ocean_cell(self):
         self.coast.GetRasterBand(1).WriteArray(np.zeros((1, 1), dtype='u1'), 3, 2)
