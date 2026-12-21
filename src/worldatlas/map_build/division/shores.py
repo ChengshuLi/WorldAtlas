@@ -14,6 +14,7 @@ from worldatlas.map_build.core.rle import (
     RowRunIndex,
     concatenate_uint32_parts,
 )
+from worldatlas.map_build.division.channels import Channel
 from worldatlas.map_build.division.scope import selected
 from worldatlas.map_build.water.shore_distance import (
     OwnedShoreCenters,
@@ -51,6 +52,7 @@ class OwnedShoreRuns:
         self.shore_owner_entity_ids = tuple(
             map(int, np.unique(owner_entity_ids_by_run))
         )
+        self.channels: dict[int, list[Channel]] = {}
         self._indexes = None
         self._index_lock = threading.Lock()
 

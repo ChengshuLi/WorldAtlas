@@ -22,6 +22,7 @@ from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run
 from worldatlas.map_build.core.physical_codes import PHYSICAL_CODE_BY_CLASS
 from worldatlas.map_build.core.rle import RowRunGrid, open_grid, overlay
 from worldatlas.map_build.division.areas import assign_area, divide_area
+from worldatlas.map_build.division.channels import channel_banks
 from worldatlas.map_build.division.claim_merge import (
     ChildOwnershipEligibility,
     merge_rule_claims_for_row,
@@ -372,6 +373,14 @@ class ParentDivision:
         self.grid = grid
         self.children_by_id = compiled.children_by_id
         self.rules = compiled.rules
+        self.channel_boundaries = list(
+            {
+                feature["id"]: feature
+                for rule in self.rules
+                if cuts_landmass(rule)
+                for feature in rule["features"].get("boundary_line", ())
+            }.values()
+        )
         # Keep reuse candidates separate from the results this division actually uses.
         self.shared_reuse_inputs = shared_reuse_inputs
         self.saved_rule_group_receipts = saved_rule_group_receipts
@@ -664,7 +673,7 @@ class ParentDivision:
             # stay valid for the rest of the parent division.
             if self._shore_references_for_water is None:
                 shore_geometry = self.get_physical_shore_geometry()
-                self._shore_references_for_water = shore_geometry.label_by_land_owner(
+                labelled = shore_geometry.label_by_land_owner(
                     starting_ownership,
                     excluded_owner_entity_ids={
                         entity_id
@@ -672,6 +681,14 @@ class ParentDivision:
                         if child["physical_class"] == "land"
                     },
                 )
+                if self.channel_boundaries and len(labelled.shore_owner_entity_ids) > 1:
+                    labelled.channels = channel_banks(
+                        self.parent_physical_grid,
+                        starting_ownership,
+                        self.channel_boundaries,
+                        self.land_sources(dry=True),
+                    )
+                self._shore_references_for_water = labelled
             return self._shore_references_for_water
 
     def eligible_component_grid(
@@ -898,6 +915,11 @@ class ParentDivision:
                 pin["sha256"] for pin in self.file_checksums.row_streams(snapshot)
             ],
         }
+        # A divide can move within a channel without changing any land owners.
+        if name in ("shore-water", "nearest-water") and self.channel_boundaries:
+            starting_inputs["channel_boundaries"] = hashlib.sha256(
+                compact_json_bytes(self.channel_boundaries)
+            ).hexdigest()
         group_reuse_inputs = {
             **starting_inputs,
             "rules": list(rules),

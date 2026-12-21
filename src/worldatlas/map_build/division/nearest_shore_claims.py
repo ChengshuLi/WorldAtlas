@@ -17,6 +17,7 @@ from worldatlas.map_build.core.layers import (
 )
 from worldatlas.map_build.core.rle import complete_row, overlay
 from worldatlas.map_build.division.areas import write_single_owner_claims
+from worldatlas.map_build.division.channels import compare_banks
 from worldatlas.map_build.division.scope import Scope, selected
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.execution.runtime import task_scratch
@@ -282,6 +283,16 @@ def write_nearest_water_cell_claims(
                     shore_indexes,
                     band=distance_limit,
                 )
+                if reference_cells.channels:
+                    compare_banks(
+                        grid,
+                        reference_cells.channels,
+                        owner_entity_ids,
+                        first_column,
+                        first_row,
+                        shore_indexes,
+                        distance_limit,
+                    )
                 window_claim_rows.append(
                     patch_rows(owner_entity_ids, window_bounds, grid)
                 )

@@ -65,7 +65,9 @@ The builder works with stretches of consecutive cells and skips rows outside the
 
 Optional `connected_to` links retain cells connected to any of the linked points. Components are built over the parent, physical class and ownership snapshot before area selectors narrow the query. The same snapshot's component index is shared across rules. Invalid references stop the calculation; an empty eligible query needs no reference. [How connected components work](../core/README.md#connected-components)
 
-The four World ocean rules link to explicit reference points and use S-130 polygons to determine ownership within those components. Remaining pockets reach the final `nearest_water` rule. Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. A coastal cutoff includes its exact threshold. Conservative search margins never change those decisions.
+The four World ocean rules link to explicit reference points and use S-130 polygons to determine ownership within those components. Remaining pockets reach the final `nearest_water` rule. The shore search compares WGS84 distances between map cell centres. Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. A coastal cutoff includes its exact threshold. Conservative search margins never change those decisions.
+
+When a water cell lies between two opposing land centres with different owners, a landmass boundary may separate it from one bank. Use the bank on the same side only if it is also closer along the cross section and closer in the surrounding source polygons. Ambiguous crossings keep the ordinary distance result. This comparison cannot introduce a new basin participant, displace a third owner or extend the coastal band.
 
 Coastal and basin claims run independently against the same ownership snapshot, sharing shore positions and indexes. Their overlapping claims must agree.
 
@@ -96,6 +98,7 @@ Each division checks that only its direct children claim cells and that they cov
 | `areas.py` | Uniform assignment and labelled geometric division. |
 | `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
+| `channels.py` | Compare mapped banks where a landmass boundary follows a narrow channel. |
 | `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
 | `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |
 | `engine.py` | Parent execution, checkpoints, stage dependencies and coverage. |
