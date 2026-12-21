@@ -9,7 +9,7 @@ from zipfile import ZipFile
 
 from osgeo import gdal, ogr, osr
 from pydantic import Field
-from shapely import from_wkb, to_geojson, union_all
+from shapely import from_wkb, get_parts, to_geojson, union_all
 from shapely.geometry import MultiPolygon, Polygon, mapping
 from shapely.geometry.base import BaseGeometry
 from typing_extensions import TypedDict
@@ -35,6 +35,14 @@ class PolygonInteriorPoint(TypedDict, closed=True):
     """Derive a point from one polygon, with a part index for multipart sources."""
 
     part: NotRequired[Annotated[int, Field(ge=0)]]
+
+
+class EnclosedLandPoint(TypedDict, closed=True):
+    """Select land enclosed by polygonal water features on one layer."""
+
+    feature_id: NonEmptyText
+    enclosed_by: Annotated[list[NonEmptyText | int], Field(min_length=1)]
+    land_containing: tuple[float, float]
 
 
 class VectorSelection(FeatureIdentity):
@@ -120,10 +128,68 @@ def _polygon_interior_point(
     polygon = validate_geometry(part)
     if not isinstance(polygon, Polygon):
         raise ValueError("interior_point requires a polygon source")
+    return _interior_point(polygon)
+
+
+def _interior_point(polygon: Polygon) -> dict[str, Any]:
+    """Return a verified GeoJSON label inside the polygon.
+
+    Args:
+        polygon: Selected land or source polygon, including its holes.
+
+    Returns:
+        A point strictly inside the polygon.
+    """
     point = polygon.representative_point()
     if not polygon.contains(point):
         raise ValueError("cannot represent a point strictly inside the source polygon")
     return {"type": "Point", "coordinates": [point.x, point.y]}
+
+
+def _fill_holes(shape: BaseGeometry) -> BaseGeometry:
+    """Fill holes and merge any polygon parts that now overlap.
+
+    Args:
+        shape: A validated polygon or multipolygon.
+
+    Returns:
+        The union of its exterior shells.
+    """
+    return union_all([Polygon(part.exterior) for part in get_parts(shape)])
+
+
+def _enclosed_land_point(
+    selection: EnclosedLandPoint, geometries: dict[str, dict[str, Any]]
+) -> dict[str, Any]:
+    """Label one bounded dry area in the union of the selected water records.
+
+    Args:
+        selection: Water feature IDs and a longitude, latitude hint.
+        geometries: Original provider records indexed by string ID.
+
+    Returns:
+        A point computed from the enclosed polygon, independent of the hint.
+
+    Raises:
+        ValueError: The sources are not polygons or the hint is outside land.
+    """
+    hint = validate_geometry(
+        {"type": "Point", "coordinates": selection["land_containing"]}
+    )
+    water = [
+        validate_geometry(geometries[key])
+        for key in sorted(set(map(str, selection["enclosed_by"])))
+    ]
+    if not all(isinstance(g, (Polygon, MultiPolygon)) for g in water):
+        raise ValueError("enclosed_by requires polygon water sources")
+    merged = union_all(water)
+    # Filling adds only enclosed land. Subtract all water again to keep
+    # lakes inside the island out of the label calculation.
+    enclosed = _fill_holes(merged).difference(merged)
+    for land in get_parts(enclosed):
+        if land.contains(hint):
+            return _interior_point(land)
+    raise ValueError("land_containing must lie strictly inside enclosed land")
 
 
 def polygon_containing(
@@ -322,11 +388,42 @@ def _read_gdal_geometries(
     return result
 
 
+def _select_geometry(
+    selection: VectorSelection, value: dict[str, Any]
+) -> dict[str, Any]:
+    """Apply a selection to a single provider record.
+
+    Args:
+        selection: Requested part, hole handling or label.
+        value: Original provider geometry.
+
+    Returns:
+        Validated output geometry.
+    """
+    if "interior_point" in selection:
+        if "polygon_containing" in selection or selection.get("fill_holes", False):
+            raise ValueError(
+                "interior_point cannot be combined with polygon_containing or fill_holes"
+            )
+        return _polygon_interior_point(value, selection["interior_point"].get("part"))
+    shape = validate_geometry(value)
+    # Test containment against the original holes before filling any of them.
+    if "polygon_containing" in selection:
+        part, shape = polygon_containing(value, shape, selection["polygon_containing"])
+        value = dict(part)
+    if selection.get("fill_holes", False):
+        if not isinstance(shape, (Polygon, MultiPolygon)):
+            raise ValueError("fill_holes requires a polygon source")
+        value = json.loads(to_geojson(_fill_holes(shape)))
+        validate_geometry(value)
+    return value
+
+
 def read_features(
     path: Path | str,
     *,
     id_field: str,
-    selections: list[VectorSelection],
+    selections: list[VectorSelection | EnclosedLandPoint],
     member: str | None = None,
     layer: str | None = None,
 ) -> list[Feature]:
@@ -352,40 +449,26 @@ def read_features(
     geometries = read_provider_geometries(
         path,
         id_field=id_field,
-        source_feature_ids=(item["source_feature_id"] for item in selections),
+        source_feature_ids=(
+            key
+            for item in selections
+            for key in (
+                item["enclosed_by"]
+                if "enclosed_by" in item
+                else [item["source_feature_id"]]
+            )
+        ),
         member=member,
         layer=layer,
     )
     result = []
     for selection in selections:
-        value = geometries[str(selection["source_feature_id"])]
-        if "interior_point" in selection:
-            if "polygon_containing" in selection or selection.get("fill_holes", False):
-                raise ValueError(
-                    "interior_point cannot be combined with polygon_containing or fill_holes"
-                )
-            value = _polygon_interior_point(
-                value, selection["interior_point"].get("part")
-            )
+        if "enclosed_by" in selection:
+            value = _enclosed_land_point(selection, geometries)
         else:
-            shape = validate_geometry(value)
-            # Test containment against the original holes before filling any of them.
-            if "polygon_containing" in selection:
-                value, shape = polygon_containing(
-                    value, shape, selection["polygon_containing"]
-                )
-            if selection.get("fill_holes", False):
-                if isinstance(shape, Polygon):
-                    polygons = [shape]
-                elif isinstance(shape, MultiPolygon):
-                    polygons = list(shape.geoms)
-                else:
-                    raise ValueError("fill_holes requires a polygon source")
-                # A union merges parts that overlap once their holes are filled.
-                value = json.loads(
-                    to_geojson(union_all([Polygon(p.exterior) for p in polygons]))
-                )
-                validate_geometry(value)
+            value = _select_geometry(
+                selection, geometries[str(selection["source_feature_id"])]
+            )
         result.append(
             {
                 "feature_id": selection["feature_id"],
@@ -400,7 +483,7 @@ def selected_vector_features(
     *,
     source_id: SourceId,
     id_field: NonEmptyText,
-    selections: list[VectorSelection],
+    selections: list[VectorSelection | EnclosedLandPoint],
     member: NonEmptyText | None = None,
     layer: NonEmptyText | None = None,
 ) -> FeatureResult:

@@ -331,6 +331,69 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fill_holes requires a polygon source"):
             read_features(self.path, **self.recipe)
 
+    def test_land_between_water_features(self):
+        water = box(0, 0, 12, 12).difference(box(2, 2, 10, 10))
+        path = self.write_geoparquet(
+            ["left", "right", "lake", "other"],
+            [
+                water.intersection(box(0, 0, 6, 12)),
+                water.intersection(box(6, 0, 12, 12)),
+                box(4, 4, 8, 8),
+                box(16, 5, 17, 6),
+            ],
+        )
+        selection = dict(
+            feature_id="island",
+            enclosed_by=["left", "right", "lake", "other"],
+            land_containing=[9, 5],
+        )
+        result = read_features(path, id_field="provider_id", selections=[selection])
+        self.assertEqual(
+            result[0]["geometry"], {"type": "Point", "coordinates": [3, 6]}
+        )
+        selection["land_containing"] = [3.5, 7]
+        selection["enclosed_by"].reverse()
+        self.assertEqual(
+            read_features(path, id_field="provider_id", selections=[selection]), result
+        )
+        for hint in ([2, 5], [6, 6], [1, 1], [13, 13]):
+            selection["land_containing"] = hint
+            with (
+                self.subTest(hint=hint),
+                self.assertRaisesRegex(ValueError, "enclosed land"),
+            ):
+                read_features(path, id_field="provider_id", selections=[selection])
+        selection.update(enclosed_by=["left"], land_containing=[3, 3])
+        with self.assertRaisesRegex(ValueError, "enclosed land"):
+            read_features(path, id_field="provider_id", selections=[selection])
+
+    def test_island_in_a_lake_and_a_channel_open_to_the_exterior(self):
+        outer = box(0, 0, 12, 12).difference(box(1, 1, 11, 11))
+        lake = box(3, 3, 9, 9).difference(box(4, 4, 6, 6))
+        gap = box(0, 4, 2, 4.00001)
+        path = self.write_geoparquet(
+            ["water", "open"], [MultiPolygon([outer, lake]), outer.difference(gap)]
+        )
+        selection = dict(
+            feature_id="island", enclosed_by=["water"], land_containing=[4.5, 5]
+        )
+        result = read_features(path, id_field="provider_id", selections=[selection])
+        self.assertEqual(result[0]["geometry"]["coordinates"], [5, 5])
+        selection.update(enclosed_by=["open"])
+        with self.assertRaisesRegex(ValueError, "enclosed land"):
+            read_features(path, id_field="provider_id", selections=[selection])
+
+    def test_select_one_of_two_enclosed_islands(self):
+        water = box(0, 0, 10, 10).difference(
+            MultiPolygon([box(1, 1, 4, 4), box(5, 1, 9, 4)])
+        )
+        path = self.write_geoparquet(["a"], [water])
+        selection = dict(feature_id="island", enclosed_by=["a"], land_containing=[8, 2])
+        result = read_features(path, id_field="provider_id", selections=[selection])
+        self.assertEqual(result[0]["geometry"]["coordinates"], [7, 2.5])
+        with self.assertRaisesRegex(ValueError, "requires polygon"):
+            read_features(self.path, id_field="provider_id", selections=[selection])
+
     def test_interior_point_selects_valid_part_and_respects_holes(self):
         polygon = Polygon(box(0, 0, 10, 10).exterior.coords, [
             box(1, 1, 4, 9).exterior.coords,
