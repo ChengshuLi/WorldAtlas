@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 import numpy as np
 import shapely as shp
@@ -23,6 +24,7 @@ from worldatlas.map_build.division.land_faces import (
     _parent_area,
     cut_landmasses,
     label_faces,
+    scoped_components,
 )
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import ShoreGeometry
@@ -196,13 +198,35 @@ class LandFacesTests(TestCase):
                 )
             )
             self.assertTrue(_parent_area(parent, Window(140, 150, 85, 90)).is_empty)
+            sources = self.context.land_sources(dry=False)
+            scoped_components(self.grid, sources, parent, root / 'scoped')
             cut_landmasses(
                 self.grid,
-                self.context.land_sources(dry=False),
+                sources,
                 parent,
                 [feature(shp.LineString([(-54, 0), (-54, 6)]))],
                 [feature(shp.box(-61, 2, -59, 3))],
                 root / 'faces',
+                components=root / 'scoped',
+            )
+            with patch(
+                "worldatlas.map_build.division.land_faces._parent_area",
+                side_effect=AssertionError,
+            ):
+                cut_landmasses(
+                    self.grid,
+                    sources,
+                    parent,
+                    [],
+                    [],
+                    root / 'uncut',
+                    components=root / 'scoped',
+                )
+        with ComponentGrid(root / 'uncut', self.grid) as retained:
+            self.assertIsNone(retained.component_id_at_cell(121, 91))
+            self.assertNotEqual(
+                retained.component_id_at_cell(121, 88),
+                retained.component_id_at_cell(134, 88),
             )
         with ComponentGrid(root / 'faces', self.grid) as faces:
             self.assertIsNone(faces.component_id_at_cell(121, 91))
@@ -281,6 +305,22 @@ class LandFacesTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'land rule'):
                 _validate_operation_requirements(bad, bad['features'], bad['targets'])
 
+    def test_cut_through_cell_centres_keeps_west_and_south_when_reversed(self):
+        window = Window(100, 115, 95, 108)
+        coast = shp.STRtree([shp.box(-81, -21, -60, -1)])
+        for line, same, other in [
+            ([(-71.5, -3), (-71.5, -21)], (3, 7), (3, 9)),
+            ([(-80, -8.5), (-62, -8.5)], (4, 8), (2, 8)),
+        ]:
+            for endpoints in (line, line[::-1]):
+                cut = LandCut(np.array([shp.LineString(endpoints)]), [], self.root)
+                labels, count, _ = land_tile(
+                    self.grid, window, coast, shp.STRtree([]), cut=cut
+                )
+                self.assertEqual(count, 2)
+                self.assertEqual(labels[3, 8], labels[same])
+                self.assertNotEqual(labels[3, 8], labels[other])
+
     def test_tile_edge_with_invisible_bridge_and_closed_borders(self):
         land = shp.union_all(
             [
@@ -296,7 +336,7 @@ class LandFacesTests(TestCase):
             self.tile,
             shp.STRtree([land]),
             shp.STRtree([]),
-            cut=LandCut(lines),
+            cut=LandCut(lines, [], self.root),
         )
         self.assertEqual(labels[88, 121], labels[88, 134])
         self.assertNotEqual(labels[88, 120], labels[88, 121])
@@ -307,8 +347,6 @@ class LandFacesTests(TestCase):
         # Changing ownership of one water map cell severs the only path.
         import pyarrow as pa
         import pyarrow.parquet as pq
-
-        from worldatlas.map_build.division.land_faces import scoped_components
 
         root = self.root
         grid = self.grid
@@ -357,7 +395,6 @@ class LandFacesTests(TestCase):
         self.assertIsNone(water_components.component_id_at_cell(121, 88))
 
     def test_dry_cut_uses_the_original_inland_water_and_validates_reuse(self):
-        from unittest.mock import patch
 
         import pyarrow as pa
         import pyarrow.parquet as pq

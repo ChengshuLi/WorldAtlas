@@ -156,8 +156,14 @@ def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Bord
 class LandCut:
     """Index the linework once and cut each small overlay window independently."""
 
-    def __init__(self, lines: np.ndarray) -> None:
-        """Index line segments so a long boundary is never noded in full per window."""
+    def __init__(
+        self, lines: np.ndarray, areas: Sequence[CompiledFeature], components: Path
+    ) -> None:
+        """Index the cuts and scope polygons over the parent's clipped tiles."""
+        self.clipped = components / 'clipped'
+        self.areas = shp.STRtree(
+            [shp.geometry.shape(dict(f['geometry'])) for f in areas]
+        )
         coords, ids = shp.get_coordinates(lines, return_index=True)
         keep = ids[1:] == ids[:-1]
         self.lines = shp.STRtree(
@@ -237,23 +243,19 @@ def cut_landmasses(
     boundaries: Sequence[CompiledFeature],
     areas: Sequence[CompiledFeature],
     directory: Path,
+    *,
+    components: Path,
 ) -> None:
     """Build connected face runs for the coastal footprints cut by this rule.
 
     Landmasses extend across inland water. The final claim still filters
     these faces by the selected landmasses and eligible dry map cells.
+    Reuse the parent's clipped tiles from its component directory unless
+    a boundary or scope polygon requires a new overlay.
     """
     lines = shp.get_parts([shp.geometry.shape(dict(f['geometry'])) for f in boundaries])
-    cut = LandCut(_coastal_terminals(grid, lines, sources))
-    extra = shp.STRtree([shp.geometry.shape(dict(f['geometry'])) for f in areas])
-    _render_faces(
-        grid,
-        sources,
-        parent,
-        directory,
-        extra=extra,
-        cut=cut,
-    )
+    cut = LandCut(_coastal_terminals(grid, lines, sources), areas, components)
+    _render_faces(grid, sources, parent, directory, cut=cut)
 
 
 def scoped_components(
@@ -274,7 +276,6 @@ def _render_faces(
     parent: RowRunGrid | None,
     directory: Path,
     *,
-    extra: shp.STRtree | None = None,
     cut: LandCut | None = None,
 ) -> None:
     """Clip the source polygons, process each tile, then stitch open edges."""
@@ -285,12 +286,16 @@ def _render_faces(
         ZipFile(sources.index_path.with_name(f'{name}.zip')) as archive,
         task_scratch(directory) as scratch,
     ):
+        tiles = scratch / 'tiles'
+        tiles.mkdir()
+        patches: dict[int, Path] = {}
         keys = {int(key) for key in index.files}
-        if extra is not None:
+        if cut is not None:
+            patches = {int(path.stem): path for path in cut.clipped.glob('*.npz')}
             keys.update(
                 i
                 for i, tile in enumerate(windows)
-                if len(extra.query(tile.polygon(grid)))
+                if len(cut.areas.query(tile.polygon(grid)))
             )
         if parent is not None:
             keys.intersection_update(_parent_tiles(grid, parent))
@@ -298,29 +303,32 @@ def _render_faces(
             check_cancelled()
             tile = windows[k]
             box = tile.polygon(grid)
+            # The first pass clips the parent once. Later cuts only replace
+            # tiles touched by this rule, retaining the parent's open edges.
+            additions = cut.areas.query(box) if cut is not None else ()
+            if cut is not None and not len(additions) and not len(cut.lines.query(box)):
+                continue
             mask = _parent_area(parent, tile) if parent is not None else box
-            additions = extra.query(box) if extra is not None else ()
-            # Never reuse a global component ID here. Reuse the uncut tile's
-            # local pieces and join only through edges still inside the parent.
             complete = mask.equals(box)
-            if (
-                complete
-                and not len(additions)
-                and (cut is None or not len(cut.lines.query(box)))
-            ):
+            if cut is None and complete:
                 continue
             shapes, holes = sources.polygons(
                 index.get(str(k), np.empty((3, 0), dtype=np.int64))
             )
-            if extra is not None:
-                shapes = np.concatenate((shapes, extra.geometries[additions]))
+            if cut is not None and len(additions):
+                shapes = np.concatenate((shapes, cut.areas.geometries[additions]))
             if not complete:
                 shapes = shp.intersection(shapes, mask)
                 shapes = shp.get_parts(shapes)
                 shapes = shapes[shp.area(shapes) > 0]
             result = land_tile(grid, tile, shp.STRtree(shapes), holes, cut=cut)
-            save_tile(scratch / f'{k}.npz', *result)
-        write_component_grid(grid, archive, scratch, sorted(keys), directory)
+            patches[k] = tiles / f'{k}.npz'
+            save_tile(patches[k], *result)
+        write_component_grid(grid, archive, patches, sorted(keys), directory)
+        if cut is None:
+            # The parent owns these files until its temporary checkpoints
+            # are removed. Concurrent rules only read the clipped tiles.
+            tiles.rename(directory / 'clipped')
 
 
 def label_faces(

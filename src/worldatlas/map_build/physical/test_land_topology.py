@@ -180,7 +180,9 @@ class LandTopologyTests(unittest.TestCase):
         patches.mkdir()
         save_tile(patches / '0.npz', np.array([[1, 1, 2, 2]]), 2, borders)
         with ZipFile(root / 'land.zip') as archive:
-            components.write_component_grid(grid, archive, patches, [0], root / 'local')
+            components.write_component_grid(
+                grid, archive, {0: patches / '0.npz'}, [0], root / 'local'
+            )
         components.write_world_grid(grid, root / 'land.zip', root / 'world')
         with (
             ComponentGrid(root / 'local', grid) as local,

@@ -244,6 +244,9 @@ def divide_area(
                     boundaries,
                     scope.rule["features"].get("scope_area", ()),
                     faces_directory,
+                    components=scope.physical_component_grid(
+                        "coast" if land_sources.water is None else "land"
+                    ).directory,
                 )
                 land = stack.enter_context(ComponentGrid(faces_directory, grid))
                 faces = Faces(

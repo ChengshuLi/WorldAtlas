@@ -47,7 +47,7 @@ Land points select connected polygons. Choose the role according to the geograph
 
 For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
 
-For `divide_area` with land points and `unit=cell`, cut the selected geography before assigning map cells. A landmass scope carries the division across inland water. A dry-only scope keeps the channels open. The reference roles separately determine which assigned shores can attract other islands.
+For `divide_area` with land points and `unit=cell`, cut the selected geography before assigning map cells. A landmass scope carries the division across inland water. A dry-only scope keeps the channels open. A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
 
 GDAL determines which cell centres a polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
 
@@ -73,7 +73,7 @@ Ownership reports record the first and last occupied rows for each child. When p
 
 Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The whole-map inputs and final assembled output retain their full coverage.
 
-Rule scratch files hold face data or shore search indexes until the rule returns. Normal interruption removes scratch files. Resume clears any scratch left by a forced stop when it retries the task. A parent's `temporary/` directory holds grids shared by rules and the checkpoints that let resume reuse them. For connectivity, the component builder reads eligible rows as they are calculated and saves the finished component grid. The builder deletes `temporary/` once it saves that parent's `result.json`. Rule claims and merged ownership grids remain available for reuse.
+Rule scratch files hold face data or shore search indexes until the rule returns. Normal interruption removes scratch files. Resume clears any scratch left by a forced stop when it retries the task. A parent's `temporary/` directory holds grids shared by rules and the checkpoints that let resume reuse them. When clipping land to a parent, the builder saves temporary copies of only the tiles cut by the parent’s edge. Each rule reuses those tiles and the shared physical tiles, recalculating only where its own lines or polygons intervene. The builder deletes `temporary/` once it saves that parent's `result.json`. Rule claims and merged ownership grids remain available for reuse.
 
 Each parent saves its full receipt in `division/parent-{ID}/result.json`. The division report lists the parent IDs and the final ownership directory.
 

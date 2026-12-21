@@ -41,7 +41,7 @@ def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
 
 
 def _strips(
-    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int]
+    grid: Grid, archive: ZipFile, patches: dict[int, Path], keys: list[int]
 ) -> Iterator[np.ndarray]:
     """Join across tile boundaries before discarding unsampled polygons.
 
@@ -55,10 +55,9 @@ def _strips(
         Returns:
             A local replacement if present, otherwise the shared physical tile.
         """
-        name = f'{key}.npz'
-        if scratch is not None and (scratch / name).exists():
-            return scratch / name
-        return BytesIO(archive.read(name))
+        if key in patches:
+            return patches[key]
+        return BytesIO(archive.read(f'{key}.npz'))
 
     world = Window(*grid.bounds)
     tiles = list(world.tiles(TILE_SIDE))
@@ -110,13 +109,17 @@ def _strips(
 
 
 def write_component_grid(
-    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int], directory: Path
+    grid: Grid,
+    archive: ZipFile,
+    patches: dict[int, Path],
+    keys: list[int],
+    directory: Path,
 ) -> None:
     """Join a set of tiles into one global component grid in row order."""
     directory.mkdir()
     offsets = np.zeros(grid.height + 1, dtype='<u4')
     with (directory / 'runs.u32le').open('wb') as stream:
-        for runs in _strips(grid, archive, scratch, keys):
+        for runs in _strips(grid, archive, patches, keys):
             np.add.at(offsets, runs[:, 0] + 1, 1)
             runs[:, 1:].astype('<u4', copy=False).tofile(stream)
     index = RowRunIndex(0, offsets.cumsum()).trimmed()
@@ -193,7 +196,7 @@ def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
     """Join unmodified tiles without opening any raw files."""
     with ZipFile(source) as archive:
         keys = [int(Path(name).stem) for name in archive.namelist()]
-        write_component_grid(grid, archive, None, keys, directory)
+        write_component_grid(grid, archive, {}, keys, directory)
 
 
 def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
@@ -211,7 +214,7 @@ def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
     # second, worldwide component grid just to compare the two land masks.
     with ZipFile(directory / 'land.zip') as archive, open_grid(physical, grid) as cells:
         keys = [int(Path(name).stem) for name in archive.namelist()]
-        strips = _strips(grid, archive, None, keys)
+        strips = _strips(grid, archive, {}, keys)
         empty = np.empty((0, 4), dtype=np.uint32)
         strip = next(strips, empty)
         start = 0
