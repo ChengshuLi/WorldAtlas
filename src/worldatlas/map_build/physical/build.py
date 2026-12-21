@@ -32,6 +32,7 @@ from worldatlas.map_build.inputs.configuration import (
 )
 from worldatlas.map_build.physical import components, composition, land
 from worldatlas.map_build.physical import union as water_union
+from worldatlas.map_build.physical.land_tiles import INDEX
 from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
@@ -559,9 +560,8 @@ class PhysicalBuild:
             for stage in ('land', 'union', 'physical')
         }
         component_files = [
-            pin
-            for name in ('land', 'coast')
-            for pin in self.files.row_streams(self.output / 'components' / name)
+            self.files.pin(self.output / 'components' / name)
+            for name in ('land.zip', 'coast.zip', INDEX)
         ]
         report_path = self.output / 'report.json'
 

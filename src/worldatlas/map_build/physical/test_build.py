@@ -551,7 +551,7 @@ b.run(sys.argv[1], sys.argv[2])
                 ('configs/union.json', 'checkpoint/input hash mismatch'),
                 ('union/report.json', 'completed stage output changed: physical-union'),
                 ('physical/runs.u32le', 'completed stage output changed: physical-compose|checkpoint/input hash mismatch: .*runs.u32le'),
-                ('components/land/runs.u32le', 'completed stage output changed: physical-components'),
+                ('components/land.zip', 'completed stage output changed: physical-components'),
             ):
                 with self.subTest(name=name):
                     path = out / name

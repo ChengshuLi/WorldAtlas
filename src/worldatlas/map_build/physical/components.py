@@ -2,64 +2,69 @@
 
 from collections.abc import Iterator
 from functools import partial
+from io import BytesIO
 from itertools import groupby
 from pathlib import Path
+from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 
-from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
-from worldatlas.map_build.core.rle import open_grid, write_row_index
+from worldatlas.map_build.core.rle import RowRunIndex, open_grid, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunLock, task_scratch
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
-from worldatlas.map_build.physical.land_tiles import TILE_SIDE, partition, render_tiles
+from worldatlas.map_build.physical.land_tiles import (
+    INDEX,
+    TILE_SIDE,
+    LandSources,
+    index_tiles,
+    render_tiles,
+)
 from worldatlas.map_build.physical.land_topology import Borders, TileGraph, Window
 from worldatlas.shared.files import FilePin
 
 
-def _tile_runs(
-    tile: Window, labels: np.ndarray, groups: np.ndarray, offset: int
-) -> np.ndarray:
-    """Compress local IDs and map nonzero values to global connected sets.
-
-    Returns:
-        Rows of (global row, first column, exclusive end column, group).
-    """
-    changes = np.empty_like(labels, dtype=bool)
-    changes[:, 0] = True
-    changes[:, 1:] = labels[:, 1:] != labels[:, :-1]
-    y, x = np.nonzero(changes)
-    stop = np.where(np.diff(y, append=-1) != 0, labels.shape[1], np.roll(x, -1))
-    code = labels[y, x]
-    keep = code != 0
-    return np.column_stack(
-        (
-            tile.top + y[keep],
-            tile.left + x[keep],
-            tile.left + stop[keep],
-            groups[offset + code[keep]],
-        )
-    ).astype(np.uint32)
+def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
+    """Store each tile once in stable order, independent of process scheduling."""
+    for name in ('land', 'coast'):
+        with ZipFile(destination / f'{name}.zip', 'w') as archive:
+            for key in sorted(keys):
+                check_cancelled()
+                path = scratch / f'{name}-{key}.npz'
+                archive.writestr(ZipInfo(f'{key}.npz'), path.read_bytes())
+                path.unlink()
 
 
 def _strips(
-    grid: Grid, scratch: Path, name: str, keys: list[int]
+    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int]
 ) -> Iterator[np.ndarray]:
     """Join across tile boundaries before discarding unsampled polygons.
 
     Yields:
         A strip's runs in row-major order, with no breaks at tile borders.
     """
+
+    def tile_file(key: int) -> Path | BytesIO:
+        """Locate a tile after clipping.
+
+        Returns:
+            A local replacement if present, otherwise the shared physical tile.
+        """
+        name = f'{key}.npz'
+        if scratch is not None and (scratch / name).exists():
+            return scratch / name
+        return BytesIO(archive.read(name))
+
     world = Window(*grid.bounds)
     tiles = list(world.tiles(TILE_SIDE))
     graph = TileGraph(world, wrap=True)
     for k in keys:
         check_cancelled()
-        with np.load(scratch / f'{name}-{k}.npz') as saved:
+        with np.load(tile_file(k)) as saved:
             edges = Borders(
                 *[
                     [(a, b, int(i)) for a, b, i in saved[key].tolist()]
@@ -76,12 +81,13 @@ def _strips(
         check_cancelled()
         arrays = []
         for k in row:
-            with np.load(scratch / f'{name}-{k}.npz') as saved:
-                arrays.append(
-                    _tile_runs(
-                        tiles[k], saved['labels'], groups, graph.offsets[tiles[k]]
-                    )
-                )
+            with np.load(tile_file(k)) as saved:
+                tile = tiles[k]
+                runs = saved['runs']
+                runs[0] += tile.top
+                runs[1:3] += tile.left
+                runs[3] = groups[graph.offsets[tile] + runs[3]]
+                arrays.append(runs.T)
         runs = np.concatenate(arrays)
         if not len(runs):
             continue
@@ -102,33 +108,26 @@ def _strips(
         yield runs
 
 
-def write_components(
-    grid: Grid, scratch: Path, keys: list[int], destination: Path
+def write_component_grid(
+    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int], directory: Path
 ) -> None:
-    """Write both sets of sorted component streams from completed tile results.
-
-    Args:
-        grid: Full grid.
-        scratch: Directory of local component arrays.
-        keys: Sorted tile indices in row order.
-        destination: New directory under the physical run.
-    """
-    destination.mkdir()
-    for name in ('land', 'coast'):
-        directory = destination / name
-        directory.mkdir()
-        offsets = np.zeros(grid.height + 1, dtype='<u4')
-        with (directory / 'runs.u32le').open('wb') as stream:
-            for runs in _strips(grid, scratch, name, keys):
-                np.add.at(offsets, runs[:, 0] + 1, 1)
-                runs[:, 1:].astype('<u4', copy=False).tofile(stream)
-        write_row_index(directory, grid.height, 0, offsets.cumsum())
+    """Join a set of tiles into one global component grid in row order."""
+    directory.mkdir()
+    offsets = np.zeros(grid.height + 1, dtype='<u4')
+    with (directory / 'runs.u32le').open('wb') as stream:
+        for runs in _strips(grid, archive, scratch, keys):
+            np.add.at(offsets, runs[:, 0] + 1, 1)
+            runs[:, 1:].astype('<u4', copy=False).tofile(stream)
+    index = RowRunIndex(0, offsets.cumsum()).trimmed()
+    write_row_index(directory, grid.height, index.first_row, index.offsets)
 
 
-def _render(grid: Grid, scratch: Path, keys: list[int], timing: TaskTiming) -> None:
+def _render(
+    grid: Grid, scratch: Path, sources: LandSources, keys: list[int], timing: TaskTiming
+) -> None:
     """Give one worker a disjoint set of tiles and a single journal interval."""
     with timing.measure('physical', f'land-tiles/{keys[0]}'):
-        render_tiles(grid, scratch, keys)
+        render_tiles(grid, scratch, sources, keys)
 
 
 def build(
@@ -154,19 +153,13 @@ def build(
         lock: Held build lock.
     """
     with task_scratch(destination) as scratch:
-        partition(grid, scratch / '0', layers, batch_size)
-        for index, path in enumerate(water, 1):
-            partition(grid, scratch / str(index), path, batch_size)
-        keys = [int(p.name) for p in (scratch / '0').iterdir()]
-        # Distribute the most expensive overlays first, using raw size as a
-        # work estimate. Assemble only in canonical row order afterwards.
+        destination.mkdir()
+        sources = LandSources(destination / INDEX, layers, water.__getitem__)
+        keys = index_tiles(grid, scratch, sources.index_path, layers, water, batch_size)
         if workers > 1 and len(keys) > 1:
-            keys.sort(
-                key=lambda k: -sum(p.stat().st_size for p in scratch.glob(f'*/{k}'))
-            )
             run_processes(
                 [
-                    partial(_render, grid, scratch, keys[i::workers])
+                    partial(_render, grid, scratch, sources, keys[i::workers])
                     for i in range(min(workers, len(keys)))
                 ],
                 workers,
@@ -174,8 +167,15 @@ def build(
                 run_lock=lock,
             )
         else:
-            render_tiles(grid, scratch, keys)
-        write_components(grid, scratch, sorted(keys), destination)
+            render_tiles(grid, scratch, sources, keys)
+        pack_tiles(scratch, keys, destination)
+
+
+def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
+    """Join unmodified tiles without opening any raw files."""
+    with ZipFile(source) as archive:
+        keys = [int(Path(name).stem) for name in archive.namelist()]
+        write_component_grid(grid, archive, None, keys, directory)
 
 
 def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
@@ -189,13 +189,22 @@ def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
     Raises:
         ValueError: Some land has no ID or a water cell has a land ID.
     """
-    with (
-        ComponentGrid(directory / 'land', grid) as land,
-        open_grid(physical, grid) as cells,
-    ):
+    # Check the joined rows directly. The physical build need not write a
+    # second, worldwide component grid just to compare the two land masks.
+    with ZipFile(directory / 'land.zip') as archive, open_grid(physical, grid) as cells:
+        keys = [int(Path(name).stem) for name in archive.namelist()]
+        strips = _strips(grid, archive, None, keys)
+        empty = np.empty((0, 4), dtype=np.uint32)
+        strip = next(strips, empty)
+        start = 0
         for y in range(grid.height):
             check_cancelled()
-            runs = land.row(y)
+            if len(strip) and start == len(strip):
+                strip = next(strips, empty)
+                start = 0
+            end = int(np.searchsorted(strip[:, 0], np.uint32(y), side='right'))
+            runs = strip[start:end, 1:3]
+            start = end
             ends, codes = cells.row(y)
             # Remove component breaks within a continuous row of sampled land.
             gaps = runs[:-1, 1] != runs[1:, 0]

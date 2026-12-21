@@ -29,11 +29,11 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 ### Physical connectivity
 
-Build connectivity from the original polygons before sampling their centres. Dissolve the coastline polygons to get each coastal landmass. Remove the selected inland water to get the individual pieces of dry land. A narrow channel can separate two adjacent land samples. A narrow neck can connect two samples even when it contains no cell centre.
+The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
-The builder clips the inputs into tiles for processing. It keeps unsampled fragments until it joins all intervals that overlap along a tile edge, including across 180°. Touching at one point gives no connection. Each sampled component takes the ID of its first run in row order.
+All divisions reuse three files under `components/`. The two tile archives, `coast.zip` and `land.zip`, store local map cell runs and the intervals where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. `tiles.npz` locates the original coastline features and Parquet rows in the shared source cache. Rebuild the physical grid once if those files are missing.
 
-The physical run stores two [component grids](../core/README.md#connected-components) next to the class grid. `components/land` identifies dry land. `components/coast` records the enclosing landmass before subtracting inland water, so a rule can refer to an entire island crossed by rivers. The builder rejects any difference between the dry component coverage and the physical land cells. Rebuild older physical runs once to create these files before reuse.
+The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. It checks the joined dry land against the physical grid. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
 
 ### Checkpoints and outputs
 
@@ -55,9 +55,9 @@ R2 uses the normal boto3 credential chain, with credentials outside the code. Th
 | `water_shards.py` | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
 | `water_batch.py` | Validate and rasterize ordinary batches through GDAL's Python API. |
 | `union.py` | Combine all water shards into one water mask. |
-| `land_tiles.py` | Partition source polygons into temporary batches and sample tiles. |
+| `land_tiles.py` | Index original records and save local polygon connectivity. |
 | `land_topology.py` | Subtract water and join polygon interiors across tile edges. |
-| `components.py` | Write stable component IDs and check coverage against the physical grid. |
+| `components.py` | Join tile edges, assign connected IDs and verify physical coverage. |
 | `composition.py` | Subtract inland water from land and write the physical grid. |
 | `build.py` | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
 

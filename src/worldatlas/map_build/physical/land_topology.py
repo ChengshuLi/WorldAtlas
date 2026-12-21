@@ -243,6 +243,8 @@ def land_tile(
             dry = land.difference(_coverage(water, box))
             parts = shp.get_parts(dry)
             parts = parts[shp.area(parts) > 0]
+            if not len(parts):
+                continue
             x, r, y, b = tile
             labels[
                 y - window.top : b - window.top, x - window.left : r - window.left

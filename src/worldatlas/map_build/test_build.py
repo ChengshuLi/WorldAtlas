@@ -862,7 +862,7 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "rebuild the physical grid"):
             pipeline.physical_reference(runner.out, runner.physical_config)
         source_report.write_bytes(json_bytes(saved))
-        land_runs = physical.parent / "components/land/runs.u32le"
+        land_runs = physical.parent / "components/land.zip"
         original = land_runs.read_bytes()
         land_runs.write_bytes(original + b"changed")
         with self.assertRaisesRegex(ValueError, "checkpoint/input hash mismatch"):

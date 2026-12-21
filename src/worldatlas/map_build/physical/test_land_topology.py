@@ -18,6 +18,7 @@ from worldatlas.map_build.core.layers import write_layer
 from worldatlas.map_build.execution.runtime import RunLock
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical import components
+from worldatlas.map_build.physical.land_tiles import INDEX, LandSources, index_tiles
 from worldatlas.map_build.physical.land_topology import (
     Window,
     _coverage,
@@ -34,6 +35,10 @@ class LandTopologyTests(unittest.TestCase):
             self.grid, Window(*self.grid.bounds), shp.STRtree(land), shp.STRtree(water)
         )
         return labels
+
+    def test_completely_submerged_land_has_no_dry_component(self):
+        land = shp.box(-50, -5, -45, 5)
+        self.assertFalse(self.sample([land], [land]).any())
 
     def test_unsampled_bridge_spans_an_entire_tile(self):
         a, b = shp.box(-60, -60, -55, -50), shp.box(80, -60, 86, -50)
@@ -76,7 +81,7 @@ class LandTopologyTests(unittest.TestCase):
         for name in ('land', 'coast'):
             np.savez_compressed(
                 root / f"{name}-0.npz",
-                labels=np.zeros((1, 4), dtype="i4"),
+                runs=np.empty((4, 0), dtype="u4"),
                 count=1,
                 west=[],
                 south=[],
@@ -85,9 +90,105 @@ class LandTopologyTests(unittest.TestCase):
             )
         output = root / "components"
         grid = Grid(4, 1, 90)
-        components.write_components(grid, root, [0], output)
+        output.mkdir()
+        components.pack_tiles(root, [0], output)
+        components.write_world_grid(grid, output / 'land.zip', output / 'land')
         with ComponentGrid(output / "land", grid) as land:
             self.assertEqual(land.cell_counts_by_component, {})
+
+    def test_index_preserves_filtered_row_addresses_and_skips_ocean_tiles(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(2560, 12, 360 / 2560)
+        land = root / 'land.geojson'
+        land.write_text(shp.to_geojson(shp.box(-180, 89, -170, 90)))
+        coast = [{'dataset': str(land), 'where': None}]
+        path = root / 'rivers.parquet'
+        a, b = shp.box(-178, 89, -177, 90), shp.box(-175, 89, -174, 90)
+        outside = shp.box(176, 89, 177, 90)
+        pq.write_table(
+            pa.table(
+                {
+                    'subtype': ['ocean', 'river', 'lake', 'river'],
+                    'geometry': [b.wkb, a.wkb, b.wkb, outside.wkb],
+                }
+            ),
+            path,
+            row_group_size=2,
+        )
+        keys = index_tiles(grid, root, root / INDEX, coast, [path], 1)
+        self.assertEqual(keys, [0])
+
+        def get_file(i):
+            self.assertEqual(i, 0)
+            return path
+
+        sources = LandSources(root / INDEX, coast, get_file)
+        with np.load(root / INDEX) as tiles:
+            records = tiles['0']
+            _, water = sources.polygons(records)
+            self.assertEqual(list(water.geometries), [a, b])
+            _, empty = sources._replace(water=None).polygons(records)
+            self.assertEqual(len(empty), 0)
+            # An extra scope polygon can extend into a tile without coastal land.
+            polygons, empty = sources.polygons(records[:, :0])
+            self.assertEqual((len(polygons), len(empty)), (0, 0))
+
+    def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
+        from worldatlas.map_build.physical.land_tiles import save_tile
+        from worldatlas.map_build.physical.land_topology import Borders
+        from zipfile import ZipFile
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(4, 1, 90)
+        borders = Borders([], [], [], [])
+        for name in ('land', 'coast'):
+            save_tile(root / f'{name}-0.npz', np.ones((1, 4), np.int32), 1, borders)
+        components.pack_tiles(root, [0], root)
+        patches = root / 'changed'
+        patches.mkdir()
+        save_tile(patches / '0.npz', np.array([[1, 1, 2, 2]]), 2, borders)
+        with ZipFile(root / 'land.zip') as archive:
+            components.write_component_grid(grid, archive, patches, [0], root / 'local')
+        components.write_world_grid(grid, root / 'land.zip', root / 'world')
+        with (
+            ComponentGrid(root / 'local', grid) as local,
+            ComponentGrid(root / 'world', grid) as world,
+        ):
+            self.assertEqual(local.cell_counts_by_component, {0: 2, 1: 2})
+            self.assertEqual(world.cell_counts_by_component, {0: 4})
+
+    def test_coverage_reads_consecutive_strips_and_trailing_empty_rows(self):
+        from worldatlas.map_build.physical.land_tiles import save_tile
+        from worldatlas.map_build.physical.land_topology import Borders
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(2560, 1111, 360 / 2560)
+        for name in ('coast', 'land'):
+            for key in (0, 3):
+                save_tile(
+                    root / f'{name}-{key}.npz',
+                    np.ones((1, 1), np.int32),
+                    1,
+                    Borders([], [], [], []),
+                )
+        folder = root / 'components'
+        folder.mkdir()
+        components.pack_tiles(root, [0, 3], folder)
+        mask = root / 'physical'
+        write_layer(
+            mask,
+            grid,
+            (
+                (
+                    y,
+                    [(0, 1, 17), (1, grid.width, 1)]
+                    if y in (0, 1024)
+                    else [(0, grid.width, 1)],
+                )
+                for y in range(grid.height)
+            ),
+        )
+        components.verify_coverage(grid, folder, mask)
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -144,6 +245,10 @@ class LandTopologyTests(unittest.TestCase):
                 lock,
             )
             self.assertFalse((root / f'.{n}-work').exists())
+            for name in ('land', 'coast'):
+                components.write_world_grid(
+                    grid, directory / f'{name}.zip', directory / name
+                )
             with (
                 ComponentGrid(directory / 'land', grid) as dry,
                 ComponentGrid(directory / 'coast', grid) as coast,
@@ -161,7 +266,9 @@ class LandTopologyTests(unittest.TestCase):
         write_layer(mask, grid, ((y, [(0, grid.width, 1)]) for y in range(grid.height)))
         with self.assertRaisesRegex(ValueError, "physical grid at row 0"):
             components.verify_coverage(grid, root / "1", mask)
-        for file in (root / '1').glob('*/*'):
+        for file in (root / '1').rglob('*'):
+            if not file.is_file():
+                continue
             self.assertEqual(
                 file.read_bytes(),
                 (root / '2' / file.relative_to(root / '1')).read_bytes(),
