@@ -33,7 +33,17 @@ class AreaOperations(unittest.TestCase):
             type=kind, coordinates=[coordinates] if kind == "Polygon" else coordinates
         )
 
-    def solve(self, root, labels, *, unit="cell", physical=None, cuts=None, scope_area=None):
+    def solve(
+        self,
+        root,
+        labels,
+        *,
+        unit="cell",
+        physical=None,
+        cuts=None,
+        scope_area=None,
+        snapshot=None,
+    ):
         grid = self.grid
         if scope_area is None:
             scope_area = self.geometry(
@@ -43,7 +53,7 @@ class AreaOperations(unittest.TestCase):
             id="four-faces",
             physical_class="land" if unit == "component" else "mixed",
             unit=unit,
-            unassigned_only=False,
+            unassigned_only=snapshot is not None,
             features={"scope_area": [dict(geometry=scope_area)]},
         )
         if physical is None:
@@ -55,7 +65,7 @@ class AreaOperations(unittest.TestCase):
         for name, data in [
             ("physical", physical),
             ("parent", np.ones_like(physical)),
-            ("snapshot", np.zeros_like(physical)),
+            ("snapshot", np.zeros_like(physical) if snapshot is None else snapshot),
         ]:
             write_layer(root / name, grid, patch_rows(data, grid.bounds, grid))
         component_context = nullcontext()
@@ -191,3 +201,52 @@ class AreaOperations(unittest.TestCase):
             # Each owner has 5 cells, so neither has a strict majority.
             with self.assertRaisesRegex(ValueError, "has no majority owner"):
                 solve(Path(temp), 13)
+
+    def test_only_eligible_components_require_a_majority(self):
+        physical = np.ones((12, 24), dtype=np.uint32)
+        physical[4, 6:18] = 17
+        physical[7, 8:11] = 17
+        assigned = np.zeros_like(physical)
+        assigned[4, 6:12] = 101
+        assigned[4, 12:18] = 202
+
+        def solve(root):
+            return self.solve(
+                root,
+                [(101, 6, 4), (202, 16, 4)],
+                unit="component",
+                physical=physical,
+                cuts=([(12, 2), (12, 10)],),
+                snapshot=assigned,
+            )
+
+        # The previously divided mainland is tied. Only the island needs a vote.
+        with tempfile.TemporaryDirectory() as temp:
+            self.assertEqual(solve(Path(temp))["counts"], {"101": 3})
+        # One uncovered mainland cell still needs a majority of the entire piece.
+        assigned[4, 6] = 0
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(
+                ValueError, "has no majority owner"
+            ):
+                solve(Path(temp))
+
+    def test_land_fill_defers_only_a_fully_labelled_tie(self):
+        physical = np.ones((12, 24), dtype=np.uint32)
+        physical[4, 11:13] = 17
+        physical[7, 8:11] = 17
+
+        def vote(root, labels):
+            return self.solve(
+                root, labels, unit="component", physical=physical,
+                cuts=([(12, 2), (12, 10)],), snapshot=np.zeros_like(physical),
+            )
+
+        with tempfile.TemporaryDirectory() as temp:
+            result = vote(Path(temp), [(101, 6, 4), (202, 16, 4)])
+            self.assertEqual(result["counts"], {"101": 3})
+            with open_grid(result["directory"], self.grid) as layer:
+                self.assertEqual(layer.crop(4, 11, 13).tolist(), [0, 0])
+        with tempfile.TemporaryDirectory() as temp:
+            with self.assertRaisesRegex(ValueError, "has no majority owner"):
+                vote(Path(temp), [(101, 6, 4)])

@@ -142,16 +142,24 @@ def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
             same child and contribute to that child's total.
 
     Returns:
-        Physical class mapped to dictionaries of component ID to child ID.
+        A mapping from physical class to component and majority owner IDs.
+        A land fill leaves a fully labelled, unassigned island without a
+        majority for the next rule. Already assigned pieces need no vote.
 
     Raises:
-        ValueError: No child labels more than half of a selected component.
+        ValueError: An eligible component needs a majority but has none.
     """
     results = {}
     counts = defaultdict(int)
     selected_ids_by_class = scope.selected_component_ids_by_class
+    # Only a land fill can leave a whole island for nearest_land. Track which
+    # components are eligible and which cannot safely pass to the next rule.
+    fill = scope.rule["unassigned_only"] and scope.rule["physical_class"] == "land"
+    eligible: set[int] = set()
+    incomplete: set[int] = set()
     for y in scope.assignment_row_range:
         owner_runs = faces.row(y)
+        filters = (scope.eligible_cell_runs_for_row(y),) if fill else ()
         for physical_class, roots in selected_ids_by_class.items():
             components = scope.physical_component_grid(physical_class)
             records = components.row(y)
@@ -162,7 +170,13 @@ def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
                 scope.grid.width,
                 np.column_stack((chosen[:, :2], chosen[:, 2].astype(np.uint64) + 1)),
             )
-            starts, ends, (component_ids, owner_ids) = overlay(component, owner_runs)
+            starts, ends, (component_ids, owner_ids, *mask) = overlay(
+                component, owner_runs, *filters
+            )
+            if mask:
+                active = mask[0] != 0
+                eligible.update(component_ids[active].tolist())
+                incomplete.update(component_ids[~active | (owner_ids == 0)].tolist())
             valid = (component_ids != 0) & (owner_ids != 0)
             component_roots = component_ids[valid].astype(np.uint64) - 1
             # Put the component ID in the high 32 bits and the owner ID in
@@ -175,17 +189,22 @@ def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
                 counts[physical_class, int(key) >> 32, int(key) & 0xFFFFFFFF] += int(n)
     for physical_class, roots in selected_ids_by_class.items():
         totals = scope.physical_component_grid(physical_class).cell_counts_by_component
-        result = {
+        results[physical_class] = {
             root: owner_id
             for (which, root, owner_id), n in counts.items()
             if which == physical_class and n * 2 > totals[root]
         }
-        for root in map(int, roots):
-            if root not in result:
-                raise ValueError(
-                    f"rule {scope.rule['id']}: component {root} has no majority owner"
-                )
-        results[physical_class] = result
+        # The overlay reserves zero for cells outside the component scope.
+        required = (
+            {key - 1 for key in eligible & incomplete if key}
+            if fill
+            else set(map(int, roots))
+        )
+        missing = required.difference(results[physical_class])
+        if missing:
+            raise ValueError(
+                f"rule {scope.rule['id']}: component {min(missing)} has no majority owner"
+            )
     return results
 
 
@@ -322,13 +341,14 @@ def divide_area(
                     starts, ends, (eligible_codes, proposed_owner_ids) = overlay(
                         eligible_cell_runs, proposed_owner_runs
                     )
-                    missing_owner = (eligible_codes != 0) & (proposed_owner_ids == 0)
-                    if missing_owner.any():
-                        column_index = int(starts[np.flatnonzero(missing_owner)[0]])
-                        raise ValueError(
-                            f"rule {scope.rule['id']}: eligible cell "
-                            f"{column_index},{row_index} has no face label"
-                        )
+                    if not component_owner_lookup_by_class:
+                        missing = (eligible_codes != 0) & (proposed_owner_ids == 0)
+                        if missing.any():
+                            column = int(starts[np.flatnonzero(missing)[0]])
+                            raise ValueError(
+                                f"rule {scope.rule['id']}: eligible cell "
+                                f"{column},{row_index} has no face label"
+                            )
                     owner_ids = np.where(eligible_codes != 0, proposed_owner_ids, 0)
                     if owner_ids.any():
                         yield row_index, ends.astype(np.uint32, copy=False), owner_ids

@@ -176,6 +176,16 @@ class LandFacesTests(TestCase):
         with open_grid(claim['directory'], self.grid) as owned:
             self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
 
+    def test_whole_components_vote_across_the_same_landmass_cut(self):
+        rule = dict(self.rule, unit="component")
+        result = execute_rule(self.context, rule, self.root / "empty", self.root / "vote")
+        with open_grid(result["directory"], self.grid) as owned:
+            # The river separates two components. Three cells of the larger
+            # one are west of the line, but its majority lies to the east.
+            self.assertEqual(
+                owned.crop(88, 120, 137).tolist(), [11] * 4 + [0] + [12] * 11 + [0]
+            )
+
     def test_on_one_global_landmass_a_path_outside_the_parent_cannot_link_faces(self):
         root = self.root
         # The parent owns only the two arms of a U. Another parent owns the bend.

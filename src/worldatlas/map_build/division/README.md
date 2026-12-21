@@ -49,6 +49,8 @@ For a child division, intersect the [physical polygons](../physical/README.md#ph
 
 For `divide_area` with land points and `unit=cell`, cut the coastal footprint inside the parent. The boundary can continue across inland water. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
 
+A `divide_area` rule with `scope_landmass` and `unit=component` uses the same coastal cut. To keep inland islands whole, first divide the dry mainland by cell. Then apply the same line and labels to the landmass with `unassigned_only=true`. Already assigned components need no vote. If every cell of an unassigned component has a label but no child has a majority, leave the entire component for `nearest_land`. A missing majority still stops an explicit assignment or a partially assigned component.
+
 For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
 
 A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.

@@ -66,16 +66,16 @@ def cuts_landmass(rule: CompiledRule) -> bool:
     """Decide whether to draw this rule's boundaries on coastal polygons.
 
     Returns:
-        True for a land cut with point selectors. The selectors limit which
-        dry cells receive an assignment, independently of the cut surface.
+        True for a landmass selector or a cell cut with dry component points.
+        A landmass provides the same cut for individual cells and whole
+        components. A component vote over a geographic area uses that area.
     """
     return (
         rule["operation"] == "divide_area"
         and rule["physical_class"] == "land"
-        and rule["unit"] == "cell"
         and (
-            "scope_component" in rule["features"]
-            or "scope_landmass" in rule["features"]
+            "scope_landmass" in rule["features"]
+            or (rule["unit"] == "cell" and "scope_component" in rule["features"])
         )
     )
 
