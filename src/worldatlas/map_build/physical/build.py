@@ -243,8 +243,10 @@ class PhysicalBuild:
                 water_config, water_sources, cache=cache
             )
 
-        union_config, water_mask = self._merge_water(water_config, shards)
-        compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
+            union_config, water_mask = self._merge_water(water_config, shards)
+            compose_config, output_checksums = self._compose_grid(
+                land_mask, water_mask, cache
+            )
 
         self.files.verify(
             [self.request, land_config, water_config, union_config, compose_config]
@@ -460,13 +462,14 @@ class PhysicalBuild:
         return union_config, mask
 
     def _compose_grid(
-        self, land_mask: FilePin, water_mask: FilePin
+        self, land_mask: FilePin, water_mask: FilePin, cache: SourceCache
     ) -> tuple[FilePin, dict[str, str]]:
         """Subtract the inland-water mask from the land mask.
 
         Args:
             land_mask: Path and SHA-256 of the coastline raster.
             water_mask: Path and SHA-256 of the combined inland-water raster.
+            cache: Verify the same water files when finding dry paths.
 
         Returns:
             The composition settings pin and the grid checksums by filename.
@@ -474,7 +477,7 @@ class PhysicalBuild:
         compose_config = save_or_verify_settings(
             self.config_directory / 'compose.json',
             {
-                'schema': 'candidate-physical-composition-v1',
+                'schema': 'candidate-physical-composition-v2',
                 'grid': vars(self.grid),
                 'minimum_free_bytes': self.minimum_free_bytes,
                 'rows_per_block': self.physical_rows_per_block,
@@ -493,6 +496,10 @@ class PhysicalBuild:
                 self.grid,
                 land=land_mask,
                 water=water_mask,
+                water_sources=(
+                    cache.acquire(source)
+                    for source in self.configuration["inland_water"]["files"]
+                ),
                 minimum_free_bytes=self.minimum_free_bytes,
                 rows_per_block=self.physical_rows_per_block,
                 files=self.files,

@@ -4,7 +4,6 @@ from collections.abc import Set
 
 import numpy as np
 
-from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.tiles import tile_cell_bounds
 from worldatlas.map_build.land import search_engine as engine
 from worldatlas.map_build.land.certificates import ShoreTileBoundsIndex
@@ -16,7 +15,7 @@ from worldatlas.map_build.land.reference_index import (
 
 
 def assign_components(
-    components: ComponentGrid,
+    components: engine.SearchGrid,
     shore_index: ShoreReferenceIndex,
     *,
     component_ids_to_assign: Set[int],

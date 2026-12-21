@@ -1,13 +1,27 @@
 """Search component runs in batches for the closest reference shores."""
 
 from collections.abc import Iterator
+from typing import NamedTuple
 
 import numpy as np
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import RowRunIndex
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.land.certificates import ShoreTileBoundsIndex
 from worldatlas.map_build.land.exact_search import ExactShoreSearch
+
+
+class GroupedRuns(NamedTuple):
+    """View the same land runs with shared IDs for source-connected queries."""
+
+    grid: Grid
+    row_index: RowRunIndex
+    runs: np.ndarray
+
+
+type SearchGrid = ComponentGrid | GroupedRuns
 
 
 def match_component_runs(
@@ -38,7 +52,7 @@ def match_component_runs(
 
 
 def iter_component_run_blocks(
-    components: ComponentGrid,
+    components: SearchGrid,
     runs_per_batch: int = 100000,
 ) -> Iterator[tuple[int, np.ndarray]]:
     """Read batches from the component grid's open array.
@@ -63,7 +77,7 @@ def iter_component_run_blocks(
 
 
 def first_component_cells(
-    components: ComponentGrid, component_ids: np.ndarray
+    components: SearchGrid, component_ids: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Check the component runs and find the first cell of each selected component.
 
@@ -102,7 +116,7 @@ def first_component_cells(
 
 
 def component_shore_distance_upper_bounds(
-    components: ComponentGrid,
+    components: SearchGrid,
     component_ids: np.ndarray,
     shore_tile_bounds_index: ShoreTileBoundsIndex,
     candidate_owner_entity_ids: np.ndarray,
@@ -154,7 +168,7 @@ def component_shore_distance_upper_bounds(
 
 
 def iter_component_query_runs(
-    components: ComponentGrid,
+    components: SearchGrid,
     component_ids: np.ndarray,
     *,
     runs_per_batch: int = 100000,
@@ -223,7 +237,7 @@ def iter_component_query_runs(
 
 
 def find_components_needing_exact_search(
-    components: ComponentGrid,
+    components: SearchGrid,
     component_ids: np.ndarray,
     shore_tile_bounds_index: ShoreTileBoundsIndex,
     distance_upper_bounds: np.ndarray,
@@ -262,7 +276,7 @@ def find_components_needing_exact_search(
 
 
 def resolve_owners_by_exact_shore_distance(
-    components: ComponentGrid,
+    components: SearchGrid,
     component_ids: np.ndarray,
     exact_shore_search: ExactShoreSearch,
     candidate_owner_entity_ids: np.ndarray,

@@ -31,7 +31,7 @@ For a parent with land, use these four [assignment stages](../src/worldatlas/map
    - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
    - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
 
-2. **Assign remaining islands with `nearest_land`.** By default, reuse the `scope_component` points for divided land and every explicit island anchor as `distance_reference`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. Each remaining island goes to the child with the nearest eligible shore.
+2. **Assign remaining islands with `nearest_land`.** By default, reuse the `scope_component` points for divided land and every explicit island anchor as `distance_reference`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. The [nearest-land search](../src/worldatlas/map_build/land/README.md) groups fragments connected by a mapped dry path across a short grid gap. A group connected to one assigned bank follows that bank. Otherwise the closest eligible reference shore decides.
 
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
 

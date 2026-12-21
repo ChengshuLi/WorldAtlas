@@ -10,6 +10,10 @@ The map builder calls this code when a division has a `nearest_land` rule. [Map 
 
 Suppose a rule assigns an island to the closest mainland owner. A reference point on each mainland identifies its land component. The search finds the shortest distance between any cell centre on the island and an eligible shore cell centre on a selected mainland. The winning shore's owner gets the island cells that the rule can claim. For example, if the rule only claims unassigned cells, the search still considers the whole island and the claim covers only its unassigned cells.
 
+A narrow strip of dry land can pass between grid centers. Before measuring distances, the builder checks the [physical links](../physical/README.md) across corners and gaps of one missing cell. Both centers must share a continuous dry path inside their local window in the pinned water polygons. For an inland fragment, all its centers must also lie on one dry patch. The search ignores links that leave the parent.
+
+Linked unassigned fragments enter the same distance search. If a group connects to already assigned land with one owner, it takes that owner. Conflicting or unknown bank ownership leaves the original components independent. This step never relabels a previous claim or promotes an island to a distance reference.
+
 The search picks a starting owner for each component using the shore sample closest to its first cell on a sphere. It then measures WGS84 distances to establish a distance the other owners have to beat. It uses distance bounds to rule out competitors and measures exact WGS84 distances when the bounds leave the winner open. The distance bounds allow an extra millimetre for rounding, and the spatial index rounds its search radius outward. These allowances only keep extra candidates in the search. The smaller measured distance wins, with the lower entity ID winning an exact tie.
 
 ## Code and tests
@@ -17,6 +21,7 @@ The search picks a starting owner for each component using the shore sample clos
 | File | Responsibility |
 | --- | --- |
 | [`reference_index.py`](reference_index.py) | Write temporary shore-run tile files and keep their metadata and sampled cells in memory. |
+| [`connections.py`](connections.py) | Group connected queries and return assignments in the original component IDs. |
 | [`assignments.py`](assignments.py) | Run the search and return two arrays with matching component and owner IDs. |
 | [`search_engine.py`](search_engine.py) | Read component runs in batches and find the winner for each component. |
 | [`certificates.py`](certificates.py) | Use large and small shore tiles to rule out competing owners. |

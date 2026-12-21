@@ -20,7 +20,7 @@ from worldatlas.map_build.division.areas import write_single_owner_claims
 from worldatlas.map_build.division.scope import Scope, selected
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.execution.runtime import task_scratch
-from worldatlas.map_build.land.assignments import assign_components
+from worldatlas.map_build.land.connections import assign_connected_components
 from worldatlas.map_build.land.reference_index import build_reference_index
 from worldatlas.map_build.water.nearest_shore_rectangles import (
     assign_water_cells_to_nearest_shore,
@@ -63,6 +63,7 @@ def write_nearest_land_component_claims(
     references: OwnedShoreRuns,
     query_component_ids: Set[int],
     directory: Path | str,
+    links: np.ndarray,
 ) -> LayerReport:
     """Write claims for selected land components using the nearest reference shore.
 
@@ -70,6 +71,7 @@ def write_nearest_land_component_claims(
         scope: Scope of the cells eligible for assignment.
         references: Shore runs labelled with the eligible owner entity IDs.
         query_component_ids: Selected land component IDs to search.
+        links: Pairs of cells sharing a dry path in the physical source.
         directory: New directory for the claim layer.
 
     Returns:
@@ -82,10 +84,13 @@ def write_nearest_land_component_claims(
             references.iter_shore_runs_by_row(), scratch / "reference-index"
         )
         land_components = scope.physical_component_grid("land")
-        component_ids, owner_entity_ids = assign_components(
+        component_ids, owner_entity_ids = assign_connected_components(
             land_components,
             shore_index,
-            component_ids_to_assign=query_component_ids,
+            query_component_ids,
+            links,
+            scope.parent_membership,
+            scope.starting_ownership,
         )
 
     def component_claim_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:

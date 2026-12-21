@@ -31,7 +31,9 @@ Each completed task has a receipt in the shared `checkpoints/` directory. Its re
 
 Both commands save the project code and setup files for each attempt in `attempts/{ATTEMPT_ID}/source-code.json.gz`. The matching `producer.json` records the archive checksum.
 
-The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
+The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `inland-links.u32le`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
+
+The builder records short dry paths that the grid misses when sampling inland water. Each record in `inland-links.u32le` is a pair of (column, row) positions stored as four unsigned little-endian 32-bit integers. These links affect only [nearest land](../land/README.md). The physical cells and edge-connected component IDs stay the same. Rebuild an older physical output once before reusing it with this version.
 
 R2 uses the normal boto3 credential chain, with credentials outside the code. The physical stage caches the coastline ZIP and extracts its required files before drawing land. It can download the next water file while rasterizing the current file. Verified water files stay in the shared input cache for the next build. The current 32 files take about 29 GB. The physical report's `downloaded_shard_count` counts the water files downloaded during the attempt that saved the report. The timing report includes both kinds of downloads and counts overlapping rasterization as processing. A build that reuses a completed physical grid skips both downloads.
 
@@ -45,6 +47,7 @@ R2 uses the normal boto3 credential chain, with credentials outside the code. Th
 | `water_shards.py` | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
 | `water_batch.py` | Validate and rasterize ordinary batches through GDAL's Python API. |
 | `union.py` | Combine all water shards into one water mask. |
+| `land_links.py` | Check gaps between land components against the original inland water polygons. |
 | `composition.py` | Subtract inland water from land and write the physical grid. |
 | `build.py` | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
 

@@ -873,6 +873,12 @@ class Fixture(unittest.TestCase):
             runner.attempt.timing.summary()["physical"]["source_download_elapsed_seconds"],
             0,
         )
+        report_path = runner.out / "physical/report.json"
+        report = json.loads(report_path.read_text())
+        del report["physical_output_sha256"]["inland-links.u32le"]
+        report_path.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "rebuild the physical grid"):
+            pipeline.physical_reference(runner.out, runner.physical_config)
         config_path.unlink()
         with self.assertRaisesRegex(FileNotFoundError, r"physical-build-config\.json"):
             pipeline.physical_reference(runner.out, runner.physical_config)

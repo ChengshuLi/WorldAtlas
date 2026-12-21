@@ -13,6 +13,7 @@ from worldatlas.map_build.division.nearest_shore_claims import (
     write_nearest_water_cell_claims,
 )
 from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.physical.land_links import read_land_links
 from worldatlas.map_build.water.basins import count_basin_water_cells_and_shore_edges
 
 if TYPE_CHECKING:
@@ -58,8 +59,9 @@ def nearest_land(
         scope.starting_ownership,
         reference_components=(components, reference_component_ids),
     )
+    links = read_land_links(context.full_physical_grid_directory)
     return write_nearest_land_component_claims(
-        scope, references, query_component_ids, directory
+        scope, references, query_component_ids, directory, links
     )
 
 

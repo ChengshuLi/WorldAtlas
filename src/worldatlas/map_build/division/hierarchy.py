@@ -38,6 +38,7 @@ from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
+from worldatlas.map_build.physical.land_links import LAND_LINKS
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -132,6 +133,11 @@ def parent_division_reuse_inputs(
             for pin in files.row_streams(membership)
         },
     )
+    links = Path(physical) / LAND_LINKS
+    if links.is_file() and any(
+        r["operation"] == "nearest_land" for r in compiled.rules
+    ):
+        shared_reuse_inputs["physical"][LAND_LINKS] = files.pin(links)["sha256"]
     parent_definition = ParentDivisionDefinition(
         **shared_reuse_inputs,
         rules=compiled.rules,

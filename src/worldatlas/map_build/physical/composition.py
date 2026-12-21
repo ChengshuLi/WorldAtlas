@@ -4,7 +4,7 @@
 import json
 import os
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import BinaryIO, TypedDict, cast
 
@@ -16,6 +16,7 @@ from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE, WATER_CELL_
 from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.inputs.configuration import GridSettings
+from worldatlas.map_build.physical.land_links import LAND_LINKS, land_links
 from worldatlas.map_build.physical.sources import create_mask, open_mask
 from worldatlas.shared.files import FilePin, write_json
 
@@ -81,6 +82,7 @@ def run(
     *,
     land: FilePin,
     water: FilePin,
+    water_sources: Iterable[Path],
     minimum_free_bytes: int,
     rows_per_block: int,
     files: RunFilePins,
@@ -94,6 +96,7 @@ def run(
         grid: Shared, validated physical grid.
         land: Pin for the binary coastline land mask.
         water: Pin for the binary inland water mask.
+        water_sources: Verified polygons used to produce the water mask.
         minimum_free_bytes: Shared disk reserve in bytes.
         rows_per_block: Number of grid rows to process at a time.
         files: Attempt-local file checksum verifier.
@@ -141,10 +144,12 @@ def run(
     check_cancelled()
     tif.FlushCache()
     tif = None
-    land_mask.Close()
     water_mask.Close()
     with (out / 'rows.u32le').open('xb') as f:
         np.asarray(offsets, dtype='<u4').tofile(f)
+    links = land_links(grid, out, land_mask, water_sources)
+    links.astype("<u4").tofile(out / LAND_LINKS)
+    land_mask.Close()
     files.verify(source_masks.values())
     report: CompositionReport = {
         'status': 'candidate-only',
@@ -155,7 +160,7 @@ def run(
         'candidate_dry_cells': candidate_count,
         'output_sha256': {
             name: files.pin(out / name)['sha256']
-            for name in ('physical-dry.tif', 'rows.u32le', 'runs.u32le')
+            for name in (LAND_LINKS, 'physical-dry.tif', 'rows.u32le', 'runs.u32le')
         },
     }
     write_json(out / 'report.json', report)

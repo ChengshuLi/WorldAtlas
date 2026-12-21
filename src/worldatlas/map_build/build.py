@@ -46,6 +46,7 @@ from worldatlas.map_build.inputs.selection import (
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
 from worldatlas.map_build.physical.build import PhysicalBuild, PhysicalReport
+from worldatlas.map_build.physical.land_links import LAND_LINKS
 from worldatlas.map_build.physical.water import INLAND_WATER_SUBTYPE_POLICY
 from worldatlas.map_build.reports import (
     RUN_IDENTITY_SCHEMA,
@@ -115,7 +116,10 @@ def physical_reference(
         raise ValueError("physical input differs from the source run: inland_water")
 
     checksums = report["physical_output_sha256"]
+    if LAND_LINKS not in checksums:
+        raise ValueError("rebuild the physical grid to include inland land connections")
     files = {
+        LAND_LINKS: checksums[LAND_LINKS],
         "rows.u32le": checksums["rows.u32le"],
         "runs.u32le": checksums["runs.u32le"],
         "report.json": report["stage_reports"]["physical"]["sha256"],
@@ -569,6 +573,7 @@ class Pipeline:
                     physical_inputs = [
                         *files.row_streams(physical),
                         files.pin(physical / "report.json"),
+                        files.pin(physical / LAND_LINKS),
                     ]
                 with timing.stage("division"):
                     division = self.divide(physical)
