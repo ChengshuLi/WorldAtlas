@@ -33,12 +33,7 @@ from worldatlas.shared.r2 import R2Client
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.map_build.physical import build as physical_build
 from worldatlas.map_build.physical import water as water_rasterizer
-from worldatlas.map_build.test_support import (
-    cache_fixture_file,
-    open_prepared_pipeline,
-    r2_file_pin,
-    selection,
-)
+from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import (
     json_bytes,
     pin_file,
@@ -252,9 +247,7 @@ class Fixture(unittest.TestCase):
             self.new_runner().run()
         journal = self.root / "run" / "timing-events.jsonl"
         failure = json.loads(journal.read_text().splitlines()[-1])
-        self.assertEqual(
-            (failure["event"], failure["id"]), ("failed", "setup/stage-total")
-        )
+        self.assertEqual((failure["event"], failure["id"]), ("failed", "setup/stage-total"))
 
     def test_build_configuration_rejects_direct_local_inputs(self):
         local_file = pin_file(write_json(self.inputs / "local.geojson", {}))
@@ -295,9 +288,7 @@ class Fixture(unittest.TestCase):
                     dict(self.cfg, sources=sources),
                 )
                 with self.assertRaisesRegex(ValueError, rf"sources\.{name}\."):
-                    pipeline.Pipeline(
-                        config, self.root / f"invalid-{name}", cache_dir=self.inputs
-                    ).run()
+                    pipeline.Pipeline(config, self.root / f"invalid-{name}", cache_dir=self.inputs).run()
 
     def test_rejects_invalid_run_options_before_build_tasks(self):
         config = self.inputs / "build.json"
@@ -353,9 +344,7 @@ class Fixture(unittest.TestCase):
                 attempted_output = self.root / f"invalid-{index}"
                 with self.assertRaisesRegex(ValueError, error):
                     pipeline.Pipeline(
-                        config,
-                        cache_dir=self.inputs,
-                        **({"output": attempted_output} | options),
+                        config, cache_dir=self.inputs, **({"output": attempted_output} | options)
                     ).run()
                 self.assertFalse((attempted_output / "run-identity.json").exists())
 
@@ -369,9 +358,7 @@ class Fixture(unittest.TestCase):
         config = write_json(self.inputs / "build.json", self.cfg)
         with patch.dict(os.environ, {"NEON_DATABASE_URL": ""}):
             with self.assertRaisesRegex(ValueError, "supply --selection"):
-                pipeline.Pipeline(
-                    config, self.root / "run", cache_dir=self.inputs
-                ).run()
+                pipeline.Pipeline(config, self.root / "run", cache_dir=self.inputs).run()
         self.assertFalse((self.root / "run" / "run-identity.json").exists())
 
     def test_setup_timer_is_running_when_geography_is_fetched(self):
@@ -380,10 +367,8 @@ class Fixture(unittest.TestCase):
         def read_geography(*args, **kwargs):
             events = [json.loads(line) for line in journal.read_text().splitlines()]
             setup_events = [
-                event["event"]
-                for event in events
-                if event.get("id") == "setup/stage-total"
-                and event["event"] != "heartbeat"
+                event["event"] for event in events
+                if event.get("id") == "setup/stage-total" and event["event"] != "heartbeat"
             ]
             self.assertEqual(setup_events, ["start"])
             return self.frozen
@@ -391,12 +376,8 @@ class Fixture(unittest.TestCase):
         runner = self.new_runner()
         self.assertFalse(runner.out.exists())
         with (
-            patch.object(
-                pipeline, "read_selection", side_effect=read_geography
-            ) as selection_reader,
-            patch.object(
-                runner, "physical", side_effect=InterruptedError("stop after setup")
-            ) as physical,
+            patch.object(pipeline, "read_selection", side_effect=read_geography) as selection_reader,
+            patch.object(runner, "physical", side_effect=InterruptedError("stop after setup")) as physical,
             self.assertRaisesRegex(InterruptedError, "stop after setup"),
         ):
             runner.run()
@@ -417,37 +398,29 @@ class Fixture(unittest.TestCase):
                     self.inputs / f"{name}.json", dict(self.cfg, sources=sources)
                 )
                 with self.assertRaisesRegex(ValueError, rf"sources\.{name}"):
-                    pipeline.Pipeline(
-                        config, self.root / f"invalid-{name}", cache_dir=self.inputs
-                    ).run()
+                    pipeline.Pipeline(config, self.root / f"invalid-{name}", cache_dir=self.inputs).run()
 
     def test_source_pin_requires_a_file(self):
         with self.assertRaisesRegex(ValueError, "not a file"):
             pin_file(self.inputs)
 
     def test_invalid_catalog_selector_fails_before_file_acquisition(self):
-        for index, (spec, message) in enumerate(
+        for index, (spec, message) in enumerate((
+            (dict(r2_source="absent"), "missing selected sources"),
+            (dict(r2_source=" "), "r2_source"),
+            (dict(r2_source={"source_id": "fixture"}), "r2_source"),
             (
-                (dict(r2_source="absent"), "missing selected sources"),
-                (dict(r2_source=" "), "r2_source"),
-                (dict(r2_source={"source_id": "fixture"}), "r2_source"),
-                (
-                    dict(r2_source="fixture", r2_bucket="test"),
-                    "Extra inputs",
-                ),
-            )
-        ):
+                dict(r2_source="fixture", r2_bucket="test"),
+                "Extra inputs",
+            ),
+        )):
             with self.subTest(spec=spec):
                 self.select_coastline("fixture", [spec])
                 config = self.inputs / "catalog.json"
                 config.write_text(json.dumps(self.cfg))
                 with self.fake_r2({}, []) as download:
                     with self.assertRaisesRegex(ValueError, message):
-                        pipeline.Pipeline(
-                            config,
-                            self.root / f"invalid-{index}",
-                            cache_dir=self.inputs,
-                        ).run()
+                        pipeline.Pipeline(config, self.root / f"invalid-{index}", cache_dir=self.inputs).run()
                 download.assert_not_called()
 
     def test_saved_complete_selection_is_used_for_initialization_and_resume(self):
@@ -467,9 +440,7 @@ class Fixture(unittest.TestCase):
             )
             with open_prepared_pipeline(runner):
                 original = runner.identity["input_selection_sha256"]
-                self.assertEqual(
-                    read_json(runner.out / "input-selection.json"), selected
-                )
+                self.assertEqual(read_json(runner.out / "input-selection.json"), selected)
             resumed = pipeline.Pipeline(
                 config,
                 runner.out,
@@ -676,9 +647,7 @@ class Fixture(unittest.TestCase):
                 cache_dir=self.inputs,
                 resume=True,
             ).run()
-        self.assertEqual(
-            list((first.out / "attempts").iterdir()), [first.attempt.directory]
-        )
+        self.assertEqual(list((first.out / "attempts").iterdir()), [first.attempt.directory])
         self.assertEqual(journal.read_bytes(), original_journal)
 
     def test_relative_cache_directory_is_relative_to_the_current_directory(self):
@@ -715,7 +684,9 @@ class Fixture(unittest.TestCase):
             report.write_text('{"malformed":')
             raise RuntimeError("fixture stage failed")
 
-        with patch.object(runner, "physical", side_effect=fail_physical):
+        with patch.object(
+            runner, "physical", side_effect=fail_physical
+        ):
             with self.assertRaisesRegex(RuntimeError, "fixture stage failed"):
                 runner.run()
         self.assertFalse((runner.out / "report.json").exists())
@@ -899,9 +870,7 @@ class Fixture(unittest.TestCase):
             np.fromfile(physical / "rows.u32le", dtype="<u4"), [0, 3, 5, 6, 7]
         )
         self.assertEqual(
-            runner.attempt.timing.summary()["physical"][
-                "source_download_elapsed_seconds"
-            ],
+            runner.attempt.timing.summary()["physical"]["source_download_elapsed_seconds"],
             0,
         )
         report_path = runner.out / "physical/report.json"
@@ -974,9 +943,7 @@ class Fixture(unittest.TestCase):
         with self.fake_r2(payloads, calls):
             other = self.root / "another-computer"
             other.mkdir()
-            runner = pipeline.Pipeline(
-                config, other / "run", cache_dir=other / "inputs"
-            )
+            runner = pipeline.Pipeline(config, other / "run", cache_dir=other / "inputs")
             self.enterContext(open_prepared_pipeline(runner))
             self.assertEqual(calls, [])
             self.assertFalse((other / "inputs").exists())
@@ -986,10 +953,7 @@ class Fixture(unittest.TestCase):
         report = read_json(runner.out / "physical/report.json")
         self.assertEqual(report["downloaded_shard_count"], 1)
         self.assertGreater(
-            runner.attempt.timing.summary()["physical"][
-                "source_download_elapsed_seconds"
-            ],
-            0,
+            runner.attempt.timing.summary()["physical"]["source_download_elapsed_seconds"], 0
         )
         source_cache = self.make_cache(other / "inputs")
         source_cache.path(land_source).unlink()
@@ -1000,10 +964,7 @@ class Fixture(unittest.TestCase):
             side_effect=AssertionError("reuse must not open an R2 client"),
         ):
             reused = pipeline.Pipeline(
-                config,
-                other / "reused",
-                cache_dir=other / "inputs",
-                reuse_from=runner.out,
+                config, other / "reused", cache_dir=other / "inputs", reuse_from=runner.out
             )
             self.enterContext(open_prepared_pipeline(reused))
             self.assertEqual(reused.physical(), physical)
