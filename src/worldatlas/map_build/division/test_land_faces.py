@@ -1,0 +1,436 @@
+"""Exercise source cuts, island references and inherited parent footprints."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+import numpy as np
+import shapely as shp
+
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import patch_rows, write_layer
+from worldatlas.map_build.core.rle import open_grid
+from worldatlas.map_build.division.contracts import (
+    CompiledDivision,
+    _validate_operation_requirements,
+)
+from worldatlas.map_build.division.engine import ParentDivision, execute_rule
+from worldatlas.map_build.division.land_faces import (
+    LandCut,
+    _coastal_terminals,
+    _parent_area,
+    cut_landmasses,
+    label_faces,
+)
+from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.division.shores import ShoreGeometry
+from worldatlas.map_build.execution.runtime import Checkpoints, RunLock
+from worldatlas.map_build.execution.timing import Timing
+from worldatlas.map_build.physical.components import pack_tiles
+from worldatlas.map_build.physical.land_tiles import (
+    INDEX,
+    LandSources,
+    index_tiles,
+    save_tile,
+)
+from worldatlas.map_build.physical.land_topology import Window, land_tile
+from worldatlas.shared.files import pin_file
+
+
+def feature(geometry):
+    return dict(id="source", geometry=shp.geometry.mapping(geometry))
+
+
+class LandFacesTests(TestCase):
+    def setUp(self):
+        self.grid = grid = Grid(360, 180, 1)
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = root = Path(temp.name)
+        # A river cuts a single coastal landmass in two, plus a separate islet.
+        self.land = land = [shp.box(-60, -4, -44, 6), shp.box(-42, -2, -41, -1)]
+        river = shp.box(-56, -5, -55, 7)
+        self.tile = tile = Window(*grid.bounds)
+        for name, holes in (('coast', []), ('land', [river])):
+            labels, count, borders = land_tile(
+                grid, tile, shp.STRtree(land), shp.STRtree(holes)
+            )
+            save_tile(root / f'{name}-0.npz', labels, count, borders)
+        (root / 'components').mkdir()
+        pack_tiles(root, [0], root / 'components')
+        physical = np.where(labels, 17, 1)
+        write_layer(root / 'physical', grid, patch_rows(physical, grid.bounds, grid))
+        write_layer(root / 'empty', grid, ())
+        source = root / 'land.geojson'
+        source.write_text(
+            json.dumps(
+                dict(
+                    type='FeatureCollection',
+                    features=[
+                        dict(
+                            type='Feature',
+                            geometry=shp.geometry.mapping(poly),
+                            properties={},
+                        )
+                        for poly in land
+                    ],
+                )
+            )
+        )
+        settings = root / 'settings.json'
+        settings.write_text(
+            json.dumps(
+                dict(
+                    land=[
+                        dict(dataset=str(source), files=[pin_file(source)], where=None)
+                    ]
+                )
+            )
+        )
+        (root / 'report.json').write_text(
+            json.dumps(dict(land_config=pin_file(settings)))
+        )
+        self.sources = LandSources(
+            root / 'components' / INDEX, json.loads(settings.read_text())['land'], None
+        )
+        self.timing = timing = Timing(root / 'timing.jsonl')
+        self.addCleanup(timing.close)
+        self.lock = RunLock(root / 'lock')
+        self.addCleanup(self.lock.close)
+        index_tiles(
+            grid,
+            root,
+            self.sources.index_path,
+            self.sources.coast,
+            [],
+            1,
+            timing,
+            1,
+            self.lock,
+        )
+        work = root / 'work'
+        work.mkdir()
+        self.context = ParentDivision(
+            0,
+            grid,
+            root / 'physical',
+            work,
+            division_workers=1,
+            compiled=CompiledDivision(
+                {i: dict(physical_class='land') for i in (11, 12)}, []
+            ),
+            shared_reuse_inputs={'land_owner_order': [11, 12]},
+            saved_rule_group_receipts={},
+            checkpoints=Checkpoints(root / 'checkpoints', 'test'),
+            timing=timing,
+            get_physical_shore_geometry=lambda: ShoreGeometry(
+                self.context.full_physical_grid
+            ),
+            empty_ownership_directory=root / 'empty',
+            temporary_directory=root / 'temp',
+        )
+        self.addCleanup(self.context.close)
+        self.left = feature(shp.Point(-59.5, 1.5))
+        self.right = feature(shp.Point(-45.5, 1.5))
+        self.rule = dict(
+            id='cut',
+            operation='divide_area',
+            unit='cell',
+            unassigned_only=False,
+            physical_class='land',
+            features=dict(
+                scope_landmass=[self.left],
+                boundary_line=[feature(shp.LineString([(-52, -5), (-52, 7)]))],
+            ),
+            targets=[
+                dict(entity_id=i, point=f['geometry'])
+                for i, f in [(11, self.left), (12, self.right)]
+            ],
+        )
+
+    def test_cut_on_tile_edge_and_use_both_shores(self):
+        root = self.root
+        result = execute_rule(self.context, self.rule, root / 'empty', root / 'cut')
+        with open_grid(result['directory'], self.grid) as owned:
+            self.assertEqual(
+                owned.crop(88, 120, 137).tolist(),
+                [11] * 4 + [0] + [11] * 3 + [12] * 8 + [0],
+            )
+            self.assertEqual(owned.crop(91, 138, 139).tolist(), [0])
+        nearest = dict(
+            id='nearest',
+            operation='nearest_land',
+            physical_class='land',
+            unit='component',
+            unassigned_only=True,
+            features=dict(landmass_reference=[self.left]),
+            targets=[],
+        )
+        claim = execute_rule(
+            self.context, nearest, result['directory'], root / 'nearest'
+        )
+        with open_grid(claim['directory'], self.grid) as owned:
+            self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
+
+    def test_on_one_global_landmass_a_path_outside_the_parent_cannot_link_faces(self):
+        root = self.root
+        # The parent owns only the two arms of a U. Another parent owns the bend.
+        land = shp.union_all(
+            [shp.box(-60, 0, -57, 5), shp.box(-47, 0, -44, 5), shp.box(-60, -3, -44, 0)]
+        )
+        mask = np.zeros((180, 360), np.uint32)
+        mask[85:90, 120:123] = 1
+        mask[85:90, 133:136] = 1
+        write_layer(
+            root / 'parent', self.grid, patch_rows(mask, self.grid.bounds, self.grid)
+        )
+        with open_grid(root / 'parent', self.grid) as parent:
+            clipped = land.intersection(_parent_area(parent, self.tile))
+            self.assertEqual(shp.get_num_geometries(land), 1)
+            self.assertEqual(shp.get_num_geometries(clipped), 2)
+            self.assertTrue(
+                _parent_area(parent, Window(120, 123, 85, 90)).equals(
+                    shp.box(-60, 0, -57, 5)
+                )
+            )
+            self.assertTrue(_parent_area(parent, Window(140, 150, 85, 90)).is_empty)
+            cut_landmasses(
+                self.grid,
+                self.context.land_sources(dry=False),
+                parent,
+                [feature(shp.LineString([(-54, 0), (-54, 6)]))],
+                [feature(shp.box(-61, 2, -59, 3))],
+                root / 'faces',
+            )
+        with ComponentGrid(root / 'faces', self.grid) as faces:
+            self.assertIsNone(faces.component_id_at_cell(121, 91))
+            self.assertNotEqual(
+                faces.component_id_at_cell(121, 88), faces.component_id_at_cell(134, 88)
+            )
+            with self.assertRaisesRegex(ValueError, 'conflicting land labels'):
+                label_faces(faces, [(11, 121, 88), (12, 122, 88)])
+            with self.assertRaisesRegex(ValueError, 'outside'):
+                label_faces(faces, [(11, 121, 91)])
+
+    def test_cell_crossing_is_local_and_leaves_a_shared_junction_alone(self):
+        # A terminal on land reaches the water centre in its own map cell.
+        # A junction cannot be continued, even if it lies in that cell.
+        coast = shp.box(-20, -5, 0.25, 5)
+        source = self.root / 'shore.geojson'
+        source.write_text(shp.to_geojson(coast))
+        bins = self.root / 'bins'
+        bins.mkdir()
+        sources = LandSources(
+            bins / INDEX,
+            [dict(dataset=str(source), files=[pin_file(source)], where=None)],
+            None,
+        )
+        index_tiles(
+            self.grid,
+            bins,
+            sources.index_path,
+            sources.coast,
+            [],
+            8,
+            self.timing,
+            1,
+            self.lock,
+        )
+        lines = np.array(
+            [
+                shp.LineString([(0.2, 0.3), (-3, 0)]),
+                shp.LineString([(-3, 0), (0.2, 3.4)]),
+            ]
+        )
+        first, second = _coastal_terminals(self.grid, lines, sources)
+        self.assertEqual(first.coords[0], (0.5, 0.5))
+        self.assertEqual(second.coords[-1], (0.5, 3.5))
+        self.assertEqual(first.coords[-1], second.coords[0])
+        unmodified = np.asarray([shp.LineString([(2, 1), (3, 1)])])
+        np.savez(sources.index_path)
+        self.assertEqual(
+            _coastal_terminals(self.grid, unmodified, sources)[0],
+            unmodified[0],
+        )
+
+    def test_landmass_scope_and_water_rules(self):
+        rule = self.rule
+        context = self.context
+        with open_grid(self.root / 'empty', self.grid) as start:
+
+            def scoped(rule):
+                return Scope(
+                    rule,
+                    self.grid,
+                    context.full_physical_grid,
+                    context.membership_grid,
+                    start,
+                    context.physical_component_grid,
+                )
+
+            area = scoped(rule)
+            self.assertEqual(area.geographic_scope_spans_for_row(88), [(120, 136)])
+            self.assertEqual(len(area.landmass_references([self.left])), 2)
+            with self.assertRaisesRegex(ValueError, 'identify parent land'):
+                area.landmass_references([feature(shp.Point(-55.5, 0.5))])
+            bad = dict(rule, physical_class='water')
+            with self.assertRaisesRegex(ValueError, 'land rule'):
+                scoped(bad)
+            with self.assertRaisesRegex(ValueError, 'land rule'):
+                _validate_operation_requirements(bad, bad['features'], bad['targets'])
+
+    def test_tile_edge_with_invisible_bridge_and_closed_borders(self):
+        land = shp.union_all(
+            [
+                shp.box(-60, 0, -58, 5),
+                shp.box(-47, 0, -45, 5),
+                shp.box(-59, 1.1, -46, 1.2),
+            ]
+        )
+        # A cut just to the west of the bridge must not disconnect the bridge itself.
+        lines = np.asarray([shp.LineString([(-59.1, -1), (-59.1, 6)])])
+        labels, _, _ = land_tile(
+            self.grid,
+            self.tile,
+            shp.STRtree([land]),
+            shp.STRtree([]),
+            cut=LandCut(lines),
+        )
+        self.assertEqual(labels[88, 121], labels[88, 134])
+        self.assertNotEqual(labels[88, 120], labels[88, 121])
+        self.assertFalse(labels[88, 122:133].any())
+
+    def test_bridge_only_connects_the_dry_pieces_while_it_remains_inside_parent(self):
+        # The strip from x=-60 to -43 lies below all map cell centres on its row.
+        # Changing ownership of one water map cell severs the only path.
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from worldatlas.map_build.division.land_faces import scoped_components
+
+        root = self.root
+        grid = self.grid
+        mask = np.ones((grid.height, grid.width), np.uint32)
+        waters = [shp.box(-57, -6, -46, 1.1), shp.box(-57, 1.2, -46, 7)]
+        water = root / 'inland.parquet'
+        pq.write_table(
+            pa.table({'geometry': shp.to_wkb(waters), 'subtype': ['lake', 'river']}),
+            water,
+        )
+        bins = root / 'inland'
+        bins.mkdir()
+        sources = self.sources._replace(water=[water].__getitem__)
+        index_tiles(
+            grid,
+            bins,
+            sources.index_path,
+            sources.coast,
+            [water],
+            1,
+            self.timing,
+            1,
+            self.lock,
+        )
+        for name, holes in [('land', waters), ('coast', [])]:
+            result = land_tile(
+                grid, self.tile, shp.STRtree(self.land), shp.STRtree(holes)
+            )
+            save_tile(bins / f'{name}-0.npz', *result)
+        pack_tiles(bins, [0], root / 'components')
+        for included in [True, False]:
+            d = root / str(included)
+            mask[88, 127] = int(included)
+            path = root / f'parent-{included}'
+            write_layer(path, grid, patch_rows(mask, grid.bounds, grid))
+            with open_grid(path, grid) as parent:
+                scoped_components(grid, sources, parent, d)
+            with ComponentGrid(d, grid) as land:
+                a, b = [land.component_id_at_cell(x, 88) for x in [121, 135]]
+                self.assertIsNotNone(a)
+                self.assertIsNotNone(b)
+                self.assertEqual(a == b, included)
+                self.assertIsNone(land.component_id_at_cell(127, 88))
+        water_components = self.context.physical_component_grid('water')
+        self.assertIsNotNone(water_components.component_id_at_cell(110, 82))
+        self.assertIsNone(water_components.component_id_at_cell(121, 88))
+
+    def test_dry_cut_uses_the_original_inland_water_and_validates_reuse(self):
+        from unittest.mock import patch
+
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from worldatlas.map_build.division.hierarchy import parent_division_reuse_inputs
+        from worldatlas.shared import r2
+
+        root = self.root
+        src = root / 'rivers.parquet'
+        pq.write_table(
+            pa.table(dict(geometry=[shp.box(-56, -5, -55, 7).wkb], subtype=['river'])),
+            src,
+        )
+        digest = pin_file(src)['sha256']
+        asset = dict(
+            sha256=digest,
+            r2_bucket='worldatlas',
+            r2_key='inputs/rivers.parquet',
+            size_bytes=src.stat().st_size,
+        )
+        (root / digest).mkdir()
+        src.rename(root / digest / src.name)
+        cfg = root / 'config.json'
+        cfg.write_text(json.dumps(dict(source_directory=str(root))))
+        water = root / 'water.json'
+        water.write_text(json.dumps(dict(files=[asset])))
+        report = root / 'report.json'
+        data = json.loads(report.read_text())
+        data.update(configuration=pin_file(cfg), inland_water=pin_file(water))
+        report.write_text(json.dumps(data))
+        bins = root / 'dry-tiles'
+        bins.mkdir()
+        index_tiles(
+            self.grid,
+            bins,
+            self.sources.index_path,
+            self.sources.coast,
+            [root / digest / src.name],
+            1,
+            self.timing,
+            1,
+            self.lock,
+        )
+        rule = self.rule
+        with patch.object(r2, 'make_r2_client'):
+            sources = self.context.land_sources(dry=True)
+            self.assertIs(sources, self.context.land_sources(dry=True))
+            self.context._clip_components('coast', root / 'scoped-coast')
+            self.context._clip_components('land', root / 'scoped-land')
+            with ComponentGrid(root / 'scoped-land', self.grid) as g:
+                self.assertIsNone(g.component_id_at_cell(124, 88))
+                self.assertNotEqual(
+                    g.component_id_at_cell(123, 88), g.component_id_at_cell(125, 88)
+                )
+            args = parent_division_reuse_inputs(
+                0,
+                self.grid,
+                root / 'physical',
+                None,
+                compiled=CompiledDivision(self.context.children_by_id, [rule]),
+                files=self.context.file_checksums,
+            )
+            self.assertEqual(
+                args[0]['physical']['inland_water'], pin_file(water)['sha256']
+            )
+            # Both dry references are labelled separately. A line across open
+            # water cannot sever either one.
+            rule['features'] = dict(
+                scope_component=[self.left, self.right],
+                boundary_line=[feature(shp.LineString([(-55.5, -5), (-55.5, 7)]))],
+            )
+            result = execute_rule(self.context, rule, root / 'empty', root / 'dry-cut')
+            with open_grid(result['directory'], self.grid) as owned:
+                self.assertEqual(
+                    owned.crop(88, 120, 136).tolist(), [11] * 4 + [0] + [12] * 11
+                )

@@ -5,7 +5,7 @@ connection across an entire tile. A shared vertex cannot carry one. Preserve
 intervals on tile edges until all neighboring pieces have been joined.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 import numpy as np
@@ -64,7 +64,7 @@ class Borders(NamedTuple):
     north: Edge
 
 
-def _contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
+def polygon_contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
     """Collect polygon segments on the rectangle.
 
     Returns:
@@ -242,6 +242,8 @@ def land_tile(
     water: shp.STRtree,
     *,
     mask: np.ndarray | None = None,
+    cut: Callable[[BaseGeometry, shp.Polygon], tuple[np.ndarray, Borders]]
+    | None = None,
 ) -> tuple[np.ndarray, int, Borders]:
     """Subtract inland water and connect land across small overlay windows.
 
@@ -251,6 +253,7 @@ def land_tile(
         coastline: Index of land polygons before removing inland water.
         water: Index of inland-water polygons selected by the physical build.
         mask: Existing physical coverage for an uncut tile, by row and column.
+        cut: Optional partition of a window into labelled geographic faces.
 
     Returns:
         Local polygon IDs by row and column, component count including
@@ -267,8 +270,12 @@ def land_tile(
             if land.is_empty:
                 continue
             dry = land.difference(_coverage(water, box))
-            parts = shp.get_parts(dry)
-            parts = parts[shp.area(parts) > 0]
+            if cut is None:
+                parts = shp.get_parts(dry)
+                parts = parts[shp.area(parts) > 0]
+                contacts = polygon_contacts(parts, box)
+            else:
+                parts, contacts = cut(dry, box)
             if not len(parts):
                 continue
             x, r, y, b = tile
@@ -280,6 +287,6 @@ def land_tile(
                 if mask is None
                 else _masked_labels(parts, grid, tile, graph.count, mask[region])
             )
-            graph.add(tile, len(parts), _contacts(parts, box))
+            graph.add(tile, len(parts), contacts)
     groups, borders = graph.resolve()
     return groups[labels], int(groups.max()), borders

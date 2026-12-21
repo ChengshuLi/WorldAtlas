@@ -27,11 +27,11 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Establish regions and anchor islands.** Select landmasses and anchor islands with `scope_component` points. Use the fewest anchors needed to assign islands and their satellites correctly.
+1. **Establish regions and anchor islands.** Use `scope_landmass` for a mainland or island that should stay together across inland water. Use `scope_component` for one connected piece of dry land, including a river island. Use the fewest anchors needed to assign islands and their satellites correctly.
    - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Supply boundary lines and a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections) for each resulting piece. Include any whole anchor islands in the same rule, with one label point per island.
    - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
 
-2. **Assign remaining islands with `nearest_land`.** By default, reuse the `scope_component` points for divided land and every explicit island anchor as `distance_reference`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. Each remaining island goes to the child with the nearest eligible shore.
+2. **Assign remaining islands with `nearest_land`.** Reuse each mainland and anchor point with its [matching reference role](../src/worldatlas/map_build/division/README.md#how-it-works). Pair `scope_landmass` with `landmass_reference` and `scope_component` with `distance_reference`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. Each remaining island goes to the child with the nearest eligible shore.
 
 3. **Assign named seas with `nearest_basin_water`.** Reuse the World division’s S-130 `scope_area` features wherever the parent has basin water and eligible bordering shores. Only children bordering that basin compete.
 
@@ -103,7 +103,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
    - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For scoped rules, replay each scope separately. After changing an anchor point, verify that it still selects the intended island, assigns it to the right region and uses its shore where intended.
-   - **Island groups.** Check membership and competing shore distances independently. One mapped island can span several grid components. Keep it whole unless geography justifies a split at this scale.
+   - **Island groups.** Check membership and competing shore distances independently. A narrow land bridge can connect parts of the same island even when they look separate on the grid. Keep it whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
 

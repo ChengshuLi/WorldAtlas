@@ -1,6 +1,7 @@
 """Parent selection, operative reuse identity and exact descendant membership."""
 
 import copy
+import json
 from itertools import product
 from pathlib import Path
 import tempfile
@@ -41,7 +42,23 @@ from worldatlas.map_build.execution.runtime import (
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
 from worldatlas.map_build.test_support import selection
-from worldatlas.shared.files import sha256_file
+from worldatlas.shared.files import pin_file, sha256_file
+
+
+def write_test_land(root: Path, physical: np.ndarray) -> None:
+    """Give the synthetic islands separate identities on the single shared tile."""
+    from worldatlas.map_build.physical.components import pack_tiles
+    from worldatlas.map_build.physical.land_topology import Borders
+    from worldatlas.map_build.physical.land_tiles import INDEX, save_tile
+    from scipy.ndimage import label
+
+    directory = root / 'components'
+    directory.mkdir()
+    ids, count = label(physical == 17)
+    for name in ('land', 'coast'):
+        save_tile(root / f'{name}-0.npz', ids, count, Borders([], [], [], []))
+    pack_tiles(root, [0], directory)
+    np.savez(directory / INDEX)
 
 
 class HierarchyTests(unittest.TestCase):
@@ -674,6 +691,56 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+            write_test_land(root, physical)
+            source = root / 'land.geojson'
+            source.write_text(
+                json.dumps(
+                    dict(
+                        type="Polygon",
+                        coordinates=[
+                            [[-30, 15], [30, 15], [30, 45], [-30, 45], [-30, 15]]
+                        ],
+                    )
+                )
+            )
+            settings = root / 'land.json'
+            settings.write_text(
+                json.dumps(
+                    dict(
+                        land=[
+                            dict(
+                                dataset=str(source),
+                                files=[pin_file(source)],
+                                where=None,
+                            )
+                        ]
+                    )
+                )
+            )
+            from worldatlas.map_build.physical.land_tiles import INDEX, index_tiles
+            from contextlib import closing
+
+            with (
+                closing(Timing(root / "events")) as timing,
+                closing(RunLock(root / "lock")) as lock,
+            ):
+                index_tiles(
+                    grid, root, root / 'components' / INDEX,
+                    json.loads(settings.read_text())['land'], [], 1, timing, 1, lock,
+                )
+            config = root / 'config.json'
+            config.write_text(json.dumps(dict(source_directory=str(root))))
+            water = root / 'water.json'
+            water.write_text(json.dumps(dict(files=[])))
+            (root / 'report.json').write_text(
+                json.dumps(
+                    dict(
+                        land_config=pin_file(settings),
+                        configuration=pin_file(config),
+                        inland_water=pin_file(water),
+                    )
+                )
+            )
             with self.assertRaisesRegex(
                 ValueError, "requires inherited parent membership"
             ):
@@ -750,7 +817,7 @@ class HierarchyTests(unittest.TestCase):
             with (
                 patch.object(ParentDivision, "run_land_phase", land_with_components),
                 patch(
-                    "worldatlas.map_build.division.engine.build_components",
+                    "worldatlas.map_build.division.engine.scoped_components",
                     unexpected_rebuild,
                 ),
             ):
@@ -1007,6 +1074,8 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+
+            write_test_land(root, physical)
 
             def build(directory, *, reuse=None):
                 return HierarchyDivision(

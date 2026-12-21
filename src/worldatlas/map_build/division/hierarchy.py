@@ -38,6 +38,7 @@ from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
+from worldatlas.map_build.physical.land_tiles import INDEX
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -113,6 +114,29 @@ def parent_division_reuse_inputs(
         DivisionChild(id=child_id, physical_class=child["physical_class"])
         for child_id, child in sorted(compiled.children_by_id.items())
     ]
+    physical_inputs = {
+        Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
+    }
+    roles = {role for rule in compiled.rules for role in rule["features"]}
+    uses_landmass = bool({"scope_landmass", "landmass_reference"} & roles)
+    if uses_landmass or any(
+        rule["physical_class"] != "water"
+        and (rule["unit"] == "component" or "scope_component" in rule["features"])
+        for rule in compiled.rules
+    ):
+        archives = [INDEX, "land.zip"]
+        if uses_landmass:
+            archives.append("coast.zip")
+        for name in archives:
+            physical_inputs[name] = files.pin(
+                Path(physical).parent / "components" / name
+            )["sha256"]
+        # Polygon outlines can change without moving any map cell centre.
+        # A local clip or landmass cut depends on the original source pins too.
+        if parent or uses_landmass:
+            report = read_json(Path(physical).parent / "report.json")
+            physical_inputs["coastline"] = report["land_config"]["sha256"]
+            physical_inputs["inland_water"] = report["inland_water"]["sha256"]
     shared_reuse_inputs = DivisionReuseInputs(
         parent_id=parent,
         grid=vars(grid),
@@ -122,9 +146,7 @@ def parent_division_reuse_inputs(
         land_owner_order=[
             child["id"] for child in children if child["physical_class"] != "water"
         ],
-        physical={
-            Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
-        },
+        physical=physical_inputs,
         membership=None
         if membership is None
         else {

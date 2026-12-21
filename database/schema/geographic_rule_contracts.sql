@@ -5,8 +5,19 @@ RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
     WHEN 'boundary_line' THEN ARRAY['LineString', 'MultiLineString']
     WHEN 'connected_to' THEN ARRAY['Point']
     WHEN 'distance_reference' THEN ARRAY['Point']
+    WHEN 'landmass_reference' THEN ARRAY['Point']
     WHEN 'scope_area' THEN ARRAY['MultiPolygon', 'Polygon']
     WHEN 'scope_component' THEN ARRAY['Point']
+    WHEN 'scope_landmass' THEN ARRAY['Point']
+  END;
+$$;
+
+CREATE FUNCTION atlas.geographic_feature_count_role(role_name text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT CASE role_name
+    WHEN 'landmass_reference' THEN 'distance_reference'
+    WHEN 'scope_landmass' THEN 'scope_component'
+    ELSE role_name
   END;
 $$;
 

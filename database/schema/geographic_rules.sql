@@ -58,11 +58,14 @@ BEGIN
     WHERE l.rule_id=r.id
       AND NOT (f.geometry->>'type' = ANY (atlas.geographic_feature_role_geometry_types(l.role)))
   ) THEN RAISE EXCEPTION 'invalid feature geometry for rule %', r.id; END IF;
+  IF r.physical_class<>'land' AND EXISTS (
+    SELECT FROM atlas.geographic_rule_features WHERE rule_id=r.id AND role='scope_landmass'
+  ) THEN RAISE EXCEPTION 'landmass scope requires a land rule %', r.id; END IF;
   IF EXISTS (
     SELECT FROM atlas.geographic_operation_feature_limits(r.operation) AS limits
     LEFT JOIN (
-      SELECT role, count(*) AS link_count
-      FROM atlas.geographic_rule_features WHERE rule_id=r.id GROUP BY role
+      SELECT atlas.geographic_feature_count_role(role) AS role, count(*) AS link_count
+      FROM atlas.geographic_rule_features WHERE rule_id=r.id GROUP BY 1
     ) AS actual USING (role)
     WHERE NOT (COALESCE(actual.link_count,0) <@ limits.allowed_count)
   ) THEN

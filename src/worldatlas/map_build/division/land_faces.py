@@ -1,0 +1,344 @@
+"""Cut continuous coastal landmasses before assigning dry map cells."""
+
+from collections.abc import Sequence
+from contextlib import ExitStack, closing
+from pathlib import Path
+from zipfile import ZipFile
+
+import numpy as np
+import shapely as shp
+from shapely.geometry.base import BaseGeometry
+
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import RowRunGrid
+from worldatlas.map_build.division.contracts import CompiledFeature
+from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.runtime import RunFilePins, task_scratch
+from worldatlas.map_build.inputs.configuration import InlandWaterSettings, LandSettings
+from worldatlas.map_build.physical.components import write_component_grid
+from worldatlas.map_build.physical.land_tiles import (
+    INDEX,
+    TILE_SIDE,
+    LandSources,
+    save_tile,
+)
+from worldatlas.map_build.physical.land_topology import (
+    Borders,
+    Window,
+    land_tile,
+    polygon_contacts,
+)
+from worldatlas.map_build.physical.sources import checked_files
+from worldatlas.shared.files import FilePin, read_json
+from worldatlas.source_assets.cache import SourceCache
+from worldatlas.source_assets.pins import R2ObjectPin
+
+
+def resolve_sources(
+    physical: Path, pins: RunFilePins, resources: ExitStack, *, dry: bool
+) -> LandSources:
+    """Resolve the shared polygon index and the raw files it addresses.
+
+    Returns:
+        Coastline layers and, only for dry land, the inland water shards.
+    """
+    report = read_json(physical / "report.json")
+    pin = report["land_config"]
+    pins.verify([pin])
+    settings: LandSettings[FilePin] = read_json(pin["path"])
+    for spec in settings["land"]:
+        checked_files(spec, pins)
+    index = physical / 'components' / INDEX
+    if not dry:
+        return LandSources(index, settings['land'], None)
+    pins.verify([report["configuration"], report["inland_water"]])
+    cache_dir = Path(read_json(report["configuration"]["path"])["source_directory"])
+    config: InlandWaterSettings[R2ObjectPin] = read_json(report["inland_water"]["path"])
+    cache = resources.enter_context(
+        closing(SourceCache(cache_dir, check_cancelled=check_cancelled))
+    )
+
+    def water_file(shard: int) -> Path:
+        """Resolve only shards used by a clipped tile.
+
+        Returns:
+            The local file after the cache verifies it on first use.
+        """
+        return cache.acquire(config['files'][shard])
+
+    return LandSources(index, settings['land'], water_file)
+
+
+def _parent_area(parent: RowRunGrid, window: Window) -> BaseGeometry:
+    """Clip to the inherited footprint, retaining paths through water cells.
+
+    Returns:
+        A polygonal mask in the source coordinate system.
+    """
+    grid = parent.grid
+    left, right, top, bottom = window
+    intervals = []
+    for y in range(
+        max(parent.stored_rows.start, top), min(parent.stored_rows.stop, bottom)
+    ):
+        ends, codes = parent.row(y)
+        start = left
+        i = int(np.searchsorted(ends, left, side="right"))
+        while start < right:
+            stop = min(right, int(ends[i]))
+            if codes[i]:
+                intervals.append((start, stop, y))
+            start = stop
+            i += 1
+    if not intervals:
+        return shp.Polygon()
+    x0, x1, y = np.asarray(intervals).T
+    if len(intervals) == bottom - top and (x0 == left).all() and (x1 == right).all():
+        return window.polygon(grid)
+    return shp.union_all(
+        shp.box(
+            grid.west + x0 * grid.step,
+            grid.north - (y + 1) * grid.step,
+            grid.west + x1 * grid.step,
+            grid.north - y * grid.step,
+        )
+    )
+
+
+def _parent_tiles(grid: Grid, parent: RowRunGrid) -> set[int]:
+    """Locate only tiles with inherited map cells, including water.
+
+    Returns:
+        Row-major tile numbers covered by the parent.
+    """
+    columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
+    keys: set[int] = set()
+    for y in parent.stored_rows:
+        ends, codes = parent.row(y)
+        start = 0
+        for end, code in zip(ends.tolist(), codes.tolist(), strict=True):
+            if code:
+                offset = y // TILE_SIDE * columns
+                keys.update(
+                    range(
+                        offset + start // TILE_SIDE, offset + (end - 1) // TILE_SIDE + 1
+                    )
+                )
+            start = end
+    return keys
+
+
+def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Borders:
+    """Exclude shared tile edges that are themselves a division line.
+
+    Returns:
+        Contacts that permit crossing the edge without crossing a cut.
+    """
+    edges = polygon_contacts(parts, box)
+    blocked = cuts.intersection(box.boundary)
+    for segment in shp.get_parts(blocked):
+        coords = shp.get_coordinates(segment)
+        for p, q in zip(coords, coords[1:]):
+            for side, value in enumerate(box.bounds):
+                axis = side % 2
+                if p[axis] == q[axis] == value:
+                    left, right = sorted((p[1 - axis], q[1 - axis]))
+                    edges[side][:] = [
+                        (lo, hi, k)
+                        for a, b, k in edges[side]
+                        for lo, hi in ((a, min(left, b)), (max(right, a), b))
+                        if lo < hi
+                    ]
+    return edges
+
+
+class LandCut:
+    """Index the linework once and cut each small overlay window independently."""
+
+    def __init__(self, lines: np.ndarray) -> None:
+        """Index line segments so a long boundary is never noded in full per window."""
+        coords, ids = shp.get_coordinates(lines, return_index=True)
+        keep = ids[1:] == ids[:-1]
+        self.lines = shp.STRtree(
+            np.asarray(
+                shp.linestrings(np.stack((coords[:-1][keep], coords[1:][keep]), axis=1))
+            )
+        )
+
+    def __call__(
+        self, land: BaseGeometry, box: shp.Polygon
+    ) -> tuple[np.ndarray, Borders]:
+        """Node all local junctions, including those with another boundary.
+
+        Returns:
+            Area polygons and passable intervals along the four tile edges.
+        """
+        lines = self.lines.geometries[self.lines.query(box)]
+        if not len(lines):
+            parts = shp.get_parts(land)
+            parts = parts[shp.area(parts) > 0]
+            return parts, polygon_contacts(parts, box)
+        cuts = shp.union_all(lines)
+        network = shp.union(land.boundary, cuts)
+        polygons = shp.get_parts(shp.polygonize([network]))
+        parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
+        return parts, _open_edges(parts, box, cuts)
+
+
+def _coastal_terminals(
+    grid: Grid, lines: np.ndarray, sources: LandSources
+) -> np.ndarray:
+    """Close a land endpoint to open water within its own terminal map cell.
+
+    Returns:
+        Source paths with a short end inside a coastal cell continued to the
+        water centre only when there is exactly one coastline crossing.
+    """
+    columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
+    result = []
+    endpoints = shp.get_coordinates(shp.get_point(lines[:, None], [0, -1]))
+    unique, counts = np.unique(endpoints, axis=0, return_counts=True)
+    terminals = set(map(tuple, unique[counts == 1]))
+    with np.load(sources.index_path) as index:
+        for line in lines:
+            points = list(line.coords)
+            for i in [0, -1]:
+                xy = points[i]
+                cell = grid.cell_at(*xy)
+                if xy not in terminals or cell is None:
+                    continue
+                x, y = cell
+                key = str(y // TILE_SIDE * columns + x // TILE_SIDE)
+                if key not in index:
+                    continue
+                polygons, _ = sources._replace(water=None).polygons(index[key])
+                tree = shp.STRtree(polygons)
+                centre = (float(grid.longitude(x)), float(grid.latitude(y)))
+                link = shp.LineString([xy, centre])
+                coast = shp.union_all(tree.geometries[tree.query(link)])
+                if (
+                    coast.contains(shp.Point(xy))
+                    and coast.disjoint(shp.Point(centre))
+                    and isinstance(link.intersection(coast.boundary), shp.Point)
+                ):
+                    if i == 0:
+                        points.insert(0, centre)
+                    else:
+                        points.append(centre)
+            result.append(shp.LineString(points))
+    return np.asarray(result)
+
+
+def cut_landmasses(
+    grid: Grid,
+    sources: LandSources,
+    parent: RowRunGrid | None,
+    boundaries: Sequence[CompiledFeature],
+    areas: Sequence[CompiledFeature],
+    directory: Path,
+) -> None:
+    """Build connected face runs for the coastal footprints cut by this rule.
+
+    Landmasses extend across inland water. The final claim still filters
+    these faces by the selected landmasses and eligible dry map cells.
+    """
+    lines = shp.get_parts([shp.geometry.shape(dict(f['geometry'])) for f in boundaries])
+    cut = LandCut(_coastal_terminals(grid, lines, sources))
+    extra = shp.STRtree([shp.geometry.shape(dict(f['geometry'])) for f in areas])
+    _render_faces(
+        grid,
+        sources,
+        parent,
+        directory,
+        extra=extra,
+        cut=cut,
+    )
+
+
+def scoped_components(
+    grid: Grid, sources: LandSources, parent: RowRunGrid | None, directory: Path
+) -> None:
+    """Recompute local IDs after intersecting the parent with source land.
+
+    The outline includes the parent's water cells, which can carry a narrow
+    land bridge with no dry map cell centre. Only the original water polygons
+    remove dry land. A path through a different parent never joins two pieces.
+    """
+    _render_faces(grid, sources, parent, directory)
+
+
+def _render_faces(
+    grid: Grid,
+    sources: LandSources,
+    parent: RowRunGrid | None,
+    directory: Path,
+    *,
+    extra: shp.STRtree | None = None,
+    cut: LandCut | None = None,
+) -> None:
+    """Clip the source polygons, process each tile, then stitch open edges."""
+    windows = list(Window(*grid.bounds).tiles(TILE_SIDE))
+    name = 'land' if sources.water is not None else 'coast'
+    with (
+        np.load(sources.index_path) as index,
+        ZipFile(sources.index_path.with_name(f'{name}.zip')) as archive,
+        task_scratch(directory) as scratch,
+    ):
+        keys = {int(key) for key in index.files}
+        if extra is not None:
+            keys.update(
+                i
+                for i, tile in enumerate(windows)
+                if len(extra.query(tile.polygon(grid)))
+            )
+        if parent is not None:
+            keys.intersection_update(_parent_tiles(grid, parent))
+        for k in sorted(keys):
+            check_cancelled()
+            tile = windows[k]
+            box = tile.polygon(grid)
+            mask = _parent_area(parent, tile) if parent is not None else box
+            additions = extra.query(box) if extra is not None else ()
+            # Never reuse a global component ID here. Reuse the uncut tile's
+            # local pieces and join only through edges still inside the parent.
+            complete = mask.equals(box)
+            if (
+                complete
+                and not len(additions)
+                and (cut is None or not len(cut.lines.query(box)))
+            ):
+                continue
+            shapes, holes = sources.polygons(
+                index.get(str(k), np.empty((3, 0), dtype=np.int64))
+            )
+            if extra is not None:
+                shapes = np.concatenate((shapes, extra.geometries[additions]))
+            if not complete:
+                shapes = shp.intersection(shapes, mask)
+                shapes = shp.get_parts(shapes)
+                shapes = shapes[shp.area(shapes) > 0]
+            result = land_tile(grid, tile, shp.STRtree(shapes), holes, cut=cut)
+            save_tile(scratch / f'{k}.npz', *result)
+        write_component_grid(grid, archive, scratch, sorted(keys), directory)
+
+
+def label_faces(
+    faces: ComponentGrid, labels: list[tuple[int, int, int]]
+) -> dict[int, int]:
+    """Apply target labels to the cut polygons.
+
+    Returns:
+        Entity IDs keyed by cut polygon ID.
+
+    Raises:
+        ValueError: A label misses land or two entities claim the same face.
+    """
+    owners: dict[int, int] = {}
+    for entity, x, y in labels:
+        face = faces.component_id_at_cell(x, y)
+        if face is None:
+            raise ValueError(f'land label {x},{y} is outside the coastal footprint')
+        if owners.setdefault(face, entity) != entity:
+            raise ValueError(f'conflicting land labels on the same face at {x},{y}')
+    return owners

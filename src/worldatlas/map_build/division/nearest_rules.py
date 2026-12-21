@@ -46,7 +46,9 @@ def nearest_land(
     if not query_component_ids:
         # Only look up reference shores when there is a land component to assign.
         return write_layer(directory, scope.grid, ())
-    reference_component_ids = set()
+    reference_component_ids: set[int] = set()
+    if landmasses := scope.rule["features"].get("landmass_reference"):
+        reference_component_ids.update(scope.landmass_references(landmasses))
     components = context.physical_component_grid("land")
     for feature in scope.rule["features"].get("distance_reference", ()):
         lon, lat = feature["geometry"]["coordinates"]

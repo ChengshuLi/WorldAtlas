@@ -42,6 +42,8 @@ class CompiledFeatures(TypedDict, total=False):
     boundary_line: list[CompiledFeature]
     scope_area: list[CompiledFeature]
     scope_component: list[CompiledPointFeature]
+    scope_landmass: list[CompiledPointFeature]
+    landmass_reference: list[CompiledPointFeature]
     distance_reference: list[CompiledPointFeature]
     connected_to: list[CompiledPointFeature]
 
@@ -97,8 +99,18 @@ ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
     "boundary_line": frozenset(("LineString", "MultiLineString")),
     "scope_area": frozenset(("Polygon", "MultiPolygon")),
     "scope_component": frozenset(("Point",)),
+    "scope_landmass": frozenset(("Point",)),
+    "landmass_reference": frozenset(("Point",)),
     "distance_reference": frozenset(("Point",)),
     "connected_to": frozenset(("Point",)),
+}
+
+
+# A geographic selector and its dry-land counterpart meet the same link
+# requirement. The compiler keeps the original role for evaluating the rule.
+COUNT_ROLES: dict[RuleFeatureRole, RuleFeatureRole] = {
+    "landmass_reference": "distance_reference",
+    "scope_landmass": "scope_component",
 }
 
 
@@ -222,10 +234,15 @@ def _validate_operation_requirements(
     operation = rule["operation"]
     requirements = OPERATION_REQUIREMENTS[operation]
     rule_description = f"rule {rule['id']} ({operation})"
+    if "scope_landmass" in features and rule["physical_class"] != "land":
+        raise ValueError(f"{rule_description}: landmass scopes require a land rule")
     for role, required in requirements.feature_counts.items():
-        _require_link_count(
-            len(features.get(role, ())), required, role, rule_description
+        count = sum(
+            len(links)
+            for key, links in features.items()
+            if COUNT_ROLES.get(key, key) == role
         )
+        _require_link_count(count, required, role, rule_description)
     _require_link_count(
         len(targets), requirements.target_count, "target", rule_description
     )

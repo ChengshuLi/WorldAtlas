@@ -36,7 +36,18 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 | `nearest_basin_water` | Discover bordering owners from the full basin, then assign its water by their nearest shores. |
 | `nearest_water` | Assign eligible water using all assigned physical shores. |
 
-`scope_area` polygons and `scope_component` points select a union within the parent. With neither selector, use the parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
+A rule selects the union of its `scope_area` polygons and point selections within the parent. Without selectors, it uses the entire parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
+
+Land points select connected polygons. Choose the role according to the geographic feature the point identifies.
+
+| Selection | Scope | Reference for `nearest_land` |
+| --- | --- | --- |
+| Whole landmass before subtracting inland water | `scope_landmass` | `landmass_reference` |
+| One piece of dry land after subtracting inland water | `scope_component` | `distance_reference` |
+
+For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
+
+For `divide_area` with land points and `unit=cell`, cut the selected geography before assigning map cells. A landmass scope carries the division across inland water. A dry-only scope keeps the channels open. The reference roles separately determine which assigned shores can attract other islands.
 
 GDAL determines which cell centres a polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
 
@@ -77,6 +88,7 @@ Each division checks that only its direct children claim cells and that they cov
 | `claim_merge.py` | Merge claims from a rule group and reject conflicting or ineligible owners. |
 | `connectivity.py` | Build shared connected-component domains for reference-point scopes. |
 | `areas.py` | Uniform assignment and labelled geometric division. |
+| `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
 | `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
 | `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |
