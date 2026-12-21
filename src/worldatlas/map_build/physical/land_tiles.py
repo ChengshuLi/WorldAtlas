@@ -261,7 +261,7 @@ def _tile_runs(labels: np.ndarray) -> np.ndarray:
     changes = np.empty_like(labels, dtype=bool)
     changes[:, 0] = True
     changes[:, 1:] = labels[:, 1:] != labels[:, :-1]
-    y, x = np.nonzero(changes)
+    y, x = np.unravel_index(np.flatnonzero(changes), changes.shape)
     stop = np.where(np.diff(y, append=-1) != 0, labels.shape[1], np.roll(x, -1))
     code = labels[y, x]
     keep = code != 0

@@ -38,7 +38,11 @@ def write_run_block(
         ValueError: The final run offset is too large for uint32.
     """
     row_count, width = dry_land.shape
-    row_index, left_column = np.nonzero(dry_land[:, 1:] != dry_land[:, :-1])
+    # Transitions are sparse. Scan contiguous bytes first and compute row
+    # and column numbers only where the cell class changes.
+    changes = dry_land[:, 1:] != dry_land[:, :-1]
+    row_index, left_column = np.unravel_index(np.flatnonzero(changes), changes.shape)
+    del changes
     run_ends = np.cumsum(
         np.bincount(row_index, minlength=row_count) + 1, dtype=np.int64
     )
