@@ -146,6 +146,18 @@ def _interior_point(polygon: Polygon) -> dict[str, Any]:
     return {"type": "Point", "coordinates": [point.x, point.y]}
 
 
+def _fill_holes(shape: BaseGeometry) -> BaseGeometry:
+    """Fill holes and merge any polygon parts that now overlap.
+
+    Args:
+        shape: A validated polygon or multipolygon.
+
+    Returns:
+        The union of its exterior shells.
+    """
+    return union_all([Polygon(part.exterior) for part in get_parts(shape)])
+
+
 def _enclosed_land_point(
     selection: EnclosedLandPoint, geometries: dict[str, dict[str, Any]]
 ) -> dict[str, Any]:
@@ -171,13 +183,12 @@ def _enclosed_land_point(
     if not all(isinstance(g, (Polygon, MultiPolygon)) for g in water):
         raise ValueError("enclosed_by requires polygon water sources")
     merged = union_all(water)
-    # Subtract all selected water, including lakes nested inside the island.
-    # A gap open to the exterior has no enclosing ring and cannot be selected.
-    for part in get_parts(merged):
-        if Polygon(part.exterior).contains(hint):
-            for land in get_parts(Polygon(part.exterior).difference(merged)):
-                if land.contains(hint):
-                    return _interior_point(land)
+    # Filling adds only enclosed land. Subtract all water again to keep
+    # lakes inside the island out of the label calculation.
+    enclosed = _fill_holes(merged).difference(merged)
+    for land in get_parts(enclosed):
+        if land.contains(hint):
+            return _interior_point(land)
     raise ValueError("land_containing must lie strictly inside enclosed land")
 
 
@@ -401,16 +412,9 @@ def _select_geometry(
         part, shape = polygon_containing(value, shape, selection["polygon_containing"])
         value = dict(part)
     if selection.get("fill_holes", False):
-        if isinstance(shape, Polygon):
-            polygons = [shape]
-        elif isinstance(shape, MultiPolygon):
-            polygons = list(shape.geoms)
-        else:
+        if not isinstance(shape, (Polygon, MultiPolygon)):
             raise ValueError("fill_holes requires a polygon source")
-        # A union merges parts that overlap once their holes are filled.
-        value = json.loads(
-            to_geojson(union_all([Polygon(p.exterior) for p in polygons]))
-        )
+        value = json.loads(to_geojson(_fill_holes(shape)))
         validate_geometry(value)
     return value
 
