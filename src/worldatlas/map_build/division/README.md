@@ -49,8 +49,6 @@ For a child division, intersect the [physical polygons](../physical/README.md#ph
 
 For `divide_area` with land points and `unit=cell`, cut the coastal footprint inside the parent. The boundary can continue across inland water. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
 
-A `divide_area` rule with `scope_landmass` and `unit=component` uses the same coastal cut. To keep inland islands whole, first divide the dry mainland by cell. Then apply the same line and labels to the landmass with `unassigned_only=true`. Already assigned components need no vote. If every cell of an unassigned component has a label but no child has a majority, leave the entire component for `nearest_land`. A missing majority still stops an explicit assignment or a partially assigned component.
-
 For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
 
 A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
@@ -65,9 +63,7 @@ The builder works with stretches of consecutive cells and skips rows outside the
 
 Optional `connected_to` links retain cells connected to any of the linked points. Components are built over the parent, physical class and ownership snapshot before area selectors narrow the query. The same snapshot's component index is shared across rules. Invalid references stop the calculation; an empty eligible query needs no reference. [How connected components work](../core/README.md#connected-components)
 
-The four World ocean rules link to explicit reference points and use S-130 polygons to determine ownership within those components. Remaining pockets reach the final `nearest_water` rule. The shore search compares WGS84 distances between map cell centres. Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. A coastal cutoff includes its exact threshold. Conservative search margins never change those decisions.
-
-When a water cell lies between two opposing land centres with different owners, a landmass boundary may separate it from one bank. Use the bank on the same side only if it is also closer along the cross section and closer in the surrounding source polygons. Ambiguous crossings keep the ordinary distance result. This comparison cannot introduce a new basin participant, displace a third owner or extend the coastal band.
+The four World ocean rules link to explicit reference points and use S-130 polygons to determine ownership within those components. Remaining pockets reach the final `nearest_water` rule. Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. A coastal cutoff includes its exact threshold. Conservative search margins never change those decisions.
 
 Coastal and basin claims run independently against the same ownership snapshot, sharing shore positions and indexes. Their overlapping claims must agree.
 
@@ -98,7 +94,6 @@ Each division checks that only its direct children claim cells and that they cov
 | `areas.py` | Uniform assignment and labelled geometric division. |
 | `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
-| `channels.py` | Compare mapped banks where a landmass boundary follows a narrow channel. |
 | `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
 | `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |
 | `engine.py` | Parent execution, checkpoints, stage dependencies and coverage. |
