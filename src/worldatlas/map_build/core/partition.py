@@ -87,6 +87,55 @@ def _scaled_segment(
     return x0, y0, x1, y1, scale
 
 
+def _crossings(
+    x0: int, y0: int, x1: int, y1: int, scale: int, rows: range
+) -> Iterator[tuple[int, int, int]]:
+    """Intersect a nonhorizontal segment with a range of row centres.
+
+    Yields:
+        Row, column immediately west of the crossing, and division remainder.
+        A zero remainder means the crossing is exactly at that column's centre.
+    """
+    dx, dy = x1 - x0, y1 - y0
+    half = scale // 2
+    denominator = scale * dy
+    for row in rows:
+        # Subtract half a cell before division to index centre-to-centre edges.
+        offset = row * scale + half - y0
+        edge, remainder = divmod((x0 - half) * dy + offset * dx, denominator)
+        yield row, edge, remainder
+
+
+def diagonal_centres(
+    endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
+) -> Iterator[tuple[int, int]]:
+    """Find cell centres lying exactly on diagonal segments before clipping.
+
+    Args:
+        endpoints: Pairs of WGS84 endpoints, shape (N, 2, 2).
+        grid: Global map grid.
+        bounds: Half-open column and row ranges (left, right, top, bottom).
+
+    Yields:
+        Global (column, row) pairs. Adjacent segments can share a hit.
+    """
+    left, right, top, bottom = bounds
+    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
+    for a, b in endpoints:
+        if a[0] == b[0] or a[1] == b[1]:
+            continue
+        x0, y0, x1, y1, scale = _scaled_segment(
+            ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
+            ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
+        )
+        half = scale // 2
+        first = max(top, (min(y0, y1) + half - 1) // scale)
+        stop = min(bottom, (max(y0, y1) + half) // scale)
+        for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
+            if remainder == 0 and left <= x < right:
+                yield x, y
+
+
 def _scan_crossings(
     x0: int,
     y0: int,
@@ -133,18 +182,13 @@ def _scan_crossings(
     endpoint_adjustment = int(scan_rows)
     first_row = max(0, (y0 + half - endpoint_adjustment) // scale)
     last_row = min(row_count - 1, (y1 - half - endpoint_adjustment) // scale)
-    dx, dy = x1 - x0, y1 - y0
-    denominator = scale * dy
     # When the crossing is exactly at a centre, the south step dominates.
     # On a row scan the crossing moves west only if the line slopes west as
     # it goes south. On a column scan the shifted centre is always farther
     # south than an exact centre crossing.
-    use_previous_edge = not scan_rows or dx < 0
-    for row in range(first_row, last_row + 1):
-        # x at the crossing is (x0 * dy + offset * dx) / dy.
-        # Subtract half a cell before division to index centre-to-centre edges.
-        offset = row * scale + half - y0
-        edge, remainder = divmod((x0 - half) * dy + offset * dx, denominator)
+    use_previous_edge = not scan_rows or x1 < x0
+    rows = range(first_row, last_row + 1)
+    for row, edge, remainder in _crossings(x0, y0, x1, y1, scale, rows):
         if remainder == 0 and use_previous_edge:
             edge -= 1
         if first_edge <= edge <= last_edge:

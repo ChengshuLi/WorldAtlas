@@ -14,6 +14,7 @@ from worldatlas.geodesy.wgs84 import split_dateline
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.partition import diagonal_centres
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled
@@ -35,6 +36,7 @@ from worldatlas.map_build.physical.land_topology import (
     Window,
     land_tile,
     polygon_contacts,
+    sample_polygons,
 )
 from worldatlas.map_build.physical.sources import checked_files
 from worldatlas.shared.files import FilePin, read_json
@@ -190,23 +192,59 @@ class LandCut:
         )
 
     def __call__(
-        self, land: BaseGeometry, box: shp.Polygon
-    ) -> tuple[np.ndarray, Borders]:
-        """Node all local junctions, including those with another boundary.
+        self, land: BaseGeometry, grid: Grid, tile: Window, offset: int
+    ) -> tuple[np.ndarray, Borders, np.ndarray]:
+        """Cut the footprint and sample its faces with the grid's tie rule.
 
         Returns:
-            Area polygons and passable intervals along the four tile edges.
+            Face polygons, open edge intervals and offset labels for this window.
         """
+        box = tile.polygon(grid)
         lines = self.lines.geometries[self.lines.query(box)]
         if not len(lines):
             parts = shp.get_parts(land)
             parts = parts[shp.area(parts) > 0]
-            return parts, polygon_contacts(parts, box)
+            return (
+                parts,
+                polygon_contacts(parts, box),
+                sample_polygons(parts, grid, tile, offset),
+            )
         cuts = shp.union_all(lines)
-        network = shp.union(land.boundary, cuts)
+        outline = land.boundary
+        network = shp.union(outline, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
         parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
-        return parts, _open_edges(parts, box, cuts)
+        labels = sample_polygons(parts, grid, tile, offset)
+        # GDAL fills horizontal and vertical edges consistently. For diagonals,
+        # clipping can round an exact centre crossing to either side. Use the
+        # original segment and the same south-then-west convention as grid cuts.
+        endpoints = shp.get_coordinates(lines).reshape(-1, 2, 2)
+        hits = set(diagonal_centres(endpoints, grid, tile))
+        edges = [outline, *lines]
+        for x, y in hits:
+            lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
+            if not shp.contains_xy(land, lon, lat):
+                continue
+            south = _first_interval(edges, (lon, lat), (lon, box.bounds[1]))
+            west = _first_interval(edges, (lon, south), (box.bounds[0], south))
+            (face,) = np.flatnonzero(shp.contains_xy(parts, west, south))
+            labels[y - tile.top, x - tile.left] = offset + 1 + face
+        return parts, _open_edges(parts, box, cuts), labels
+
+
+def _first_interval(
+    edges: list[BaseGeometry], start: tuple[float, float], end: tuple[float, float]
+) -> float:
+    """Find an interior coordinate directly south or west without crossing an edge.
+
+    Returns:
+        The midpoint of the first open interval along the decreasing axis.
+    """
+    axis = int(start[0] == end[0])
+    ray = shp.LineString([start, end])
+    hits = shp.get_coordinates(shp.intersection(edges, ray))[:, axis]
+    stop = hits[hits < start[axis]].max(initial=end[axis])
+    return float((stop + start[axis]) / 2)
 
 
 def _coastal_terminals(
