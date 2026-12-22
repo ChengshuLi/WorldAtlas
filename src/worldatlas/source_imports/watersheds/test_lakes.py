@@ -50,20 +50,26 @@ class LakeTests(unittest.TestCase):
         self.assertEqual(self.read([self.outflow, inlet], {'8': [1, 2]}), {8: [self.lake]})
         self.assertEqual(self.read([[(0, 4), (9, 4)]], {'8': [1]}), {8: [self.lake]})
         self.assertEqual(self.read([[(4, 4), (9, 4)]], {'8': [1]}), {8: [self.lake]})
-        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+        with self.assertRaisesRegex(ValueError, 'expected outlet'):
             self.read([self.outflow], {'8': [1]}, reverse=[1])
-        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+        with self.assertRaisesRegex(ValueError, 'expected outlet'):
             self.read([self.outflow, inlet], {'8': [1, 2]}, outlet=2)
-        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
-            self.read([self.outflow, inlet[::-1]], {'8': [1], '9': [2]})
-        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
-            self.read([self.outflow, inlet[::-1]], {'8': [1, 2]})
         with self.assertRaisesRegex(ValueError, 'conflicting drainage'):
             self.read([self.outflow, inlet], {'8': [1], '9': [2]})
         with self.assertRaisesRegex(ValueError, 'known drainage'):
             self.read([self.outflow], {})
         with self.assertRaisesRegex(ValueError, 'known drainage'):
             self.read([self.outflow], {'8': [1], '9': [1]})
+
+    def test_two_outlets_require_one_destination(self):
+        ways = [self.outflow, [(1.2, 4), (0, 4)]]
+        for outlet in [1, 2]:
+            with self.subTest(outlet=outlet):
+                self.assertEqual(self.read(ways, {'8': [1, 2]}, outlet=outlet), {8: [self.lake]})
+                with self.assertRaisesRegex(ValueError, 'conflicting drainage'):
+                    self.read(ways, {'8': [1], '9': [2]}, outlet=outlet)
+                with self.assertRaisesRegex(ValueError, 'known drainage'):
+                    self.read(ways, {'8': [outlet]}, outlet=outlet)
 
     def test_downstream_junction_does_not_count_as_a_second_outlet(self):
         branches = [[(7.8, 4), (8, 4), (9, 4)], [(8, 4), (8, 5)]]
@@ -78,7 +84,7 @@ class LakeTests(unittest.TestCase):
             [(0, 3), (4, 3), (2, 5), (2, 1)],
         ):
             with self.subTest(path=path), self.assertRaisesRegex(
-                ValueError, 'ambiguous lake contact|expected only outlet'
+                ValueError, 'ambiguous lake contact|expected outlet'
             ):
                 self.read([path], {'8': [1]})
 

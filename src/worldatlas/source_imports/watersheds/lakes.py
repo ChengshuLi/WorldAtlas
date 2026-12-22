@@ -73,8 +73,10 @@ def _outlet_group(
             if len(destinations) != 1:
                 raise ValueError(f'OSM way {way} needs one known drainage group')
             groups.add(destinations[0])
-    if exits != {outlet}:
-        raise ValueError(f'expected only outlet {outlet}, found {sorted(exits)}')
+    # Multiple outlets are compatible with a divide only if they all drain
+    # to the same side. The named way must itself carry water out of the lake.
+    if outlet not in exits:
+        raise ValueError(f'expected outlet {outlet}, found {sorted(exits)}')
     if len(groups) != 1:
         raise ValueError(f'conflicting drainage groups at lake outlet {outlet}')
     return groups.pop()
@@ -100,7 +102,7 @@ def read_lake_destinations(
         Water polygons grouped by their verified drainage destination.
 
     Raises:
-        ValueError: A selection lacks a usable polygon or a unique outlet.
+        ValueError: A selection lacks a usable polygon or a clear downstream destination.
     """
     if not layers:
         return {}

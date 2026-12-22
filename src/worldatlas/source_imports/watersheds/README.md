@@ -113,7 +113,7 @@ Pyosmium reads both OSM XML and PBF. ZIP members are unpacked to temporary files
 
 ### Lakes with a known outlet
 
-A flat lake surface can send a calculated divide through the lake. When one mapped river or stream drains the lake, add `lakes` to the relevant `drainage` definition. Each entry selects one vector layer. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
+A flat lake surface can send a calculated divide through the lake. When the lake has a verified downstream destination, add `lakes` to the relevant `drainage` definition. Each entry selects one vector layer. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
 
 ```json
 {
@@ -123,7 +123,7 @@ A flat lake surface can send a calculated divide through the lake. When one mapp
 }
 ```
 
-Check the shoreline, inflows and downstream course before selecting a lake. Include all relevant waterways in the source files. The importer checks that the named way leaves the polygon, that no other mapped stream leaves it and that all touching reaches agree on one destination. A way may start at the shore or pass through the lake. Leave lakes with uncertain or multiple outlets out of this selection.
+Check the shoreline, inflows and downstream course before selecting a lake. Include all relevant waterways in the source files. The named way must leave the polygon. It may start at the shore or pass through the lake. Every mapped reach touching the lake must drain to the same group, including any other outlets. Leave a lake out if its outlets lead to different groups or the drainage is uncertain.
 
 Terrain flow stops when it reaches the lake and inherits the outlet’s drainage group. The stream and lake masks use the same native grid. Island interiors remain terrain. This changes the calculated divide only. Map water ownership still follows the division rules.
 
