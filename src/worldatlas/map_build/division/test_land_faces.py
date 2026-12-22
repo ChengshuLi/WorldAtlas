@@ -396,7 +396,7 @@ class LandFacesTests(TestCase):
         )
         adjusted = _coastal_terminals(self.grid, junction, sources)
         np.testing.assert_array_equal(adjusted, junction)
-        faces, _ = LandCut(adjusted, [], bins)(coast, self.tile.polygon(self.grid))
+        faces, _, _ = LandCut(adjusted, [], bins)(coast, self.grid, self.tile, 0)
         self.assertEqual(len(faces), 3)
         loop = shp.LineString([(0.2, 1), (-1, 2), (-1, 1), (0.2, 1)])
         self.assertEqual(
@@ -455,6 +455,40 @@ class LandFacesTests(TestCase):
                 self.assertEqual(count, 2)
                 self.assertEqual(labels[3, 8], labels[same])
                 self.assertNotEqual(labels[3, 8], labels[other])
+
+    def test_diagonal_ties_do_not_depend_on_window_edges_or_direction(self):
+        land = shp.box(-179, -83, 75, 89)
+        for start, end in [(-53, -28), (-32, -147), (-2, -177)]:
+            points = [(start, 90), (end, -85)]
+            for left in [0, 32]:
+                window = Window(left, 256, 0, 175)
+                for path in [points, points[::-1]]:
+                    line = shp.LineString(path)
+                    labels, count, _ = land_tile(
+                        self.grid, window, shp.STRtree([land]), shp.STRtree([]),
+                        cut=LandCut(np.array([line]), [], self.root),
+                    )
+                    self.assertEqual(count, 2)
+                    # Evaluate the original line at half-integer centres
+                    # with integers. A tie takes the side immediately south.
+                    y, x = np.nonzero(labels)
+                    a = (2 * (x + left) + 1 - 2 * (start + 180)) * 175
+                    b = (end - start) * (2 * y + 1)
+                    west = (a < b) | ((a == b) & (end > start))
+                    np.testing.assert_array_equal(labels[y, x] == labels[1, 1], west)
+
+    def test_centre_at_junction_stays_within_the_nearest_faces(self):
+        window = Window(170, 190, 80, 100)
+        # The diagonal meets a vertical boundary at (0.5, 0.5). Nearby
+        # cuts limit how far south and west the selected face extends.
+        paths = [
+            [(-10, -10), (10, 10)], [(0.5, 0.5), (0.5, -10)],
+            [(-10, 0.4), (10, 0.4)], [(0.3, -10), (0.3, 10)],
+        ]
+        cut = LandCut(shp.linestrings(paths), [], self.root)
+        land = shp.box(-9, -9, 9, 9)
+        parts, _, labels = cut(land, self.grid, window, 7)
+        self.assertTrue(parts[labels[9, 10] - 8].contains(shp.Point(0.48, 0.45)))
 
     def test_tile_edge_with_invisible_bridge_and_closed_borders(self):
         land = shp.union_all(

@@ -182,7 +182,9 @@ def _coverage(tree: shp.STRtree, box: shp.Polygon) -> BaseGeometry:
     return shp.disjoint_subset_union_all(clipped)
 
 
-def _sample(parts: np.ndarray, grid: Grid, tile: Window, offset: int) -> np.ndarray:
+def sample_polygons(
+    parts: np.ndarray, grid: Grid, tile: Window, offset: int
+) -> np.ndarray:
     """Burn one-based polygon IDs using the physical GDAL convention.
 
     Returns:
@@ -261,7 +263,7 @@ def _masked_labels(
     # Drawing a complex polygon with thousands of holes is expensive in
     # GDAL. Test the remaining centres against that polygon in one batch.
     largest = int(shp.get_num_coordinates(parts).argmax())
-    labels = _sample(np.delete(parts, largest), grid, tile, 0)
+    labels = sample_polygons(np.delete(parts, largest), grid, tile, 0)
     labels[labels > largest] += 1
     labels[mask == 0] = 0
     rows, cols = np.nonzero((labels == 0) & (mask != 0))
@@ -281,7 +283,9 @@ def land_tile(
     water: shp.STRtree,
     *,
     mask: np.ndarray | None = None,
-    cut: Callable[[BaseGeometry, shp.Polygon], tuple[np.ndarray, Borders]]
+    cut: Callable[
+        [BaseGeometry, Grid, Window, int], tuple[np.ndarray, Borders, np.ndarray]
+    ]
     | None = None,
 ) -> tuple[np.ndarray, int, Borders]:
     """Subtract inland water and connect land across small overlay windows.
@@ -310,25 +314,25 @@ def land_tile(
             if land.is_empty:
                 continue
             dry = land.difference(_coverage(water, box))
-            if cut is None:
-                parts = shp.get_parts(dry)
-                parts = parts[shp.area(parts) > 0]
-                contacts = polygon_contacts(parts, box)
-            else:
-                parts, contacts = cut(dry, box)
-            if not len(parts):
-                continue
             x, r, y, b = tile
             region = np.s_[
                 y - window.top : b - window.top, x - window.left : r - window.left
             ]
-            if mask is not None and cut is None:
-                local = _masked_labels(parts, grid, tile, graph.count, mask[region])
+            if cut is None:
+                parts = shp.get_parts(dry)
+                parts = parts[shp.area(parts) > 0]
+                if not len(parts):
+                    continue
+                contacts = polygon_contacts(parts, box)
+                local = (
+                    sample_polygons(parts, grid, tile, graph.count)
+                    if mask is None
+                    else _masked_labels(parts, grid, tile, graph.count, mask[region])
+                )
             else:
-                # Draw every cut face so GDAL resolves centres on a shared
-                # boundary. Noding a shoreline can round it past a land centre.
-                local = _sample(parts, grid, tile, graph.count)
+                parts, contacts, local = cut(dry, grid, tile, graph.count)
                 if mask is not None:
+                    # Noding a shoreline can round it past a land centre.
                     local[mask[region] == 0] = 0
                     rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
                     _restore_cells(local, parts, grid, tile, rows, cols, graph.count)
