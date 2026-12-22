@@ -857,10 +857,16 @@ class Fixture(unittest.TestCase):
         source_report = physical.parent / "report.json"
         saved = read_json(source_report)
         legacy = dict(saved)
-        legacy.pop("component_files")
-        source_report.write_bytes(json_bytes(legacy))
-        with self.assertRaisesRegex(ValueError, "rebuild the physical grid"):
-            pipeline.physical_reference(runner.out, runner.physical_config)
+        pins = legacy.pop("component_files")
+        other = dict(pins[0], path=str(self.root / "elsewhere" / "land.zip"))
+        for report in (
+            legacy,
+            dict(saved, component_files=pins[1:]),
+            dict(saved, component_files=[other, *pins[1:]]),
+        ):
+            source_report.write_bytes(json_bytes(report))
+            with self.assertRaisesRegex(ValueError, "rebuild the physical grid"):
+                pipeline.physical_reference(runner.out, runner.physical_config)
         source_report.write_bytes(json_bytes(saved))
         land_runs = physical.parent / "components/land.zip"
         original = land_runs.read_bytes()

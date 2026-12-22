@@ -45,7 +45,11 @@ from worldatlas.map_build.inputs.selection import (
     read_selection,
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
-from worldatlas.map_build.physical.build import PhysicalBuild, PhysicalReport
+from worldatlas.map_build.physical.build import (
+    COMPONENT_FILES,
+    PhysicalBuild,
+    PhysicalReport,
+)
 from worldatlas.map_build.reports import (
     RUN_IDENTITY_SCHEMA,
     BuildReport,
@@ -108,7 +112,14 @@ def physical_reference(
     if previous["inland_water"] != configuration["inland_water"]:
         raise ValueError("physical input differs from the source run: inland_water")
 
-    if not report.get("component_files"):
+    # Check exactly the three files that divisions open under this run.
+    # A partial list or a pin pointing into another run cannot verify them.
+    components = report.get("component_files", [])
+    expected = {root / "components" / name for name in COMPONENT_FILES}
+    if (
+        len(components) != len(expected)
+        or {Path(pin["path"]) for pin in components} != expected
+    ):
         raise ValueError("rebuild the physical grid to include vector land components")
     checksums = report["physical_output_sha256"]
     files = {
@@ -124,7 +135,7 @@ def physical_reference(
             FilePin(path=str(root / "physical" / name), sha256=digest)
             for name, digest in files.items()
         ]
-        + report["component_files"],
+        + components,
     }
 
 
