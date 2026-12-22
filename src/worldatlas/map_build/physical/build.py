@@ -49,6 +49,8 @@ from worldatlas.shared.files import (
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin, RemoteFile
 
+COMPONENT_FILES = ('land.zip', 'coast.zip', INDEX)
+
 
 class PhysicalReport(TypedDict):
     """Describe the inputs, substage reports, and finished physical grid files."""
@@ -570,7 +572,7 @@ class PhysicalBuild:
         }
         component_files = [
             self.files.pin(self.output / 'components' / name)
-            for name in ('land.zip', 'coast.zip', INDEX)
+            for name in COMPONENT_FILES
         ]
         report_path = self.output / 'report.json'
 
