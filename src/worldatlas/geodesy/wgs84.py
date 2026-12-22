@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Sequence
+from fractions import Fraction
 from typing import Literal, cast
 
 import numpy as np
@@ -35,6 +36,20 @@ def longitude_in_range(longitude: float, origin: LongitudeOrigin) -> float:
     return longitude
 
 
+def longitude_shift(delta: float | Fraction) -> int:
+    """Choose the shorter span between consecutive signed longitudes.
+
+    Returns:
+        Degrees to add to the second longitude. Exactly half a turn
+        preserves the direction supplied by the source.
+    """
+    if delta > 180:
+        return -360
+    if delta < -180:
+        return 360
+    return 0
+
+
 def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:
     """Split a line at 180° without moving its original signed coordinates.
 
@@ -55,7 +70,7 @@ def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]
         x = longitude_in_range(x, -180)
         if abs(x) == 180:
             x = math.copysign(180, previous)
-        if abs(x - previous) > 180:
+        if longitude_shift(x - previous):
             edge = math.copysign(180, previous)
             latitude = parts[-1][-1][1]
             if previous != edge:
