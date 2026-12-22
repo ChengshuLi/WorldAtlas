@@ -3,6 +3,7 @@
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import numpy as np
@@ -12,7 +13,7 @@ from shapely.geometry import LineString
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.drainage import unique_destination_labels
 from worldatlas.source_imports.watersheds.waterways import (
-    Waterways, rasterize_waterway_destinations, rasterize_waterway_lines,
+    Waterways, rasterize_waterway_destinations, rasterize_waterways,
 )
 
 
@@ -463,7 +464,13 @@ class WaterwayTests(unittest.TestCase):
 
     def test_empty_waterway_raster_has_no_seed_cells(self):
         grid = TerrainGrid(np.zeros((1, 2)), (0., 1., 0., 1., 0., -1.), 'EPSG:4326')
-        np.testing.assert_array_equal(rasterize_waterway_lines([], grid), [[False, False]])
+        np.testing.assert_array_equal(rasterize_waterways([], grid), [[False, False]])
+
+    def test_rasterizer_failure_cannot_silently_drop_a_waterway(self):
+        grid = TerrainGrid(np.zeros((1, 2)), (0., 1., 0., 1., 0., -1.), 'EPSG:4326')
+        with patch('osgeo.gdal.RasterizeLayer', return_value=1):
+            with self.assertRaisesRegex(ValueError, 'rasterization failed'):
+                rasterize_waterways([LineString([(0, 1), (1, 1)])], grid)
 
     def test_seed_raster_uses_actual_ids_and_native_cell_positions(self):
         path = self.write('network.osm', self.node(1, .1, 1.5) + self.node(2, 1.9, 1.5) +

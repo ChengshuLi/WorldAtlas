@@ -207,7 +207,7 @@ def _shared_segment_ends(
         yield first, last
 
 
-def _rectangles_from_wgs84_bounds(
+def rectangles_from_wgs84_bounds(
     bounds: tuple[float, float, float, float],
 ) -> tuple[Polygon, ...]:
     """Convert WGS84 bounds to one or two rectangles.
@@ -658,7 +658,7 @@ class Waterways:
         Returns:
             Sorted IDs of complete mapped rivers and streams intersecting the rectangle.
         """
-        return self._way_ids_intersecting_shapes(_rectangles_from_wgs84_bounds(bounds))
+        return self.way_ids_intersecting_shapes(rectangles_from_wgs84_bounds(bounds))
 
     @cached_property
     def _waterway_index(self) -> tuple[list[str], STRtree]:
@@ -670,7 +670,7 @@ class Waterways:
         way_ids = sorted(self.river_and_stream_ids - self.incomplete)
         return way_ids, STRtree([self.way_line(way_id) for way_id in way_ids])
 
-    def _way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
+    def way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
         """Find indexed stream ways that intersect any supplied shape.
 
         Args:
@@ -704,9 +704,9 @@ class Waterways:
         areas = [
             area
             for rectangle in bounds
-            for area in _rectangles_from_wgs84_bounds(rectangle)
+            for area in rectangles_from_wgs84_bounds(rectangle)
         ]
-        relevant = set(self._way_ids_intersecting_shapes(areas))
+        relevant = set(self.way_ids_intersecting_shapes(areas))
         relevant_nodes = {node for ident in relevant for node in self.ways[ident].nodes}
         # Say a stream uses A → B but B is missing. Stop if A lies in the
         # crop or joins a complete stream that reaches the crop.
@@ -799,7 +799,7 @@ class Waterways:
         """
         shared_forks = shared_forks or {}
         coordinates = np.asarray(geometry.coords)
-        ways = self._way_ids_intersecting_shapes((geometry,))
+        ways = self.way_ids_intersecting_shapes((geometry,))
         point_hits, overlaps = self._boundary_intersections(geometry, coordinates, ways)
         crossings, along_boundary_arms = self._crossings_along_boundary(
             geometry, ways, overlaps, followed_source_line
@@ -1322,31 +1322,34 @@ class Waterways:
         }
 
 
-def rasterize_waterway_lines(
-    lines: Sequence[LineString], grid: TerrainGrid
+def rasterize_waterways(
+    shapes: Sequence[LineString | Polygon], grid: TerrainGrid
 ) -> np.ndarray:
-    """Mark the elevation cells that a stream line touches.
+    """Mark terrain cells touched by streams or lake water.
 
     Args:
-        lines: Stream lines in longitude and latitude.
+        shapes: Stream lines or lake polygons in WGS84 degrees.
         grid: Elevation grid that supplies cell positions and sizes.
 
     Returns:
-        A grid with the same shape as the elevation grid. True means a line
-        touches that cell.
+        A grid with the same shape as the elevation grid. True marks water.
+
+    Raises:
+        ValueError: GDAL failed to rasterize a shape.
     """
     values = np.zeros(grid.elevation.shape, dtype='uint8')
     destination = wrap_array_as_raster(values, grid)
     source_crs = osr.SpatialReference()
     source_crs.ImportFromEPSG(4326)
     source_crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    geometry = pa.array(to_wkb(list(lines)), type=pa.binary())
+    geometry = pa.array(to_wkb(list(shapes)), type=pa.binary())
     if len(geometry):
         vector, layer = geometry_layer(geometry, source_crs)
-        # A line that clips a cell's corner still touches that cell.
-        gdal.RasterizeLayer(
+        # Use the same contact rule for a lake and its outgoing stream.
+        if gdal.RasterizeLayer(
             destination, [1], layer, burn_values=[1], options=['ALL_TOUCHED=TRUE']
-        )
+        ):
+            raise ValueError('GDAL waterway rasterization failed')
     return values.astype(bool)
 
 
@@ -1378,7 +1381,7 @@ def rasterize_waterway_destinations(
             for (start, first), (end, last) in network.iter_way_connection_pairs(ident)
             if group in assigned.get((first, last), ())
         ]
-        seeds[group] = rasterize_waterway_lines(lines, grid)
+        seeds[group] = rasterize_waterways(lines, grid)
     # A cell marked for groups 3 and 7 adds one to each group's total
     # and counts once as a shared cell.
     count = np.zeros(grid.elevation.shape, dtype='int64')
