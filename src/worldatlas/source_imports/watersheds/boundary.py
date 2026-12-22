@@ -23,6 +23,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    has_longitude_jump,
     longitude_in_range,
     split_dateline,
 )
@@ -647,16 +648,17 @@ def _lines_on_grid(
             aligned.append(line)
             continue
         low, _, high, _ = line.bounds
-        if origin < low and high < origin + 360 and high - low <= 180:
+        if origin < low and high < origin + 360 and high - low < 180:
             aligned.append(line)
             continue
         xy = get_coordinates(line)
-        x = xy[:, 0]
+        x = xy[:, 0].copy()
         x[x < origin] += 360
         x[x > origin + 360] -= 360
         x[(x == origin) | (x == origin + 360)] = edge
-        if np.any(np.abs(np.diff(x)) > 180):
+        if has_longitude_jump(x, xy[:, 0]):
             return None
+        xy[:, 0] = x
         aligned.append(LineString(xy))
     return aligned
 
@@ -802,7 +804,7 @@ def assemble_boundary_line(
         or np.any(values[:, 0] < longitude_origin)
         or np.any(values[:, 0] > longitude_origin + 360)
         or np.any(np.abs(values[:, 1]) > 90)
-        or np.any(np.abs(np.diff(values[:, 0])) > 180)
+        or has_longitude_jump(values[:, 0])
     ):
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'

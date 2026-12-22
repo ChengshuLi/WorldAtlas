@@ -6,12 +6,14 @@ from pathlib import Path
 import tempfile
 import unittest
 import numpy as np
+from shapely.geometry import LineString
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
     divide_regions,
     geographic_cuts,
     rasterize_barriers,
+    split_grid_line,
 )
 
 
@@ -38,6 +40,21 @@ class ExactCrossings(unittest.TestCase):
         self.assertEqual(forward.horizontal, reverse.horizontal)
         self.assertEqual(forward.vertical, reverse.vertical)
         self.assertEqual(forward.wrap, reverse.wrap)
+
+    def test_grid_and_polygon_agree_when_a_longitude_span_rounds_to_180(self):
+        for east, count in (
+            (math.nextafter(90., 0.), 1),
+            (90., 1),
+            (math.nextafter(90., math.inf), 2),
+        ):
+            for a, b in ((east, -90.), (-90., east)):
+                points = [(a, 0.), (b, 2.)]
+                cuts = geographic_cuts([dict(type="LineString", coordinates=points)], self.grid)
+                parts = split_grid_line(LineString(points), self.grid)
+                self.assertEqual(len(cuts.paths), count)
+                self.assertEqual(len(parts), count)
+                self.assertEqual(parts[0].coords[0], points[0])
+                self.assertEqual(parts[-1].coords[-1], points[-1])
 
     def test_a_boundary_at_the_antimeridian_cuts_the_wrap_edges(self):
         line = dict(type="LineString", coordinates=[[-180, 45], [-180, 0]])
