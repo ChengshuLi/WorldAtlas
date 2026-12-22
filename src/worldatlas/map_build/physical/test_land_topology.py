@@ -87,6 +87,16 @@ class LandTopologyTests(unittest.TestCase):
         self.assertEqual(labels[172, 30], labels[172, 29])
         self.assertNotEqual(labels[172, 30], labels[172, 22])
 
+    def test_two_islands_in_one_cell_use_the_unique_shore_at_its_centre(self):
+        window = Window(180, 181, 89, 90)
+        west = shp.box(0, 0, 0.5, 1)
+        east = shp.box(0.85, 0.25, 0.95, 0.75)
+        mask = self.sample([west, east])[89:90, 180:181] != 0
+        self.assertTrue(mask[0, 0])
+        for parts, expected in [([west, east], 8), ([east, west], 9)]:
+            labels = _masked_labels(np.array(parts), self.grid, window, 7, mask)
+            self.assertEqual(labels.tolist(), [[expected]])
+
     def test_unresolved_mask_cell_requires_one_local_polygon(self):
         window = Window(180, 181, 89, 90)
         left = shp.box(0, 0, 0.25, 1)
@@ -95,6 +105,10 @@ class LandTopologyTests(unittest.TestCase):
         mask = np.ones((1, 1), dtype=bool)
         # Only area overlap counts. Touching the side does not qualify.
         labels = _masked_labels(np.array([left, touches]), self.grid, window, 7, mask)
+        self.assertEqual(labels.tolist(), [[8]])
+        # Roundoff can move the original edge just past the centre.
+        near = shp.box(0, 0, np.nextafter(0.5, 0), 1)
+        labels = _masked_labels(np.array([near, right]), self.grid, window, 7, mask)
         self.assertEqual(labels.tolist(), [[8]])
         with self.assertRaisesRegex(ValueError, 'unique land polygon at cell 180,89'):
             _masked_labels(np.array([left, right]), self.grid, window, 7, mask)
