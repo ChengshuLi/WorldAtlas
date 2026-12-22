@@ -182,6 +182,32 @@ class LandFacesTests(TestCase):
         with open_grid(claim['directory'], self.grid) as owned:
             self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
 
+    def test_cut_preserves_a_shore_centre_away_from_the_dividing_line(self):
+        # A new vertex where the cut meets the coast changes the rounding
+        # of the diagonal edge through cell (42, 82), several cells away.
+        triangle = shp.Polygon([(-82, 66), (-156, -12), (-169, 54)])
+        source = self.root / 'land.geojson'
+        geo = json.loads(source.read_text())
+        geo['features'][0]['geometry'] = shp.geometry.mapping(triangle)
+        source.write_text(json.dumps(geo))
+        labels, count, edges = land_tile(
+            self.grid, self.tile, shp.STRtree([triangle, self.land[1]]), shp.STRtree([])
+        )
+        self.assertTrue(labels[82, 42])
+        save_tile(self.root / '0.npz', labels, count, edges)
+        with ZipFile(self.root / 'components/coast.zip', 'w') as archive:
+            archive.write(self.root / '0.npz', '0.npz')
+        line = feature(shp.LineString([(-139, -40), (-130, 84)]))
+        cut_landmasses(
+            self.grid, self.sources, None, [line], [], self.root / 'faces',
+            components=self.root / 'components',
+        )
+        with ComponentGrid(self.root / 'faces', self.grid) as faces:
+            west = faces.component_id_at_cell(41, 82)
+            self.assertIsNotNone(west)
+            self.assertEqual(faces.component_id_at_cell(42, 82), west)
+            self.assertNotEqual(faces.component_id_at_cell(53, 55), west)
+
     def test_short_date_line_crossing_never_cuts_distant_land(self):
         for key, path in [
             ("east", shp.LineString([(179, 0), (-179, 0)])),
@@ -246,7 +272,23 @@ class LandFacesTests(TestCase):
         write_layer(directory, self.grid, patch_rows(membership, tile, self.grid))
         with ZipFile(path) as archive, open_grid(directory, self.grid) as parent:
             mask = _parent_land_mask(archive, 7, tile, parent)
+            expanded = _parent_land_mask(
+                archive, None, tile, parent, np.ones_like(labels, dtype=bool)
+            )
+            np.testing.assert_array_equal(expanded, membership)
         self.assertEqual(mask.tolist(), [[0, 1, 1, 0, 1, 1], [0, 0, 0, 0, 0, 0]])
+
+    def test_scope_polygon_can_extend_the_cut_beyond_the_coast(self):
+        area = feature(shp.box(-64, 0, -59, 3))
+        cut_landmasses(
+            self.grid, self.sources, None, [], [area], self.root / 'extended',
+            components=self.root / 'components',
+        )
+        with ComponentGrid(self.root / 'extended', self.grid) as faces:
+            face = faces.component_id_at_cell(120, 88)
+            self.assertIsNotNone(face)
+            self.assertEqual(faces.component_id_at_cell(116, 88), face)
+            self.assertIsNone(faces.component_id_at_cell(115, 88))
 
     def test_on_one_global_landmass_a_path_outside_the_parent_cannot_link_faces(self):
         root = self.root

@@ -222,6 +222,7 @@ def _restore_cells(
     tile: Window,
     rows: np.ndarray,
     cols: np.ndarray,
+    offset: int = 0,
 ) -> None:
     """Restore missing local labels in place using the physical cell centres.
 
@@ -241,7 +242,7 @@ def _restore_cells(
         candidates = ids[distances == distances.min(initial=np.inf)]
         if len(candidates) != 1:
             raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
-        labels[row, col] = 1 + candidates[0]
+        labels[row, col] = offset + 1 + candidates[0]
 
 
 def _masked_labels(
@@ -290,7 +291,8 @@ def land_tile(
         window: Global extent to process.
         coastline: Index of land polygons before removing inland water.
         water: Index of inland-water polygons selected by the physical build.
-        mask: Existing physical coverage for an uncut tile, by row and column.
+        mask: Physical cells to preserve, by row and column. Cuts can add
+            scope polygons but cannot remove these cells.
         cut: Optional partition of a window into labelled geographic faces.
 
     Returns:
@@ -320,11 +322,17 @@ def land_tile(
             region = np.s_[
                 y - window.top : b - window.top, x - window.left : r - window.left
             ]
-            labels[region] = (
-                _sample(parts, grid, tile, graph.count)
-                if mask is None
-                else _masked_labels(parts, grid, tile, graph.count, mask[region])
-            )
+            if mask is not None and cut is None:
+                local = _masked_labels(parts, grid, tile, graph.count, mask[region])
+            else:
+                # Draw every cut face so GDAL resolves centres on a shared
+                # boundary. Noding a shoreline can round it past a land centre.
+                local = _sample(parts, grid, tile, graph.count)
+                if mask is not None:
+                    local[mask[region] == 0] = 0
+                    rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
+                    _restore_cells(local, parts, grid, tile, rows, cols, graph.count)
+            labels[region] = local
             graph.add(tile, len(parts), contacts)
     groups, borders = graph.resolve()
     return groups[labels], int(groups.max()), borders

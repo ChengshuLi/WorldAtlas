@@ -12,6 +12,7 @@ from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.wgs84 import split_dateline
 from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.division.contracts import CompiledFeature
@@ -303,25 +304,35 @@ def scoped_components(
 
 
 def _parent_land_mask(
-    archive: ZipFile, key: int, tile: Window, parent: RowRunGrid
+    archive: ZipFile,
+    key: int | None,
+    tile: Window,
+    parent: RowRunGrid | None,
+    expansion: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Restrict the physical tile's land cells to the inherited parent.
+    """Restrict the physical tile and any additional scope cells to the parent.
 
     Returns:
         A row by column mask. Clipping can break connections between land
         cells but cannot change which cell centres are on land.
     """
     left, right, top, bottom = tile
-    with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
-        rows, starts, stops, _ = saved['runs']
-    # Adjacent runs may have different component IDs. Their common endpoint
-    # cancels because both cells are land.
-    edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
-    edges[rows, starts] += 1
-    edges[rows, stops] -= 1
-    mask = edges[:, :-1].cumsum(axis=1, dtype=np.int8)
-    for y, row in enumerate(mask, top):
-        row[parent.crop(y, left, right) == 0] = 0
+    if key is None:
+        mask = np.zeros((bottom - top, right - left), dtype=np.int8)
+    else:
+        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
+            rows, starts, stops, _ = saved['runs']
+        # Adjacent runs may have different component IDs. Their common endpoint
+        # cancels because both cells are land.
+        edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
+        edges[rows, starts] += 1
+        edges[rows, stops] -= 1
+        mask = edges[:, :-1].cumsum(axis=1, dtype=np.int8)
+    if expansion is not None:
+        mask |= expansion
+    if parent is not None:
+        for y, row in enumerate(mask, top):
+            row[parent.crop(y, left, right) == 0] = 0
     return mask
 
 
@@ -370,18 +381,20 @@ def _render_faces(
             shapes, holes = sources.polygons(
                 index.get(str(k), np.empty((3, 0), dtype=np.int64))
             )
+            expansion = None
             if cut is not None and len(additions):
-                shapes = np.concatenate((shapes, cut.areas.geometries[additions]))
+                areas = cut.areas.geometries[additions]
+                shapes = np.concatenate((shapes, areas))
+                rasterizer = PolygonRasterizer(shp.union_all(areas), grid)
+                expansion = rasterizer.rasterize(tile)[1]
             if not complete:
                 shapes = shp.intersection(shapes, mask)
                 shapes = shp.get_parts(shapes)
                 shapes = shapes[shp.area(shapes) > 0]
-            # A division can add land to the footprint. Only the initial
-            # parent clip has exactly the original physical coverage.
-            land = (
-                _parent_land_mask(archive, k, tile, parent)
-                if cut is None and parent is not None
-                else None
+            # A scope polygon can extend into a tile with no physical land.
+            # Every other tile retains its original centres inside the parent.
+            land = _parent_land_mask(
+                archive, k if str(k) in index else None, tile, parent, expansion
             )
             result = land_tile(
                 grid, tile, shp.STRtree(shapes), holes, mask=land, cut=cut
