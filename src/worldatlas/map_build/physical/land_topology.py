@@ -215,6 +215,35 @@ def _sample(parts: np.ndarray, grid: Grid, tile: Window, offset: int) -> np.ndar
     return raster.ReadAsArray()
 
 
+def _restore_cells(
+    labels: np.ndarray,
+    parts: np.ndarray,
+    grid: Grid,
+    tile: Window,
+    rows: np.ndarray,
+    cols: np.ndarray,
+) -> None:
+    """Restore missing local labels in place using the physical cell centres.
+
+    Raises:
+        ValueError: No piece covers any area in the cell or two are equally close.
+    """
+    for row, col in zip(rows, cols, strict=True):
+        x, y = tile.left + int(col), tile.top + int(row)
+        # An edge through the centre can move slightly during an overlay.
+        # Consider only actual pieces of this cell. A second piece in the
+        # same cell need not touch the centre at all.
+        cell = Window(x, x + 1, y, y + 1).polygon(grid)
+        pieces = shp.intersection(parts, cell)
+        ids = np.flatnonzero(shp.area(pieces) > 0)
+        centre = shp.Point(float(grid.longitude(x)), float(grid.latitude(y)))
+        distances = shp.distance(pieces[ids], centre)
+        candidates = ids[distances == distances.min(initial=np.inf)]
+        if len(candidates) != 1:
+            raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
+        labels[row, col] = 1 + candidates[0]
+
+
 def _masked_labels(
     parts: np.ndarray, grid: Grid, tile: Window, offset: int, mask: np.ndarray
 ) -> np.ndarray:
@@ -239,15 +268,7 @@ def _masked_labels(
         parts[largest], grid.longitude(tile.left + cols), grid.latitude(tile.top + rows)
     )
     labels[rows[inside], cols[inside]] = largest + 1
-    # Subtracting water can round an edge through a cell centre to the
-    # opposite side. Recover only when exactly one piece occupies the cell.
-    for row, col in zip(rows[~inside], cols[~inside], strict=True):
-        x, y = tile.left + int(col), tile.top + int(row)
-        cell = Window(x, x + 1, y, y + 1).polygon(grid)
-        candidates = np.flatnonzero(shp.area(shp.intersection(parts, cell)) > 0)
-        if len(candidates) != 1:
-            raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
-        labels[row, col] = 1 + candidates[0]
+    _restore_cells(labels, parts, grid, tile, rows[~inside], cols[~inside])
     labels[mask != 0] += offset
     return labels
 
