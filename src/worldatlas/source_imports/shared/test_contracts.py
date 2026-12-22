@@ -313,6 +313,21 @@ class DatabaseContractTests(unittest.TestCase):
             'edge': dict(edge, source_feature_id=41),
         }), False)
 
+    def test_lake_selection_requires_provider_and_outlet_ids(self):
+        method = 'watershed_boundary'
+        layer = {'source': 'water', 'id_field': 'id', 'outlets': {'A': 42, 'B': '43'}}
+        for item, valid in (
+            (layer, True),
+            (dict(layer, outlets={}), False),
+            (dict(layer, outlets={' ': 42}), False),
+            (dict(layer, outlets={'A': [1, 2]}), False),
+            (dict(layer, group=3), False),
+        ):
+            with self.subTest(item=item):
+                drainage = dict(basins=['raw'], basin_attribute='ID', groups={'1': [40]},
+                                waterways=['streams'], lakes=[item])
+                self.check(method, dict(ARGUMENTS[method], drainage={'local': drainage}), valid)
+
     def test_watershed_interior_ring_requires_a_nonnegative_integer(self):
         method = 'watershed_boundary'
         line = {'source': 'raw', 'id_field': 'id', 'source_feature_id': 'water'}

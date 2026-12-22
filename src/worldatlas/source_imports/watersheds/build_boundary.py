@@ -49,6 +49,11 @@ from worldatlas.source_imports.watersheds.drainage import (
     trace_destination_masks,
     unique_destination_labels,
 )
+from worldatlas.source_imports.watersheds.lakes import (
+    LakeLayer,
+    read_lake_destinations,
+    seed_lake_outlets,
+)
 from worldatlas.source_imports.watersheds.sources import (
     FileSelection,
     SourceLine,
@@ -178,6 +183,7 @@ class DrainageSettings(TypedDict):
     basin_attribute: NonEmptyText
     groups: dict[NonEmptyText, list[NonEmptyText | int]]
     waterways: NotRequired[list[NonEmptyText | FileSelection]]
+    lakes: NotRequired[list[LakeLayer]]
     reverse_waterways: NotRequired[list[NonEmptyText | int]]
     waterway_groups: NotRequired[dict[NonEmptyText, list[NonEmptyText | int]]]
 
@@ -483,6 +489,7 @@ class _TerrainDrainage:
     coastal_land: CoastalLand | None
     network: Waterways
     assigned: dict[tuple[str, str], tuple[int, ...]]
+    lakes: dict[int, list[shapely.Polygon]]
     network_report: DrainageReport
     reversed_ways: list[str]
 
@@ -563,8 +570,15 @@ def _read_terrain_drainage(
         else network.trace_destinations_from_basins(basins)
     )
     network.require_known_drainage_in_bounds(geographic_bounds, network_report)
+    lakes = read_lake_destinations(
+        sources,
+        drainage_settings.get('lakes', []),
+        network,
+        assigned,
+        geographic_bounds,
+    )
     return _TerrainDrainage(
-        basins, coastal_land, network, assigned, network_report, reversed_ways
+        basins, coastal_land, network, assigned, lakes, network_report, reversed_ways
     )
 
 
@@ -786,9 +800,10 @@ def _add_domain_divide(
         outlets, ocean, coastal_labels, coast_report = _classify_shore(
             grid, drainage.coastal_land, basins, seeds
         )
+    flow_outlets = seed_lake_outlets(grid, drainage.lakes, seeds, outlets)
     seed_seconds = time.monotonic() - step
     step = time.monotonic()
-    filled_elevation, flow = compute_cell_flow(grid, closed_cells, outlets=outlets)
+    filled_elevation, flow = compute_cell_flow(grid, closed_cells, outlets=flow_outlets)
     terminals = basins.classify_crop_exits(grid, flow)
     if coastal_labels is not None and coast_report is not None:
         assert outlets is not None and ocean is not None
