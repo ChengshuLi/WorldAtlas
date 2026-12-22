@@ -10,13 +10,18 @@ import numpy as np
 import shapely as shp
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.wgs84 import split_dateline
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.rle import RowRunGrid
+from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.runtime import RunFilePins, task_scratch
-from worldatlas.map_build.inputs.configuration import InlandWaterSettings, LandSettings
+from worldatlas.map_build.inputs.configuration import (
+    InlandWaterSettings,
+    LandSettings,
+    PhysicalConfiguration,
+)
 from worldatlas.map_build.physical.components import write_component_grid
 from worldatlas.map_build.physical.land_tiles import (
     INDEX,
@@ -45,20 +50,28 @@ def resolve_sources(
         Coastline layers and, only for dry land, the inland water shards.
     """
     report = read_json(physical / "report.json")
-    pin = report["land_config"]
-    pins.verify([pin])
-    settings: LandSettings[FilePin] = read_json(pin["path"])
-    for spec in settings["land"]:
-        checked_files(spec, pins)
+    pins.verify([report["land_config"], report["configuration"]])
+    settings: LandSettings[FilePin] = read_json(report["land_config"]["path"])
+    request: PhysicalConfiguration = read_json(report["configuration"]["path"])
+    cache = resources.enter_context(
+        closing(
+            SourceCache(
+                Path(request["source_directory"]), check_cancelled=check_cancelled
+            )
+        )
+    )
+    for i, layer in enumerate(settings["land"]):
+        # Restore evicted files from the same ordered pins used to build the
+        # layer. checked_files verifies the whole layer, including sidecars.
+        for j, file in enumerate(layer["files"]):
+            if not Path(file["path"]).exists():
+                cache.acquire(request["land_config"]["land"][i]["files"][j])
+        checked_files(layer, pins)
     index = physical / 'components' / INDEX
     if not dry:
         return LandSources(index, settings['land'], None)
-    pins.verify([report["configuration"], report["inland_water"]])
-    cache_dir = Path(read_json(report["configuration"]["path"])["source_directory"])
+    pins.verify([report["inland_water"]])
     config: InlandWaterSettings[R2ObjectPin] = read_json(report["inland_water"]["path"])
-    cache = resources.enter_context(
-        closing(SourceCache(cache_dir, check_cancelled=check_cancelled))
-    )
 
     def water_file(shard: int) -> Path:
         """Resolve only shards used by a clipped tile.
@@ -107,26 +120,28 @@ def _parent_area(parent: RowRunGrid, window: Window) -> BaseGeometry:
     )
 
 
+def _tile_key(grid: Grid, x: int, y: int) -> int:
+    """Locate a map cell in the shared physical tile archive.
+
+    Returns:
+        Row-major tile number, including the partial final column.
+    """
+    columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
+    return y // TILE_SIDE * columns + x // TILE_SIDE
+
+
 def _parent_tiles(grid: Grid, parent: RowRunGrid) -> set[int]:
     """Locate only tiles with inherited map cells, including water.
 
     Returns:
         Row-major tile numbers covered by the parent.
     """
-    columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
     keys: set[int] = set()
     for y in parent.stored_rows:
-        ends, codes = parent.row(y)
-        start = 0
-        for end, code in zip(ends.tolist(), codes.tolist(), strict=True):
-            if code:
-                offset = y // TILE_SIDE * columns
-                keys.update(
-                    range(
-                        offset + start // TILE_SIDE, offset + (end - 1) // TILE_SIDE + 1
-                    )
-                )
-            start = end
+        for start, end, _ in nonzero_row_spans(*parent.row(y)):
+            keys.update(
+                range(_tile_key(grid, start, y), _tile_key(grid, end - 1, y) + 1)
+            )
     return keys
 
 
@@ -202,7 +217,6 @@ def _coastal_terminals(
         Source paths with a short end inside a coastal cell continued to the
         water centre only when there is exactly one coastline crossing.
     """
-    columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
     result = []
     boundaries = shp.STRtree(lines)
     with np.load(sources.index_path) as index:
@@ -217,7 +231,7 @@ def _coastal_terminals(
                 if cell is None:
                     continue
                 x, y = cell
-                key = str(y // TILE_SIDE * columns + x // TILE_SIDE)
+                key = str(_tile_key(grid, x, y))
                 if key not in index:
                     continue
                 centre = (float(grid.longitude(x)), float(grid.latitude(y)))
@@ -260,8 +274,19 @@ def cut_landmasses(
     Reuse the parent's clipped tiles from its component directory unless
     a boundary or scope polygon requires a new overlay.
     """
-    lines = shp.get_parts([shp.geometry.shape(dict(f['geometry'])) for f in boundaries])
-    cut = LandCut(_coastal_terminals(grid, lines, sources), areas, components)
+    lines = []
+    for feature in boundaries:
+        for line in shp.get_parts(shp.geometry.shape(dict(feature['geometry']))):
+            west, _, east, _ = line.bounds
+            if east - west > 180:
+                lines.extend(
+                    shp.LineString(part) for part in split_dateline(line.coords)
+                )
+            else:
+                lines.append(line)
+    cut = LandCut(
+        _coastal_terminals(grid, np.asarray(lines), sources), areas, components
+    )
     _render_faces(grid, sources, parent, directory, cut=cut)
 
 

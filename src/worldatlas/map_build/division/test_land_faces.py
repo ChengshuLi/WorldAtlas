@@ -93,8 +93,12 @@ class LandFacesTests(TestCase):
                 )
             )
         )
+        cfg = root / 'config.json'
+        cfg.write_text(json.dumps(dict(source_directory=str(root))))
         (root / 'report.json').write_text(
-            json.dumps(dict(land_config=pin_file(settings)))
+            json.dumps(
+                dict(land_config=pin_file(settings), configuration=pin_file(cfg))
+            )
         )
         self.sources = LandSources(
             root / 'components' / INDEX, json.loads(settings.read_text())['land'], None
@@ -177,6 +181,57 @@ class LandFacesTests(TestCase):
         )
         with open_grid(claim['directory'], self.grid) as owned:
             self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
+
+    def test_short_date_line_crossing_never_cuts_distant_land(self):
+        for key, path in [
+            ("east", shp.LineString([(179, 0), (-179, 0)])),
+            ("west", shp.LineString([(-179, 0), (179, 0)])),
+            (
+                "split",
+                shp.MultiLineString([[(179, 0), (180, 0)], [(-180, 0), (-179, 0)]]),
+            ),
+        ]:
+            with self.subTest(direction=key):
+                features = self.rule["features"]
+                lines = [*features["boundary_line"], feature(path)]
+                rule = dict(self.rule, features=dict(features, boundary_line=lines))
+                result = execute_rule(
+                    self.context, rule, self.root / "empty", self.root / key
+                )
+                with open_grid(result["directory"], self.grid) as owned:
+                    self.assertEqual(
+                        owned.crop(91, 120, 136).tolist(),
+                        [11] * 4 + [0] + [11] * 3 + [12] * 8,
+                    )
+
+    def test_water_row_can_connect_landmass_above_all_dry_components(self):
+        # The river separates two dry pieces. The cut stops just below
+        # the lake, leaving a connection across the top of the landmass.
+        river = shp.box(-56, -5, -55, 7)
+        lake = shp.box(-60, 5, -44, 6)
+        labels, count, edges = land_tile(
+            self.grid, self.tile, shp.STRtree(self.land), shp.STRtree([river, lake])
+        )
+        save_tile(self.root / "0.npz", labels, count, edges)
+        with ZipFile(self.root / "components/land.zip", "w") as archive:
+            archive.write(self.root / "0.npz", "0.npz")
+        rule = dict(
+            self.rule,
+            unit="component",
+            features=dict(
+                scope_landmass=[self.left],
+                boundary_line=[feature(shp.LineString([(-55.5, -5), (-55.5, 5)]))],
+            ),
+            targets=[self.rule["targets"][0]],
+        )
+        result = execute_rule(
+            self.context, rule, self.root / "empty", self.root / "lake"
+        )
+        with open_grid(result["directory"], self.grid) as owned:
+            self.assertEqual(owned.crop(84, 120, 136).tolist(), [0] * 16)
+            self.assertEqual(
+                owned.crop(85, 120, 136).tolist(), [11] * 4 + [0] + [11] * 11
+            )
 
     def test_parent_mask_keeps_both_banks_only_inside_parent(self):
         tile = Window(120, 126, 85, 87)
@@ -492,13 +547,11 @@ class LandFacesTests(TestCase):
         )
         (root / digest).mkdir()
         src.rename(root / digest / src.name)
-        cfg = root / 'config.json'
-        cfg.write_text(json.dumps(dict(source_directory=str(root))))
         water = root / 'water.json'
         water.write_text(json.dumps(dict(files=[asset])))
         report = root / 'report.json'
         data = json.loads(report.read_text())
-        data.update(configuration=pin_file(cfg), inland_water=pin_file(water))
+        data["inland_water"] = pin_file(water)
         report.write_text(json.dumps(data))
         bins = root / 'dry-tiles'
         bins.mkdir()

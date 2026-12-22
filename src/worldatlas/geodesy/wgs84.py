@@ -2,11 +2,12 @@
 
 import math
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
+from shapely.geometry import LineString, Point
 
 _GEOD = Geod(ellps="WGS84")
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
@@ -32,6 +33,44 @@ def longitude_in_range(longitude: float, origin: LongitudeOrigin) -> float:
     if longitude > origin + 360:
         return longitude - 360
     return longitude
+
+
+def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:
+    """Split a line at 180° without moving its original signed coordinates.
+
+    Args:
+        points: Ordered longitude and latitude pairs in either supported
+            longitude range. Each segment takes the shorter longitude span.
+
+    Returns:
+        Signed parts in order. Adjacent parts meet at the same latitude on
+        opposite sides of the map. A run along the seam stays with the
+        incoming part, or the departing part if the line starts there.
+    """
+    dateline = LineString([(180, -90), (180, 90)])
+    first = next((x for x, _ in points if abs(x) != 180), points[0][0])
+    previous = longitude_in_range(first, -180)
+    parts: list[list[list[float]]] = [[]]
+    for x, y in points:
+        x = longitude_in_range(x, -180)
+        if abs(x) == 180:
+            x = math.copysign(180, previous)
+        if abs(x - previous) > 180:
+            edge = math.copysign(180, previous)
+            latitude = parts[-1][-1][1]
+            if previous != edge:
+                segment = LineString(
+                    [
+                        (longitude_in_range(previous, 0), latitude),
+                        (longitude_in_range(x, 0), y),
+                    ]
+                )
+                latitude = cast(Point, segment.intersection(dateline)).y
+                parts[-1].append([edge, latitude])
+            parts.append([[-edge, latitude]])
+        parts[-1].append([x, y])
+        previous = x
+    return parts
 
 
 def unit_sphere(latitudes: ArrayLike, longitudes: ArrayLike) -> np.ndarray:
