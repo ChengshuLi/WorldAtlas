@@ -27,6 +27,7 @@ from worldatlas.map_build.physical.land_tiles import (
 from worldatlas.map_build.physical.land_topology import (
     Window,
     _coverage,
+    _masked_labels,
     _overlaps,
     land_tile,
 )
@@ -64,6 +65,39 @@ class LandTopologyTests(unittest.TestCase):
         self.assertNotEqual(labels[142, 117], labels[144, 261])
         self.assertGreater(labels[142, 117], 0)
         self.assertEqual(labels[140, 118], 0)
+
+    def test_rounding_at_a_river_edge_cannot_move_a_cell_to_another_island(self):
+        # The centre (-149.5, -82.5) lies on the triangular island's edge.
+        # Clipping the triangle at the river shifts that edge by roundoff.
+        other = shp.Point(-158, -82).buffer(1.5)
+        island = shp.Polygon([(-152, -87), (-153, -76), (-147, -78)])
+        river = shp.Polygon([(-156, -82), (-145, -81), (-145, -72), (-156, -72)])
+        window = Window(*self.grid.bounds)
+        mask = self.sample([other, island]) != 0
+        mask &= self.sample([river]) == 0
+        self.assertTrue(mask[172, 30])
+        labels, _, _ = land_tile(
+            self.grid,
+            window,
+            shp.STRtree([other, island]),
+            shp.STRtree([river]),
+            mask=mask,
+        )
+        self.assertNotEqual(labels[172, 30], 0)
+        self.assertEqual(labels[172, 30], labels[172, 29])
+        self.assertNotEqual(labels[172, 30], labels[172, 22])
+
+    def test_unresolved_mask_cell_requires_one_local_polygon(self):
+        window = Window(180, 181, 89, 90)
+        left = shp.box(0, 0, 0.25, 1)
+        right = shp.box(0.75, 0, 1, 1)
+        touches = shp.box(1, 0, 2, 1)
+        mask = np.ones((1, 1), dtype=bool)
+        # Only area overlap counts. Touching the side does not qualify.
+        labels = _masked_labels(np.array([left, touches]), self.grid, window, 7, mask)
+        self.assertEqual(labels.tolist(), [[8]])
+        with self.assertRaisesRegex(ValueError, 'unique land polygon at cell 180,89'):
+            _masked_labels(np.array([left, right]), self.grid, window, 7, mask)
 
     def test_completely_submerged_land_has_no_dry_component(self):
         land = shp.box(-50, -5, -45, 5)
