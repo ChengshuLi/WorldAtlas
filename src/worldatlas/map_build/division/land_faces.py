@@ -10,11 +10,10 @@ import numpy as np
 import shapely as shp
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import split_dateline
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.partition import diagonal_centres
+from worldatlas.map_build.core.partition import diagonal_centres, split_grid_line
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled
@@ -316,13 +315,7 @@ def cut_landmasses(
     lines = []
     for feature in boundaries:
         for line in shp.get_parts(shp.geometry.shape(dict(feature['geometry']))):
-            west, _, east, _ = line.bounds
-            if east - west > 180:
-                lines.extend(
-                    shp.LineString(part) for part in split_dateline(line.coords)
-                )
-            else:
-                lines.append(line)
+            lines.extend(split_grid_line(line, grid))
     cut = LandCut(
         _coastal_terminals(grid, np.asarray(lines), sources), areas, components
     )

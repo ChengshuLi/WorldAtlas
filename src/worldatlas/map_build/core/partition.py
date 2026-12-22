@@ -20,6 +20,7 @@ from shapely import (
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
@@ -134,6 +135,38 @@ def diagonal_centres(
         for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
             if remainder == 0 and left <= x < right:
                 yield x, y
+
+
+def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
+    """Preserve exact centre hits before splitting a line at the date line.
+
+    The interpolated latitude at 180° may round to either side of the
+    original segment. Keep centres on that segment as explicit vertices
+    so both sides of the seam use the same tie rule as an ordinary cut.
+
+    Returns:
+        Ordered line parts within the signed longitude range.
+    """
+    west, _, east, _ = line.bounds
+    if not longitude_shift(east - west):
+        return [line]
+    points = [line.coords[0]]
+    for a, b in pairwise(line.coords):
+        shift = longitude_shift(b[0] - a[0])
+        if shift:
+            # Keep the original endpoint precision in the adjacent grid copy.
+            end = (Fraction(b[0]) + shift, b[1])
+            hits = diagonal_centres(
+                np.asarray([[a, end]]),
+                grid,
+                (-grid.width, 2 * grid.width, 0, grid.height),
+            )
+            for x, y in sorted(hits, reverse=shift < 0):
+                centre = (float(grid.longitude(x)), float(grid.latitude(y)))
+                if centre != a and centre != b:
+                    points.append(centre)
+        points.append(b)
+    return [LineString(part) for part in split_dateline(points)]
 
 
 def _scan_crossings(
@@ -308,11 +341,7 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         for lon, lat in coordinates:
             longitude = Fraction(lon)
             if previous is not None:
-                difference = longitude - previous
-                if difference > 180:
-                    offset -= 360
-                elif difference < -180:
-                    offset += 360
+                offset += longitude_shift(longitude - previous)
             path.append(
                 (
                     (longitude + offset - west) / step,

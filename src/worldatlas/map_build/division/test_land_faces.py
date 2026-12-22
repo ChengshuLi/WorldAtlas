@@ -13,6 +13,7 @@ import shapely as shp
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
+from worldatlas.map_build.core.partition import split_grid_line
 from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division.contracts import (
     CompiledDivision,
@@ -229,6 +230,28 @@ class LandFacesTests(TestCase):
                         owned.crop(91, 120, 136).tolist(),
                         [11] * 4 + [0] + [11] * 3 + [12] * 8,
                     )
+
+    def test_diagonal_centre_hit_survives_a_rounded_date_line_crossing(self):
+        # The line hits (-179.5, 0.5) exactly. Its crossing at 180 degrees
+        # has latitude -20/3, which cannot be represented exactly as a float.
+        path = [(179, -21), (-178, 22)]
+        land = shp.box(-180, -20, -160, 20)
+        for points in (path, path[::-1]):
+            lines = split_grid_line(shp.LineString(points), self.grid)
+            cut = LandCut(np.array(lines), [], self.root)
+            _, _, labels = cut(land, self.grid, self.tile, 0)
+            # The segment slopes east going north. Immediately south of the
+            # centre is the eastern face, even when the path is reversed.
+            self.assertEqual(labels[89, 0], labels[89, 1])
+            self.assertNotEqual(labels[89, 0], labels[88, 0])
+
+    def test_date_line_split_keeps_existing_centre_vertices_once(self):
+        path = [(178, -2), (179.5, -1.5), (-179.5, 0.5)]
+        parts = split_grid_line(shp.LineString(path), self.grid)
+        self.assertEqual(
+            [list(line.coords) for line in parts],
+            [path[:2] + [(180, -0.5)], [(-180, -0.5), path[-1]]],
+        )
 
     def test_water_row_can_connect_landmass_above_all_dry_components(self):
         # The river separates two dry pieces. The cut stops just below
