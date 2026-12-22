@@ -1,10 +1,9 @@
 """Runner contracts, measured parallelism, and actual raw-to-component chaining."""
 
 import json
-from contextlib import redirect_stderr
 import os
 import signal
-from contextlib import contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext, redirect_stderr
 import hashlib
 import io
 from pathlib import Path
@@ -26,7 +25,9 @@ from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import row_index_path
+from worldatlas.map_build.division.land_faces import resolve_sources
 from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.execution.timing import Timing, elapsed_union
 from worldatlas.shared import r2
 from worldatlas.shared.r2 import R2Client
@@ -991,6 +992,17 @@ class Fixture(unittest.TestCase):
                 sha256_file(local / "runs.u32le"), sha256_file(cloud / "runs.u32le")
             )
         self.assertEqual(calls, ["sources/land.zip", "sources/water.parquet"])
+        # Reusing intact tiles stays offline. A later polygon cut restores
+        # only the missing coastline, then verifies its original pin.
+        calls.clear()
+        with self.fake_r2(payloads, calls), ExitStack() as stack:
+            for dry in (False, True):
+                sources = resolve_sources(physical.parent, RunFilePins(), stack, dry=dry)
+                self.assertEqual(Path(sources.coast[0]["dataset"]).read_bytes(), coastline)
+        self.assertEqual(calls, ["sources/land.zip"])
+        source_cache.path(land_source).write_bytes(b"wrong file")
+        with ExitStack() as stack, self.assertRaisesRegex(ValueError, "digest mismatch"):
+            resolve_sources(physical.parent, RunFilePins(), stack, dry=False)
 
 
 if __name__ == "__main__":

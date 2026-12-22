@@ -24,6 +24,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     geodesic_distances,
     longitude_in_range,
+    split_dateline,
 )
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -699,24 +700,7 @@ def _split_dateline(
     Returns:
         One line or ordered parts meeting at exactly the same latitude at ±180°.
     """
-    # Keep vertices on the date line with the incoming part. At the start
-    # use the first vertex off the line to choose between +180 and −180.
-    dateline = LineString([(180, -90), (180, 90)])
-    shifted = next((x > 180 for x, _ in points if x != 180), False)
-    parts: list[list[list[float]]] = [[]]
-    for i, (x, y) in enumerate(points):
-        if x != 180 and (x > 180) != shifted:
-            previous = points[i - 1]
-            edge = -180 if shifted else 180
-            if previous[0] == 180:
-                latitude = previous[1]
-            else:
-                segment = LineString([previous, (x, y)])
-                latitude = cast(Point, segment.intersection(dateline)).y
-                parts[-1].append([edge, latitude])
-            parts.append([[-edge, latitude]])
-            shifted = not shifted
-        parts[-1].append([x - 360 if shifted else x, y])
+    parts = split_dateline(points)
     # A 360° round trip can change the last digit and break an exact join.
     # At ±180° the adjoining line part determines which sign to keep.
     for source, saved in ((start, parts[0][0]), (end, parts[-1][-1])):
