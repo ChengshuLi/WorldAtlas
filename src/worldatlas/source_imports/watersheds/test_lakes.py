@@ -24,7 +24,7 @@ class LakeTests(unittest.TestCase):
         self.lake = box(1.2, 1.2, 7.8, 7.8)
         self.outflow = [(7.8, 4), (9, 4)]
 
-    def read(self, ways, groups, *, outlet='1', reverse=()):
+    def read(self, ways, groups, *, outlet='1', reverse=(), bounds=(0, 0, 9, 9)):
         path = self.root / 'lake.geojson'
         path.write_text(json.dumps({
             'type': 'Feature', 'properties': {'id': 'lake'},
@@ -42,7 +42,7 @@ class LakeTests(unittest.TestCase):
         return read_lake_destinations(
             Sources({'water': path}),
             [{'source': 'water', 'id_field': 'id', 'outlets': {'lake': outlet}}],
-            network, assigned, [(0, 0, 9, 9)],
+            network, assigned, [bounds],
         )
 
     def test_contact_direction_and_downstream_group(self):
@@ -92,6 +92,24 @@ class LakeTests(unittest.TestCase):
         for self.lake in (box(10, 10, 11, 11), LineString([(1, 2), (4, 5)])):
             with self.assertRaisesRegex(ValueError, 'one polygon'):
                 self.read([self.outflow], {'8': [1]})
+
+    def test_projected_crop_crossing_the_date_line(self):
+        grid = TerrainGrid(np.zeros((100, 95)), (620000, 1000, 0, 7100000, 0, -1000), 'EPSG:32660')
+        bounds = grid.geographic_bounds()
+        self.assertGreater(bounds[0], bounds[2])
+        self.lake = box(0, 63.59, 0.08, 63.63)
+        with self.assertRaisesRegex(ValueError, 'one polygon'):
+            self.read([[(0.08, 63.61), (0.1, 63.61)]], {'8': [1]}, bounds=bounds)
+        for longitude in (179.9, -179.9):
+            with self.subTest(longitude=longitude):
+                self.lake = box(longitude-0.04, 63.59, longitude+0.04, 63.63)
+                lakes = self.read(
+                    [[(longitude, 63.61), (longitude, 63.65)]], {'8': [1]}, bounds=bounds,
+                )
+                seeds = {8: np.zeros(grid.elevation.shape, bool)}
+                stops = seed_lake_outlets(grid, lakes, seeds, None)
+                self.assertTrue(seeds[8].any())
+                np.testing.assert_array_equal(stops, seeds[8])
 
     def test_water_stops_at_the_bank_and_leaves_island_terrain_intact(self):
         self.lake = Polygon(self.lake.exterior, [box(2.5, 2.5, 6.5, 6.5).exterior])

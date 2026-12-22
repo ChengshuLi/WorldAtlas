@@ -207,7 +207,7 @@ def _shared_segment_ends(
         yield first, last
 
 
-def _rectangles_from_wgs84_bounds(
+def rectangles_from_wgs84_bounds(
     bounds: tuple[float, float, float, float],
 ) -> tuple[Polygon, ...]:
     """Convert WGS84 bounds to one or two rectangles.
@@ -658,7 +658,7 @@ class Waterways:
         Returns:
             Sorted IDs of complete mapped rivers and streams intersecting the rectangle.
         """
-        return self._way_ids_intersecting_shapes(_rectangles_from_wgs84_bounds(bounds))
+        return self.way_ids_intersecting_shapes(rectangles_from_wgs84_bounds(bounds))
 
     @cached_property
     def _waterway_index(self) -> tuple[list[str], STRtree]:
@@ -670,7 +670,7 @@ class Waterways:
         way_ids = sorted(self.river_and_stream_ids - self.incomplete)
         return way_ids, STRtree([self.way_line(way_id) for way_id in way_ids])
 
-    def _way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
+    def way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
         """Find indexed stream ways that intersect any supplied shape.
 
         Args:
@@ -704,9 +704,9 @@ class Waterways:
         areas = [
             area
             for rectangle in bounds
-            for area in _rectangles_from_wgs84_bounds(rectangle)
+            for area in rectangles_from_wgs84_bounds(rectangle)
         ]
-        relevant = set(self._way_ids_intersecting_shapes(areas))
+        relevant = set(self.way_ids_intersecting_shapes(areas))
         relevant_nodes = {node for ident in relevant for node in self.ways[ident].nodes}
         # Say a stream uses A → B but B is missing. Stop if A lies in the
         # crop or joins a complete stream that reaches the crop.
@@ -799,7 +799,7 @@ class Waterways:
         """
         shared_forks = shared_forks or {}
         coordinates = np.asarray(geometry.coords)
-        ways = self._way_ids_intersecting_shapes((geometry,))
+        ways = self.way_ids_intersecting_shapes((geometry,))
         point_hits, overlaps = self._boundary_intersections(geometry, coordinates, ways)
         crossings, along_boundary_arms = self._crossings_along_boundary(
             geometry, ways, overlaps, followed_source_line

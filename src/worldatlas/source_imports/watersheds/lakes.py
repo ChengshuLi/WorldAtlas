@@ -6,7 +6,7 @@ from typing import Annotated
 
 import numpy as np
 from pydantic import Field
-from shapely.geometry import LineString, Point, Polygon, box
+from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.text import NonEmptyText
@@ -16,6 +16,7 @@ from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways,
     rasterize_waterways,
+    rectangles_from_wgs84_bounds,
 )
 
 
@@ -47,11 +48,9 @@ def _outlet_group(
     """
     exits = set()
     groups = set()
-    for way in network.way_ids_intersecting_bounds(lake.bounds):
+    for way in network.way_ids_intersecting_shapes((lake,)):
         line = network.way_line(way)
         wet = line.intersection(lake)
-        if wet.is_empty:
-            continue
         # A way can start on shore or pass through the lake. A grazing
         # contact, a shared bank or repeated crossings cannot prove an exit.
         if (
@@ -106,7 +105,7 @@ def read_lake_destinations(
     """
     if not layers:
         return {}
-    crops = [box(*crop) for crop in bounds]
+    crops = [area for crop in bounds for area in rectangles_from_wgs84_bounds(crop)]
     lakes = defaultdict(list)
     for layer in layers:
         geometries = read_provider_geometries(
@@ -151,10 +150,10 @@ def seed_lake_outlets(
     if not lakes:
         return coast
     # A divide can span many crops. Allocate masks only where a lake meets the crop.
-    extent = box(*grid.geographic_bounds())
+    areas = rectangles_from_wgs84_bounds(grid.geographic_bounds())
     stops = coast
     for group, polygons in lakes.items():
-        local = [p for p in polygons if p.intersects(extent)]
+        local = [p for p in polygons if any(p.intersects(area) for area in areas)]
         if not local:
             continue
         water = rasterize_waterways(local, grid)
