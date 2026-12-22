@@ -138,7 +138,7 @@ class SourceCache:
             lambda _key: nullcontext()
         ),
     ) -> None:
-        """Set up a local cache with one R2 client.
+        """Set up a local cache without opening a network client.
 
         Args:
             directory: Root directory for cached files.
@@ -148,16 +148,29 @@ class SourceCache:
             measure_download: Context to record a transfer while it is active.
         """
         self.directory = directory.resolve()
-        self.client = r2.make_r2_client()
+        self._client: r2.R2Client | None = None
         self._pending_download_directory = pending_download_directory
         self._check_cancelled = check_cancelled
         self._measure_download = measure_download
         self.downloads: list[Download] = []
         self._verified: set[tuple[Path, str, int]] = set()
 
+    @property
+    def client(self) -> r2.R2Client:
+        """Connect on first remote access so local replays stay offline.
+
+        Returns:
+            The R2 client shared by this cache's downloads.
+        """
+        if self._client is None:
+            self._client = r2.make_r2_client()
+        return self._client
+
     def close(self) -> None:
-        """Close the R2 client."""
-        self.client.close()
+        """Close the client if this cache needed remote access."""
+        if self._client is not None:
+            self._client.close()
+            self._client = None
 
     def path(self, spec: RemoteFile) -> Path:
         """Find where a pinned R2 object or ZIP member belongs locally.
