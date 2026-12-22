@@ -2,6 +2,7 @@
 
 import json
 import time
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
@@ -10,6 +11,7 @@ from osmium.geom import GeoJSONFactory
 from osmium.osm import Area, Changeset, Node, Relation, Way
 
 from worldatlas.geodesy.geojson import validate_geometry
+from worldatlas.geodesy.wgs84 import longitude_shift
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -156,10 +158,10 @@ def read_features(path: Path | str, selections: list[OsmSelection]) -> list[Feat
         geometry = geometries[key]
         validate_geometry(geometry)
         if key[0] != "n" and any(
-            abs(a[0] - b[0]) > 180
+            longitude_shift(a[0], b[0])
             for polygon in geometry["coordinates"]
             for ring in polygon
-            for a, b in zip(ring, ring[1:])
+            for a, b in pairwise(ring)
         ):
             raise ValueError(
                 "OSM ring crosses the longitude seam; an explicit wrapped construction is needed"

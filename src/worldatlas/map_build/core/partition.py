@@ -148,11 +148,11 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
         Ordered line parts within the signed longitude range.
     """
     west, _, east, _ = line.bounds
-    if not longitude_shift(east - west):
+    if not longitude_shift(west, east):
         return [line]
     points = [line.coords[0]]
     for a, b in pairwise(line.coords):
-        shift = longitude_shift(b[0] - a[0])
+        shift = longitude_shift(a[0], b[0])
         if shift:
             # Keep the original endpoint precision in the adjacent grid copy.
             end = (Fraction(b[0]) + shift, b[1])
@@ -339,16 +339,15 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         previous = None
         offset = 0
         for lon, lat in coordinates:
-            longitude = Fraction(lon)
             if previous is not None:
-                offset += longitude_shift(longitude - previous)
+                offset += longitude_shift(previous, lon)
             path.append(
                 (
-                    (longitude + offset - west) / step,
+                    (Fraction(lon) + offset - west) / step,
                     (north - Fraction(lat)) / step,
                 )
             )
-            previous = longitude
+            previous = lon
         # A path can wrap around the globe more than once. Keep every copy
         # that reaches the grid or its one-column margin at the longitude seam.
         west_column = min(x for x, _ in path)
