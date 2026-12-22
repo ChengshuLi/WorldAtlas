@@ -46,7 +46,6 @@ from worldatlas.map_build.inputs.selection import (
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
 from worldatlas.map_build.physical.build import PhysicalBuild, PhysicalReport
-from worldatlas.map_build.physical.water import INLAND_WATER_SUBTYPE_POLICY
 from worldatlas.map_build.reports import (
     RUN_IDENTITY_SCHEMA,
     BuildReport,
@@ -106,13 +105,7 @@ def physical_reference(
     previous = json.loads(data)
     if previous["land_config"] != configuration["land_config"]:
         raise ValueError("physical input differs from the source run: land_config")
-    water_settings = configuration["inland_water"]
-    # Earlier builds stored the rasterizer's fixed policy as a setting.
-    old_water_settings = {
-        **water_settings,
-        "policy": {"method": INLAND_WATER_SUBTYPE_POLICY},
-    }
-    if previous["inland_water"] not in (water_settings, old_water_settings):
+    if previous["inland_water"] != configuration["inland_water"]:
         raise ValueError("physical input differs from the source run: inland_water")
 
     if not report.get("component_files"):

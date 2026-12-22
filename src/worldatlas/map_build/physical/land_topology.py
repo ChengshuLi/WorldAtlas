@@ -218,20 +218,37 @@ def _sample(parts: np.ndarray, grid: Grid, tile: Window, offset: int) -> np.ndar
 def _masked_labels(
     parts: np.ndarray, grid: Grid, tile: Window, offset: int, mask: np.ndarray
 ) -> np.ndarray:
-    """Reuse the physical coverage when assigning polygon IDs.
+    """Keep the physical mask authoritative when labelling clipped polygons.
 
     Returns:
-        Local labels. The polygon with the most vertices owns the remaining
-        dry cells after all other polygons have been drawn.
+        Local polygon IDs, with zeros outside the mask.
+
+    Raises:
+        ValueError: A dry cell missed by rasterization has no unique local piece.
     """
     if len(parts) == 1:
         return mask.astype(np.int32) * (offset + 1)
+    # Drawing a complex polygon with thousands of holes is expensive in
+    # GDAL. Test the remaining centres against that polygon in one batch.
     largest = int(shp.get_num_coordinates(parts).argmax())
     labels = _sample(np.delete(parts, largest), grid, tile, 0)
     labels[labels > largest] += 1
-    labels[labels == 0] = largest + 1
-    labels += offset
     labels[mask == 0] = 0
+    rows, cols = np.nonzero((labels == 0) & (mask != 0))
+    inside = shp.contains_xy(
+        parts[largest], grid.longitude(tile.left + cols), grid.latitude(tile.top + rows)
+    )
+    labels[rows[inside], cols[inside]] = largest + 1
+    # Subtracting water can round an edge through a cell centre to the
+    # opposite side. Recover only when exactly one piece occupies the cell.
+    for row, col in zip(rows[~inside], cols[~inside], strict=True):
+        x, y = tile.left + int(col), tile.top + int(row)
+        cell = Window(x, x + 1, y, y + 1).polygon(grid)
+        candidates = np.flatnonzero(shp.area(shp.intersection(parts, cell)) > 0)
+        if len(candidates) != 1:
+            raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
+        labels[row, col] = 1 + candidates[0]
+    labels[mask != 0] += offset
     return labels
 
 
