@@ -1322,31 +1322,34 @@ class Waterways:
         }
 
 
-def rasterize_waterway_lines(
-    lines: Sequence[LineString], grid: TerrainGrid
+def rasterize_waterways(
+    shapes: Sequence[LineString | Polygon], grid: TerrainGrid
 ) -> np.ndarray:
-    """Mark the elevation cells that a stream line touches.
+    """Mark terrain cells touched by streams or lake water.
 
     Args:
-        lines: Stream lines in longitude and latitude.
+        shapes: Stream lines or lake polygons in WGS84 degrees.
         grid: Elevation grid that supplies cell positions and sizes.
 
     Returns:
-        A grid with the same shape as the elevation grid. True means a line
-        touches that cell.
+        A grid with the same shape as the elevation grid. True marks water.
+
+    Raises:
+        ValueError: GDAL failed to rasterize a shape.
     """
     values = np.zeros(grid.elevation.shape, dtype='uint8')
     destination = wrap_array_as_raster(values, grid)
     source_crs = osr.SpatialReference()
     source_crs.ImportFromEPSG(4326)
     source_crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
-    geometry = pa.array(to_wkb(list(lines)), type=pa.binary())
+    geometry = pa.array(to_wkb(list(shapes)), type=pa.binary())
     if len(geometry):
         vector, layer = geometry_layer(geometry, source_crs)
-        # A line that clips a cell's corner still touches that cell.
-        gdal.RasterizeLayer(
+        # Use the same contact rule for a lake and its outgoing stream.
+        if gdal.RasterizeLayer(
             destination, [1], layer, burn_values=[1], options=['ALL_TOUCHED=TRUE']
-        )
+        ):
+            raise ValueError('GDAL waterway rasterization failed')
     return values.astype(bool)
 
 
@@ -1378,7 +1381,7 @@ def rasterize_waterway_destinations(
             for (start, first), (end, last) in network.iter_way_connection_pairs(ident)
             if group in assigned.get((first, last), ())
         ]
-        seeds[group] = rasterize_waterway_lines(lines, grid)
+        seeds[group] = rasterize_waterways(lines, grid)
     # A cell marked for groups 3 and 7 adds one to each group's total
     # and counts once as a shared cell.
     count = np.zeros(grid.elevation.shape, dtype='int64')

@@ -658,6 +658,42 @@ class StorageTests(unittest.TestCase):
             links, set(self.recipe["sources"].values())
         )
 
+    def test_lake_outlet_moves_the_divide_around_water_and_replays(self):
+        self.build()
+        baseline = self.row()[0]
+        river = ('<osm version="0.6"><node id="1" lon=".0015" lat=".003"/>'
+                 '<node id="2" lon=".0005" lat=".003"/>'
+                 '<way id="11"><nd ref="1"/><nd ref="2"/>'
+                 '<tag k="waterway" v="stream"/></way></osm>')
+        water = json.dumps({
+            'type': 'Feature', 'properties': {'id': 'pond'},
+            'geometry': mapping(box(.0015, .0025, .0035, .0035)),
+        })
+        for name, filename, raw in [('streams', 'streams.osm', river), ('water', 'lake.geojson', water)]:
+            source = '__watershed_' + name
+            insert_source(self.db, source, filename, raw.encode())
+            self.data[filename] = raw.encode()
+            self.recipe['sources'][name] = source
+        drainage = self.recipe['drainage']['local']
+        drainage.update(waterways=['streams'], waterway_groups={'3': [11]})
+        self.store()
+        self.build()
+        self.assertEqual(self.row()[0], baseline)
+        drainage['lakes'] = [{'source': 'water', 'id_field': 'id', 'outlets': {'pond': 11}}]
+        self.store()
+        self.build()
+        boundary = self.row()[0]
+        self.assertEqual(boundary['coordinates'][1:-1], [
+            [.003, .005], [.003, .004], [.004, .004], [.004, .003],
+            [.004, .002], [.003, .002], [.003, .001],
+        ])
+        self.build()
+        self.assertEqual(self.row()[0], boundary)
+        self.assertEqual(
+            {r[0] for r in self.db.execute('SELECT source_id FROM atlas.construction_sources')},
+            set(self.recipe['sources'].values()),
+        )
+
     def test_native_polygon_arc_is_imported_from_a_stored_recipe(self):
         self.recipe = {
             'feature_id': 'test-rim',

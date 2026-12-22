@@ -28,7 +28,7 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 - `sources`: file names used in the recipe, mapped to catalog source IDs.
 - `lines`: one selector per named line. Select a vector feature by provider ID, the shared edge of two basin groups, a GeoJSON feature by position, an OSM way or river relation, an elevation contour or a World Ocean Atlas contour.
 - `terrains`: primary and secondary elevation sources, height conversion, analysis domains, the name of a drainage definition and the group pairs whose divides are needed.
-- `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions and supply known stream destinations.
+- `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions, supply known stream destinations and select lakes with verified outlets.
 - `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
 - `joins`: geographic anchors for choosing actual intersections between sections.
 - `start` and `end`: the geographic points where the boundary begins and ends. Select coordinates, an OSM node, a named line vertex, an intersection, or a divide corner.
@@ -111,6 +111,22 @@ The mapped river can continue out into an estuary after the basin outline ends. 
 
 Pyosmium reads both OSM XML and PBF. ZIP members are unpacked to temporary files for the same streaming reader. For drainage tracing, the reader uses ways tagged `waterway=river` or `waterway=stream`. It merges way versions across all files before loading the referenced node coordinates. This lets a way use points supplied by another file. Shared nodes and way endpoints preserve downstream connections without turning every shape vertex into a separate graph junction. Raster seeding selects intersecting ways without clipping their geometry or downstream relationships. The shared GDAL writer passes all lines in one Arrow batch, and GDAL marks each terrain cell they touch.
 
+### Lakes with a known outlet
+
+A flat lake surface can send a calculated divide through the lake. When one mapped river or stream drains the lake, add `lakes` to the relevant `drainage` definition. Each entry selects one vector layer. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
+
+```json
+{
+  "lakes": [
+    {"source": "water", "id_field": "id", "outlets": {"A": 42}}
+  ]
+}
+```
+
+Check the shoreline, inflows and downstream course before selecting a lake. Include all relevant waterways in the source files. The importer checks that the named way leaves the polygon, that no other mapped stream leaves it and that all touching reaches agree on one destination. A way may start at the shore or pass through the lake. Leave lakes with uncertain or multiple outlets out of this selection.
+
+Terrain flow stops when it reaches the lake and inherits the outlet’s drainage group. The stream and lake masks use the same native grid. Island interiors remain terrain. This changes the calculated divide only. Map water ownership still follows the division rules.
+
 ### Terrain and flow
 
 Use the provider's 10 m ArcticDEM mosaics where available and Copernicus GLO-30 elsewhere. Copernicus also fills missing ArcticDEM heights after height conversion. Construction records select exact catalog assets and coverage.
@@ -160,6 +176,7 @@ Touching or following a meridian is fine. If a construction crosses both Greenwi
 | [`terrain.py`](terrain.py) | Read just the needed rows and columns of a height map and fill gaps from another map. |
 | [`coastline.py`](coastline.py) | Find ocean cells on the terrain grid from land polygons. |
 | [`drainage.py`](drainage.py) | Pick which neighboring cell water flows to and follow it to a known destination. |
+| [`lakes.py`](lakes.py) | Verify mapped lake outlets and mark their drainage destinations on the terrain. |
 | [`waterways.py`](waterways.py) | Read OSM rivers and streams and trace where they drain. |
 | [`basins.py`](basins.py) | Use basin outlines to tell where water goes when it leaves a terrain crop or reaches the shore. |
 | [`sources.py`](sources.py) | Select source lines and points and resolve the files needed by each reader. |
@@ -176,6 +193,7 @@ Each test file covers a distinct responsibility:
 | `test_contours.py` | Elevation and ocean contours, missing samples, smoothing, intersections and date-line crossings. |
 | `test_terrain.py` | Native cell alignment, missing heights, secondary data and height conversion. |
 | `test_drainage.py` | Flow directions, flat terrain, distances, known/shared/unknown destinations and cycles. |
+| `test_lakes.py` | Outlet direction, ambiguous drainage, island holes and conflicting destinations. |
 | `test_waterways.py` | OSM versions and connections, missing routes, river seeds and the crossing check. |
 | `test_basins.py` | Basin identities, source coverage and coastal outlet classification. |
 | `test_sources.py` | Exact source-feature selection, archive access and river-relation order. |

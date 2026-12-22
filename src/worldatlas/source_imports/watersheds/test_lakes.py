@@ -1,0 +1,120 @@
+"""Exercise lake outlet selection, network direction and terrain masks."""
+
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import numpy as np
+from shapely.geometry import LineString, Polygon, box, mapping
+
+from worldatlas.source_imports.watersheds.lakes import (
+    read_lake_destinations, seed_lake_outlets,
+)
+from worldatlas.source_imports.watersheds.sources import Sources
+from worldatlas.source_imports.watersheds.terrain import TerrainGrid
+from worldatlas.source_imports.watersheds.waterways import Waterways
+
+
+class LakeTests(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.lake = box(1.2, 1.2, 7.8, 7.8)
+        self.outflow = [(7.8, 4), (9, 4)]
+
+    def read(self, ways, groups, *, outlet='1', reverse=()):
+        path = self.root / 'lake.geojson'
+        path.write_text(json.dumps({
+            'type': 'Feature', 'properties': {'id': 'lake'},
+            'geometry': mapping(self.lake),
+        }))
+        xml = self.root / 'rivers.osm'
+        nodes = {p: i for i, p in enumerate(dict.fromkeys(p for way in ways for p in way), 1)}
+        xml.write_text('<osm version="0.6">' +
+                       ''.join(f'<node id="{i}" lon="{x}" lat="{y}"/>' for (x, y), i in nodes.items()) +
+                       ''.join(f'<way id="{i}">' + ''.join(f'<nd ref="{nodes[p]}"/>' for p in way)
+                               + '<tag k="waterway" v="river"/></way>' for i, way in enumerate(ways, 1)) +
+                       '</osm>')
+        network = Waterways([xml], reverse=reverse)
+        assigned, _ = network.trace_destinations_from_ways(groups)
+        return read_lake_destinations(
+            Sources({'water': path}),
+            [{'source': 'water', 'id_field': 'id', 'outlets': {'lake': outlet}}],
+            network, assigned, [(0, 0, 9, 9)],
+        )
+
+    def test_contact_direction_and_downstream_group(self):
+        inlet = [(0, 4), (1.2, 4)]
+        self.assertEqual(self.read([self.outflow, inlet], {'8': [1, 2]}), {8: [self.lake]})
+        self.assertEqual(self.read([[(0, 4), (9, 4)]], {'8': [1]}), {8: [self.lake]})
+        self.assertEqual(self.read([[(4, 4), (9, 4)]], {'8': [1]}), {8: [self.lake]})
+        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+            self.read([self.outflow], {'8': [1]}, reverse=[1])
+        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+            self.read([self.outflow, inlet], {'8': [1, 2]}, outlet=2)
+        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+            self.read([self.outflow, inlet[::-1]], {'8': [1], '9': [2]})
+        with self.assertRaisesRegex(ValueError, 'expected only outlet'):
+            self.read([self.outflow, inlet[::-1]], {'8': [1, 2]})
+        with self.assertRaisesRegex(ValueError, 'conflicting drainage'):
+            self.read([self.outflow, inlet], {'8': [1], '9': [2]})
+        with self.assertRaisesRegex(ValueError, 'known drainage'):
+            self.read([self.outflow], {})
+        with self.assertRaisesRegex(ValueError, 'known drainage'):
+            self.read([self.outflow], {'8': [1], '9': [1]})
+
+    def test_downstream_junction_does_not_count_as_a_second_outlet(self):
+        branches = [[(7.8, 4), (8, 4), (9, 4)], [(8, 4), (8, 5)]]
+        self.assertEqual(self.read(branches, {'8': [1, 2]}), {8: [self.lake]})
+
+    def test_non_outlets(self):
+        for path in (
+            [(7.81, 4), (9, 4)],
+            [(7.8, 1.2), (7.8, 4), (9, 4)],
+            [(4, 0), (7.8, 1.2), (9, 4)],
+            [(2, 4), (9, 4), (2, 5)],
+            [(0, 3), (4, 3), (2, 5), (2, 1)],
+        ):
+            with self.subTest(path=path), self.assertRaisesRegex(
+                ValueError, 'ambiguous lake contact|expected only outlet'
+            ):
+                self.read([path], {'8': [1]})
+
+    def test_source_must_select_a_local_polygon(self):
+        for self.lake in (box(10, 10, 11, 11), LineString([(1, 2), (4, 5)])):
+            with self.assertRaisesRegex(ValueError, 'one polygon'):
+                self.read([self.outflow], {'8': [1]})
+
+    def test_water_stops_at_the_bank_and_leaves_island_terrain_intact(self):
+        self.lake = Polygon(self.lake.exterior, [box(2.5, 2.5, 6.5, 6.5).exterior])
+        with self.assertRaisesRegex(ValueError, 'ends on a lake island'):
+            self.read([[(1.2, 4), (4, 4)]], {'8': [1]})
+        inside_island = [(3, 4), (5, 4)]
+        lakes = self.read([self.outflow, inside_island], {'8': [1], '9': [2]})
+        grid = TerrainGrid(np.zeros((9, 9)), (0, 1, 0, 9, 0, -1), 'EPSG:4326')
+        water = np.zeros((9, 9), bool)
+        water[1:8, 1:8] = True
+        water[3:6, 3:6] = False
+        coast = np.zeros_like(water)
+        coast[0] = True
+        seeds = {8: np.zeros_like(water), 9: np.zeros_like(water)}
+        seeds[9][4, 4] = True
+        stops = seed_lake_outlets(grid, lakes, seeds, coast)
+        np.testing.assert_array_equal(stops, water | coast)
+        np.testing.assert_array_equal(seeds[8], water)
+        self.assertEqual(coast.sum(), 9)
+        self.assertEqual(seeds[9].sum(), 1)
+        other = {8: [box(10, 10, 12, 12)]}
+        self.assertIsNone(seed_lake_outlets(grid, other, seeds, None))
+        # Two lakes drain to different basins inside the same terrain crop.
+        lakes[9] = [box(4.2, 4.2, 4.8, 4.8)]
+        both = seed_lake_outlets(grid, lakes, seeds, None)
+        np.testing.assert_array_equal(both, water | seeds[9])
+        self.assertFalse(seeds[8][4, 4])
+        with self.assertRaisesRegex(ValueError, 'coastal outlets'):
+            seed_lake_outlets(grid, lakes, seeds, water)
+        seeds[9][1, 1] = True
+        with self.assertRaisesRegex(ValueError, 'another drainage'):
+            seed_lake_outlets(grid, lakes, seeds, None)
