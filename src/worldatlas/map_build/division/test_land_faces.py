@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 import shapely as shp
@@ -22,6 +23,7 @@ from worldatlas.map_build.division.land_faces import (
     LandCut,
     _coastal_terminals,
     _parent_area,
+    _parent_land_mask,
     cut_landmasses,
     label_faces,
     scoped_components,
@@ -37,7 +39,7 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tiles,
     save_tile,
 )
-from worldatlas.map_build.physical.land_topology import Window, land_tile
+from worldatlas.map_build.physical.land_topology import Borders, Window, land_tile
 from worldatlas.shared.files import pin_file
 
 
@@ -176,6 +178,21 @@ class LandFacesTests(TestCase):
         with open_grid(claim['directory'], self.grid) as owned:
             self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
 
+    def test_parent_mask_keeps_both_banks_only_inside_parent(self):
+        tile = Window(120, 126, 85, 87)
+        # A narrow river separates components 1 and 2 without a water cell.
+        labels = np.array([[1, 1, 2, 0, 3, 3], [1, 0, 2, 0, 0, 3]])
+        save_tile(self.root / '7.npz', labels, 3, Borders([], [], [], []))
+        path = self.root / 'tiles.zip'
+        with ZipFile(path, 'w') as archive:
+            archive.write(self.root / '7.npz', '7.npz')
+        membership = np.array([[0, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0]], np.uint32)
+        directory = self.root / 'membership'
+        write_layer(directory, self.grid, patch_rows(membership, tile, self.grid))
+        with ZipFile(path) as archive, open_grid(directory, self.grid) as parent:
+            mask = _parent_land_mask(archive, 7, tile, parent)
+        self.assertEqual(mask.tolist(), [[0, 1, 1, 0, 1, 1], [0, 0, 0, 0, 0, 0]])
+
     def test_on_one_global_landmass_a_path_outside_the_parent_cannot_link_faces(self):
         root = self.root
         # The parent owns only the two arms of a U. Another parent owns the bend.
@@ -272,6 +289,27 @@ class LandFacesTests(TestCase):
         self.assertEqual(first.coords[0], (0.5, 0.5))
         self.assertEqual(second.coords[-1], (0.5, 3.5))
         self.assertEqual(first.coords[-1], second.coords[0])
+        # The horizontal arm stops at the middle of the vertical boundary.
+        # Continuing it to the offshore centre would split a fourth face.
+        junction = np.array(
+            [
+                shp.LineString([(0.2, -6), (0.2, 6)]),
+                shp.LineString([(-21, 0.3), (0.2, 0.3)]),
+            ]
+        )
+        adjusted = _coastal_terminals(self.grid, junction, sources)
+        np.testing.assert_array_equal(adjusted, junction)
+        faces, _ = LandCut(adjusted, [], bins)(coast, self.tile.polygon(self.grid))
+        self.assertEqual(len(faces), 3)
+        loop = shp.LineString([(0.2, 1), (-1, 2), (-1, 1), (0.2, 1)])
+        self.assertEqual(
+            _coastal_terminals(self.grid, np.array([loop]), sources)[0], loop
+        )
+        northern = Grid(360, 90, 1)
+        below = np.array([shp.LineString([(-1, -2), (0.2, -1)])])
+        np.testing.assert_array_equal(
+            _coastal_terminals(northern, below, sources), below
+        )
         unmodified = np.asarray([shp.LineString([(2, 1), (3, 1)])])
         np.savez(sources.index_path)
         self.assertEqual(

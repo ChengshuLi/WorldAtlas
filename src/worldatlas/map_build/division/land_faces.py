@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 from contextlib import ExitStack, closing
+from io import BytesIO
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -203,29 +204,35 @@ def _coastal_terminals(
     """
     columns = (grid.width + TILE_SIDE - 1) // TILE_SIDE
     result = []
-    endpoints = shp.get_coordinates(shp.get_point(lines[:, None], [0, -1]))
-    unique, counts = np.unique(endpoints, axis=0, return_counts=True)
-    terminals = set(map(tuple, unique[counts == 1]))
+    boundaries = shp.STRtree(lines)
     with np.load(sources.index_path) as index:
         for line in lines:
+            if line.is_closed:
+                result.append(line)
+                continue
             points = list(line.coords)
             for i in [0, -1]:
                 xy = points[i]
                 cell = grid.cell_at(*xy)
-                if xy not in terminals or cell is None:
+                if cell is None:
                     continue
                 x, y = cell
                 key = str(y // TILE_SIDE * columns + x // TILE_SIDE)
                 if key not in index:
                     continue
-                polygons, _ = sources.polygons(index[key])
-                tree = shp.STRtree(polygons)
                 centre = (float(grid.longitude(x)), float(grid.latitude(y)))
                 link = shp.LineString([xy, centre])
+                # The link must touch only its own line, at the endpoint.
+                # A T junction can meet the middle of another boundary.
+                if len(boundaries.query(link, predicate='intersects')) != 1:
+                    continue
+                polygons, _ = sources.polygons(index[key])
+                tree = shp.STRtree(polygons)
                 coast = shp.union_all(tree.geometries[tree.query(link)])
                 if (
                     coast.contains(shp.Point(xy))
                     and coast.disjoint(shp.Point(centre))
+                    and link.intersection(line).equals(shp.Point(xy))
                     and isinstance(link.intersection(coast.boundary), shp.Point)
                 ):
                     if i == 0:
@@ -268,6 +275,29 @@ def scoped_components(
     remove dry land. A path through a different parent never joins two pieces.
     """
     _render_faces(grid, sources, parent, directory)
+
+
+def _parent_land_mask(
+    archive: ZipFile, key: int, tile: Window, parent: RowRunGrid
+) -> np.ndarray:
+    """Restrict the physical tile's land cells to the inherited parent.
+
+    Returns:
+        A row by column mask. Clipping can break connections between land
+        cells but cannot change which cell centres are on land.
+    """
+    left, right, top, bottom = tile
+    with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
+        rows, starts, stops, _ = saved['runs']
+    # Adjacent runs may have different component IDs. Their common endpoint
+    # cancels because both cells are land.
+    edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
+    edges[rows, starts] += 1
+    edges[rows, stops] -= 1
+    mask = edges[:, :-1].cumsum(axis=1, dtype=np.int8)
+    for y, row in enumerate(mask, top):
+        row[parent.crop(y, left, right) == 0] = 0
+    return mask
 
 
 def _render_faces(
@@ -321,7 +351,16 @@ def _render_faces(
                 shapes = shp.intersection(shapes, mask)
                 shapes = shp.get_parts(shapes)
                 shapes = shapes[shp.area(shapes) > 0]
-            result = land_tile(grid, tile, shp.STRtree(shapes), holes, cut=cut)
+            # A division can add land to the footprint. Only the initial
+            # parent clip has exactly the original physical coverage.
+            land = (
+                _parent_land_mask(archive, k, tile, parent)
+                if cut is None and parent is not None
+                else None
+            )
+            result = land_tile(
+                grid, tile, shp.STRtree(shapes), holes, mask=land, cut=cut
+            )
             patches[k] = tiles / f'{k}.npz'
             save_tile(patches[k], *result)
         write_component_grid(grid, archive, patches, sorted(keys), directory)
