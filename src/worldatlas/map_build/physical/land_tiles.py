@@ -2,9 +2,9 @@
 
 import gzip
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack
 from functools import partial
-from itertools import batched, pairwise
+from itertools import batched, groupby, pairwise
+from operator import itemgetter
 from pathlib import Path
 from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
@@ -42,6 +42,20 @@ def _coastline(features: Iterable[ogr.Feature]) -> np.ndarray:
     return shp.from_wkb([bytes(f.GetGeometryRef().ExportToWkb()) for f in features])
 
 
+def _source_groups(changes: np.ndarray) -> Iterator[tuple[int, int, np.ndarray]]:
+    """Decode the tile index in file and row-group order.
+
+    Yields:
+        File, layer or row group, and the original feature or row IDs.
+    """
+    if not changes.shape[1]:
+        return
+    # A nonzero delta in either of the first two fields starts a new group.
+    cuts = np.flatnonzero(changes[:2, 1:].any(axis=0)) + 1
+    for files, groups, ids in np.split(changes.cumsum(axis=1), cuts, axis=1):
+        yield int(files[0]), int(groups[0]), ids
+
+
 class LandSources(NamedTuple):
     """Pinned layers and shards in the order used by the shared tile index."""
 
@@ -61,32 +75,34 @@ class LandSources(NamedTuple):
         """
         coastline = [np.empty(0, dtype=object)]
         water = [np.empty(0, dtype=object)]
-        addresses = rows.T.cumsum(axis=0)
-        boundaries = np.flatnonzero(np.diff(addresses[:, :2], axis=0).any(axis=1)) + 1
-        # Multiple row groups can come from one shard. Read its metadata
-        # once, then release all file handles at the end of this tile.
-        shards: dict[int, pq.ParquetFile] = {}
-        with ExitStack() as opened:
-            for start, end in pairwise([0, *boundaries, len(addresses)]):
-                if start == end:
-                    break
-                file, group = map(int, addresses[start, :2])
-                ids = addresses[start:end, 2]
-                if file == 0:
+        if self.water is None:
+            # Coastline records come first. Skip all water addresses before
+            # expanding the delta-encoded index for a landmass-only request.
+            water_files = np.flatnonzero(rows[0])
+            if water_files.size:
+                rows = rows[:, : water_files[0]]
+        for file, records in groupby(_source_groups(rows), key=itemgetter(0)):
+            if file == 0:
+                for _, group, ids in records:
                     dataset, layer = open_coastline_layer(self.coastline[group])
-                    coastline.append(_coastline(map(layer.GetFeature, ids.tolist())))
-                elif self.water is not None:
-                    if file not in shards:
-                        shards[file] = opened.enter_context(
-                            pq.ParquetFile(self.water(file - 1))
+                    with dataset:
+                        coastline.append(
+                            _coastline(map(layer.GetFeature, ids.tolist()))
                         )
-                    selected = (
-                        shards[file]
-                        .read_row_group(group, columns=['geometry'], use_threads=False)
-                        .column(0)
-                        .take(pa.array(ids))
-                    )
-                    water.append(shp.from_wkb(selected.to_numpy(zero_copy_only=False)))
+            else:
+                assert self.water is not None
+                with pq.ParquetFile(self.water(file - 1)) as shard:
+                    for _, group, ids in records:
+                        selected = (
+                            shard.read_row_group(
+                                group, columns=['geometry'], use_threads=False
+                            )
+                            .column(0)
+                            .take(pa.array(ids))
+                        )
+                        water.append(
+                            shp.from_wkb(selected.to_numpy(zero_copy_only=False))
+                        )
         return np.concatenate(coastline), shp.STRtree(np.concatenate(water))
 
 
@@ -101,9 +117,10 @@ def _records(
     if not isinstance(source, Path):
         for group, spec in enumerate(source):
             dataset, layer = open_coastline_layer(spec)
-            for batch in batched(layer, batch_size):
-                ids = np.array([f.GetFID() for f in batch])
-                yield group, ids, _coastline(batch)
+            with dataset:
+                for batch in batched(layer, batch_size):
+                    ids = np.array([f.GetFID() for f in batch])
+                    yield group, ids, _coastline(batch)
         return
     with pq.ParquetFile(source) as parquet:
         for group in range(parquet.num_row_groups):
@@ -221,7 +238,12 @@ class LandMasks(NamedTuple):
 
 
 def render_tiles(
-    grid: Grid, directory: Path, sources: LandSources, keys: list[int], masks: LandMasks
+    grid: Grid,
+    directory: Path,
+    sources: LandSources,
+    keys: list[int],
+    masks: LandMasks,
+    timing: TaskTiming,
 ) -> int:
     """Save the connectivity and edge intervals of each assigned tile.
 
@@ -235,6 +257,7 @@ def render_tiles(
     tiles = list(grid.bounds.tiles(TILE_SIDE))
     files = RunFilePins()
     with (
+        timing.measure('physical', f'land-tiles/{keys[0]}'),
         np.load(sources.source_index) as index,
         open_mask(masks.dry_land, grid, files) as dry_land,
         open_mask(masks.landmass, grid, files) as landmass,
