@@ -49,16 +49,16 @@ def write_test_land(root: Path, physical: np.ndarray) -> None:
     """Give the synthetic islands separate identities on the single shared tile."""
     from worldatlas.map_build.physical.components import pack_tiles
     from worldatlas.map_build.physical.land_topology import Borders
-    from worldatlas.map_build.physical.land_tiles import INDEX, save_tile
+    from worldatlas.map_build.physical.land_tiles import SOURCE_INDEX, save_tile
     from scipy.ndimage import label
 
     directory = root / 'components'
     directory.mkdir()
     ids, count = label(physical == 17)
-    for name in ('land', 'coast'):
+    for name in ('dry-land', 'landmass'):
         save_tile(root / f'{name}-0.npz', ids, count, Borders([], [], [], []))
     pack_tiles(root, [0], directory)
-    np.savez(directory / INDEX)
+    np.savez(directory / SOURCE_INDEX)
 
 
 class HierarchyTests(unittest.TestCase):
@@ -717,15 +717,15 @@ class HierarchyTests(unittest.TestCase):
                     )
                 )
             )
-            from worldatlas.map_build.physical.land_tiles import INDEX, index_tiles
+            from worldatlas.map_build.physical.land_tiles import SOURCE_INDEX, index_tile_sources
             from contextlib import closing
 
             with (
                 closing(Timing(root / "events")) as timing,
                 closing(RunLock(root / "lock")) as lock,
             ):
-                index_tiles(
-                    grid, root, root / 'components' / INDEX,
+                index_tile_sources(
+                    grid, root, root / 'components' / SOURCE_INDEX,
                     json.loads(settings.read_text())['land'], [], 1, timing, 1, lock,
                 )
             config = root / 'config.json'
@@ -807,7 +807,7 @@ class HierarchyTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     build.run()
             self.assertTrue(
-                (child / "temporary/land-components" / ROW_WINDOW_INDEX).is_file()
+                (child / "temporary/dry-land-components" / ROW_WINDOW_INDEX).is_file()
             )
             self.assertFalse((child / "result.json").exists())
 

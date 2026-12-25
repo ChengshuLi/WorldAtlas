@@ -59,7 +59,12 @@ from worldatlas.map_build.inputs.selection_types import (
     RuleOperation,
 )
 from worldatlas.map_build.physical.components import write_world_grid
-from worldatlas.map_build.physical.land_tiles import INDEX, LandSources
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+    LandSources,
+)
 from worldatlas.shared.files import FilePin, JSONValue, compact_json_bytes
 
 AREA_OPERATIONS = ("assign_area", "divide_area")
@@ -290,7 +295,7 @@ def execute_rule(
                     rule["features"].get("boundary_line", ()),
                     rule["targets"],
                     directory,
-                    land_sources=context.land_sources(dry=False)
+                    land_sources=context.land_sources(dry_land=False)
                     if cuts_landmass(rule)
                     else None,
                     world=context.parent_id == 0,
@@ -441,30 +446,21 @@ class ParentDivision:
             self.close()
             raise
 
-    def land_sources(self, *, dry: bool) -> LandSources:
+    def land_sources(self, *, dry_land: bool) -> LandSources:
         """Resolve original polygons for clipping and cutting.
 
         Returns:
             Shared source records for the coastline and, for dry land, inland water.
         """
         with self._cache_lock:
-            if dry not in self._sources:
-                self._sources[dry] = resolve_sources(
+            if dry_land not in self._sources:
+                self._sources[dry_land] = resolve_sources(
                     self.full_physical_grid_directory.parent,
                     self.file_checksums,
                     self._open_grid_resources,
-                    dry=dry,
+                    dry_land=dry_land,
                 )
-            return self._sources[dry]
-
-    def _clip_components(self, physical_class: str, directory: Path) -> None:
-        """Clip original land to this parent before finding its connected parts."""
-        if self.parent_id == 0:
-            root = self.full_physical_grid_directory.parent / 'components'
-            write_world_grid(self.grid, root / f'{physical_class}.zip', directory)
-        else:
-            sources = self.land_sources(dry=physical_class == "land")
-            scoped_components(self.grid, sources, self.membership_grid, directory)
+            return self._sources[dry_land]
 
     def close(self) -> None:
         """Close the division's open maps and other resources."""
@@ -598,7 +594,8 @@ class ParentDivision:
         pieces. Water follows paths through the parent's water map cells.
 
         Args:
-            physical_class: Dry land, coastal footprint or water.
+            physical_class: "land" for dry land, "landmass" before subtracting
+                inland water, or "water".
 
         Returns:
             Open component grid owned by this division.
@@ -620,8 +617,8 @@ class ParentDivision:
         Returns:
             Verified directory containing the component runs and row index.
         """
-        directory = self.temporary_directory / f"{physical_class}-components"
         if physical_class == "water":
+            directory = self.temporary_directory / "water-components"
             physical = self.get_parent_physical_grid_directory()
             operation = partial(
                 build_components,
@@ -633,14 +630,28 @@ class ParentDivision:
             inputs = self.file_checksums.row_streams(physical)
         else:
             root = self.full_physical_grid_directory.parent / "components"
-            operation = partial(self._clip_components, physical_class, directory)
+            dry_land = physical_class == "land"
+            archive = root / (DRY_LAND_ARCHIVE if dry_land else LANDMASS_ARCHIVE)
+            directory = self.temporary_directory / f"{archive.stem}-components"
+
+            def build_land_components() -> None:
+                """Use stored tiles worldwide and clip to the parent elsewhere."""
+                if self.parent_id == 0:
+                    write_world_grid(self.grid, archive, directory)
+                else:
+                    sources = self.land_sources(dry_land=dry_land)
+                    scoped_components(
+                        self.grid, sources, self.membership_grid, directory
+                    )
+
+            operation = build_land_components
             inputs = [
-                self.file_checksums.pin(root / f"{physical_class}.zip"),
-                self.file_checksums.pin(root / INDEX),
+                self.file_checksums.pin(archive),
+                self.file_checksums.pin(root / SOURCE_INDEX),
                 *self.file_checksums.row_streams(self.membership_directory),
             ]
         self.run_checkpointed_task(
-            f"{physical_class}-components",
+            directory.name,
             operation,
             [directory],
             inputs=self.input_pins + inputs,

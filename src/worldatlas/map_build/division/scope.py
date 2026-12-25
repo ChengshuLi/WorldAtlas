@@ -84,7 +84,7 @@ class Scope:
             parent_membership: Row-run mask with 1 for parent cells, stored from
                 the first occupied row through the last.
             starting_ownership: Row-run grid of owner IDs before this rule group.
-            physical_component_grid: Look up the parent's land or water components by class.
+            physical_component_grid: Look up the parent's dry-land, landmass or water components.
             get_eligible_component_grid: Optional lookup for components formed from
                 cells matching the rule's physical class and ownership filter.
 
@@ -133,7 +133,7 @@ class Scope:
     def _landmass_selection(
         self, points: Sequence[CompiledPointFeature]
     ) -> tuple[np.ndarray, tuple[int, int]]:
-        """Locate points on dry land and return their enclosing coastal footprints.
+        """Locate points on dry land and return their enclosing landmasses.
 
         Returns:
             Sorted landmass IDs and their row bounds, with the end exclusive.
@@ -143,33 +143,35 @@ class Scope:
         """
         if self.rule["physical_class"] != "land":
             raise ValueError("a landmass selector requires a land rule")
-        land = self.physical_component_grid("land")
-        coast = self.physical_component_grid("coast")
+        dry_land = self.physical_component_grid("land")
+        landmass = self.physical_component_grid("landmass")
         ids: set[int] = set()
         for feature in points:
             lon, lat = feature["geometry"]["coordinates"]
-            key = coast.component_id_at_point(lon, lat)
-            if key is None or land.component_id_at_point(lon, lat) is None:
+            key = landmass.component_id_at_point(lon, lat)
+            if key is None or dry_land.component_id_at_point(lon, lat) is None:
                 raise ValueError("a landmass selector must identify parent land")
             ids.add(key)
         wanted = np.asarray(sorted(ids), dtype=np.uint32)
-        return wanted, coast.row_bounds(wanted)
+        return wanted, landmass.row_bounds(wanted)
 
-    def _dry_components(self, wanted: np.ndarray, bounds: tuple[int, int]) -> set[int]:
+    def _dry_land_components(
+        self, wanted: np.ndarray, bounds: tuple[int, int]
+    ) -> set[int]:
         """Resolve a landmass selector to dry land within the parent.
 
         Returns:
-            IDs of all dry pieces on the selected coastal footprints.
+            IDs of all dry pieces on the selected landmasses.
         """
-        land = self.physical_component_grid("land")
-        coast = self.physical_component_grid("coast")
+        dry_land = self.physical_component_grid("land")
+        landmass = self.physical_component_grid("landmass")
         result: set[int] = set()
         for y in range(*bounds):
             check_cancelled()
-            mass = coast.row(y)
+            mass = landmass.row(y)
             # Subtracting water can only split a landmass. Each dry run is
-            # fully contained by a single coastal footprint.
-            dry = land.row(y)
+            # fully contained by a single landmass.
+            dry = dry_land.row(y)
             positions = np.searchsorted(mass[:, 1], dry[:, 0], side="right")
             result.update(dry[selected(mass[positions, 2], wanted), 2].tolist())
         return result
@@ -180,7 +182,7 @@ class Scope:
         Returns:
             Physical dry-land IDs whose owned shores may act as references.
         """
-        return self._dry_components(*self._landmass_selection(points))
+        return self._dry_land_components(*self._landmass_selection(points))
 
     def _resolve_scope_component_ids(
         self, scope_points: Sequence[CompiledPointFeature]
@@ -202,7 +204,7 @@ class Scope:
             "water": set(),
         }
         if len(self._landmass_ids):
-            scope_point_component_ids_by_class["land"] = self._dry_components(
+            scope_point_component_ids_by_class["land"] = self._dry_land_components(
                 self._landmass_ids, self._landmass_bounds
             )
         rule_physical_class = self.rule["physical_class"]
@@ -525,10 +527,10 @@ class Scope:
             # An ndarray is a Boolean polygon mask. Convert it to full-row runs.
             return self._polygon_mask_row_to_runs(selected_area)
         if len(self._landmass_ids):
-            # A geographic cut follows the whole coastal footprint. Claim
+            # A geographic cut follows the whole landmass. Claim
             # filters still select only dry land when assigning the result.
             footprint = self._component_mask_runs_for_row(
-                row_index, {"coast": self._landmass_ids}
+                row_index, {"landmass": self._landmass_ids}
             )
             _, ends, (area, inside) = overlay(selected_area, footprint)
             return merge_adjacent_runs(

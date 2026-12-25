@@ -32,7 +32,12 @@ from worldatlas.map_build.inputs.configuration import (
 )
 from worldatlas.map_build.physical import components, composition, land
 from worldatlas.map_build.physical import union as water_union
-from worldatlas.map_build.physical.land_tiles import INDEX, LandMasks
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+    LandMasks,
+)
 from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
@@ -49,7 +54,7 @@ from worldatlas.shared.files import (
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin, RemoteFile
 
-COMPONENT_FILES = ('land.zip', 'coast.zip', INDEX)
+COMPONENT_FILES = (DRY_LAND_ARCHIVE, LANDMASS_ARCHIVE, SOURCE_INDEX)
 
 
 class PhysicalReport(TypedDict):

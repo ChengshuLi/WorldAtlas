@@ -859,7 +859,11 @@ class Fixture(unittest.TestCase):
         saved = read_json(source_report)
         legacy = dict(saved)
         pins = legacy.pop("component_files")
-        other = dict(pins[0], path=str(self.root / "elsewhere" / "land.zip"))
+        self.assertEqual(
+            {Path(pin["path"]).name for pin in pins},
+            {"dry-land.zip", "landmass.zip", "source-index.npz"},
+        )
+        other = dict(pins[0], path=str(self.root / "elsewhere" / "dry-land.zip"))
         for report in (
             legacy,
             dict(saved, component_files=pins[1:]),
@@ -869,12 +873,12 @@ class Fixture(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "rebuild the physical grid"):
                 pipeline.physical_reference(runner.out, runner.physical_config)
         source_report.write_bytes(json_bytes(saved))
-        land_runs = physical.parent / "components/land.zip"
-        original = land_runs.read_bytes()
-        land_runs.write_bytes(original + b"changed")
+        dry_land_archive = physical.parent / "components/dry-land.zip"
+        original = dry_land_archive.read_bytes()
+        dry_land_archive.write_bytes(original + b"changed")
         with self.assertRaisesRegex(ValueError, "checkpoint/input hash mismatch"):
             reused.physical()
-        land_runs.write_bytes(original)
+        dry_land_archive.write_bytes(original)
         (physical / "physical-dry.tif").unlink()
         self.assertEqual(reused.physical(), physical)
         components = runner.out / "components"
@@ -1002,13 +1006,13 @@ class Fixture(unittest.TestCase):
         # only the missing coastline, then verifies its original pin.
         calls.clear()
         with self.fake_r2(payloads, calls), ExitStack() as stack:
-            for dry in (False, True):
-                sources = resolve_sources(physical.parent, RunFilePins(), stack, dry=dry)
-                self.assertEqual(Path(sources.coast[0]["dataset"]).read_bytes(), coastline)
+            for dry_land in (False, True):
+                sources = resolve_sources(physical.parent, RunFilePins(), stack, dry_land=dry_land)
+                self.assertEqual(Path(sources.coastline[0]["dataset"]).read_bytes(), coastline)
         self.assertEqual(calls, ["sources/land.zip"])
         source_cache.path(land_source).write_bytes(b"wrong file")
         with ExitStack() as stack, self.assertRaisesRegex(ValueError, "digest mismatch"):
-            resolve_sources(physical.parent, RunFilePins(), stack, dry=False)
+            resolve_sources(physical.parent, RunFilePins(), stack, dry_land=False)
 
 
 if __name__ == "__main__":

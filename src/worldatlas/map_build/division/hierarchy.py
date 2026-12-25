@@ -39,7 +39,11 @@ from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
-from worldatlas.map_build.physical.land_tiles import INDEX
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+)
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -127,9 +131,9 @@ def parent_division_reuse_inputs(
         and (rule["unit"] == "component" or "scope_component" in rule["features"])
         for rule in compiled.rules
     ):
-        archives = [INDEX, "land.zip"]
+        archives = [SOURCE_INDEX, DRY_LAND_ARCHIVE]
         if uses_landmass:
-            archives.append("coast.zip")
+            archives.append(LANDMASS_ARCHIVE)
         for name in archives:
             physical_inputs[name] = files.pin(
                 Path(physical).parent / "components" / name

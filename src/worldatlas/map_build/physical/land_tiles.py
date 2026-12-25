@@ -26,14 +26,16 @@ from worldatlas.map_build.physical.water import classify_water_subtypes
 from worldatlas.shared.files import FilePin
 
 TILE_SIDE = 1024
-INDEX = 'tiles.npz'
+DRY_LAND_ARCHIVE = 'dry-land.zip'
+LANDMASS_ARCHIVE = 'landmass.zip'
+SOURCE_INDEX = 'source-index.npz'
 
 
 class LandSources(NamedTuple):
     """Pinned layers and shards in the order used by the shared tile index."""
 
-    index_path: Path
-    coast: list[LandLayer[FilePin]]
+    source_index: Path
+    coastline: list[LandLayer[FilePin]]
     water: Callable[[int], Path] | None
 
     def polygons(self, rows: np.ndarray) -> tuple[np.ndarray, shp.STRtree]:
@@ -46,7 +48,7 @@ class LandSources(NamedTuple):
         Returns:
             Coastal polygons and a spatial index of water polygons.
         """
-        coast = [np.empty(0, dtype=object)]
+        coastline = [np.empty(0, dtype=object)]
         water = [np.empty(0, dtype=object)]
         addresses = rows.T.cumsum(axis=0)
         boundaries = np.flatnonzero(np.diff(addresses[:, :2], axis=0).any(axis=1)) + 1
@@ -60,8 +62,8 @@ class LandSources(NamedTuple):
                 file, group = map(int, addresses[start, :2])
                 ids = addresses[start:end, 2]
                 if file == 0:
-                    dataset, layer = open_coastline_layer(self.coast[group])
-                    coast.append(
+                    dataset, layer = open_coastline_layer(self.coastline[group])
+                    coastline.append(
                         shp.from_wkb(
                             [
                                 bytes(f.GetGeometryRef().ExportToWkb())
@@ -84,7 +86,7 @@ class LandSources(NamedTuple):
                             geometry.take(pa.array(ids)).to_numpy(zero_copy_only=False)
                         )
                     )
-        return np.concatenate(coast), shp.STRtree(np.concatenate(water))
+        return np.concatenate(coastline), shp.STRtree(np.concatenate(water))
 
 
 def _records(
@@ -168,10 +170,10 @@ def _index_source(
     return counts
 
 
-def index_tiles(
+def index_tile_sources(
     grid: Grid,
     scratch: Path,
-    index_path: Path,
+    source_index: Path,
     layers: list[LandLayer[FilePin]],
     water: list[Path],
     batch_size: int,
@@ -182,7 +184,7 @@ def index_tiles(
     """Combine source addresses in stable order without copying geometry.
 
     Returns:
-        Tiles intersecting coastal land, largest feature counts first.
+        Tiles intersecting landmasses, largest feature counts first.
     """
     jobs = [
         partial(_index_source, grid, scratch, i, source, batch_size)
@@ -195,7 +197,7 @@ def index_tiles(
     counts = {key: sum(part.get(key, 0) for part in per_file) for key in per_file[0]}
     # Stream one array at a time. Consecutive source rows usually differ by
     # one, so storing the differences compresses well even on dense tiles.
-    with ZipFile(index_path, 'w') as archive:
+    with ZipFile(source_index, 'w') as archive:
         for key in sorted(counts):
             check_cancelled()
             records = np.empty((counts[key], 3), dtype='<i8')
@@ -217,10 +219,10 @@ def index_tiles(
 
 
 class LandMasks(NamedTuple):
-    """Verified dry-land and coastline raster inputs for assigning local IDs."""
+    """Verified dry-land and landmass masks for assigning local IDs."""
 
-    dry: FilePin
-    coast: FilePin
+    dry_land: FilePin
+    landmass: FilePin
 
 
 def render_tiles(
@@ -230,26 +232,31 @@ def render_tiles(
     tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
     files = RunFilePins()
     with (
-        np.load(sources.index_path) as index,
-        open_mask(masks.dry, grid, files) as dry,
-        open_mask(masks.coast, grid, files) as land,
+        np.load(sources.source_index) as index,
+        open_mask(masks.dry_land, grid, files) as dry_land,
+        open_mask(masks.landmass, grid, files) as landmass,
     ):
         for key in keys:
             check_cancelled()
             polygons, water = sources.polygons(index[str(key)])
-            coast = shp.STRtree(polygons)
+            coastline = shp.STRtree(polygons)
             x, r, y, b = tiles[key]
-            for name, holes, raster in [
-                ('land', water, dry),
-                ('coast', shp.STRtree([]), land),
+            for archive, holes, raster in [
+                (DRY_LAND_ARCHIVE, water, dry_land),
+                (LANDMASS_ARCHIVE, shp.STRtree([]), landmass),
             ]:
                 mask = raster.ReadAsArray(x, y, r - x, b - y)
                 # Each GDAL block belongs to just one tile.
                 raster.FlushCache()
                 labels, count, borders = land_tile(
-                    grid, tiles[key], coast, holes, mask=mask
+                    grid, tiles[key], coastline, holes, mask=mask
                 )
-                save_tile(directory / f'{name}-{key}.npz', labels, count, borders)
+                save_tile(
+                    directory / f'{Path(archive).stem}-{key}.npz',
+                    labels,
+                    count,
+                    borders,
+                )
 
 
 def _tile_runs(labels: np.ndarray) -> np.ndarray:
