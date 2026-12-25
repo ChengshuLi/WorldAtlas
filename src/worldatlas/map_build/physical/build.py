@@ -245,7 +245,7 @@ class PhysicalBuild:
                 ),
             )
 
-            land_mask = self._rasterize_land(
+            land_mask, landmass_cells = self._rasterize_land(
                 land_settings, coastline_sources, land_config, cache=cache
             )
             shards, downloaded_shard_count = self._rasterize_water_shards(
@@ -279,7 +279,7 @@ class PhysicalBuild:
                     self.water_workers,
                     self.timing,
                     self.run_lock,
-                    dry_cells=composed['candidate_dry_cells'],
+                    landmass_cells=landmass_cells,
                 )
 
             self._run_task(
@@ -341,7 +341,7 @@ class PhysicalBuild:
         land_config: FilePin,
         *,
         cache: SourceCache,
-    ) -> FilePin:
+    ) -> tuple[FilePin, int]:
         """Acquire the coastline inputs and build the land mask.
 
         Args:
@@ -351,7 +351,7 @@ class PhysicalBuild:
             cache: Shared cache for coastline and inland-water inputs.
 
         Returns:
-            Path and SHA-256 of the completed land mask.
+            Pinned land mask and its cell count before removing inland water.
         """
         land_directory = self.output / 'land'
 
@@ -380,9 +380,10 @@ class PhysicalBuild:
             inputs=[land_config],
             includes_downloads=True,
         )
-        return FilePin(
+        mask = FilePin(
             path=str(land_directory / 'land.tif'), sha256=report['land_sha256']
         )
+        return mask, report['land_cells']
 
     def _rasterize_water_shards(
         self,

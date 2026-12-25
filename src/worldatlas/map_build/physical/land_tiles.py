@@ -63,7 +63,7 @@ class LandSources(NamedTuple):
     coastline: list[LandLayer[FilePin]]
     water: Callable[[int], Path] | None
 
-    def polygons(self, rows: np.ndarray) -> tuple[np.ndarray, shp.STRtree]:
+    def polygons(self, rows: np.ndarray) -> tuple[np.ndarray, shp.STRtree | None]:
         """Load a tile from the original sources, skipping water for landmasses.
 
         Args:
@@ -71,10 +71,10 @@ class LandSources(NamedTuple):
                 between successive records. File zero denotes coastline.
 
         Returns:
-            Coastal polygons and a spatial index of water polygons.
+            Coastal polygons and a water index, or None when no water is read.
         """
         coastline = [np.empty(0, dtype=object)]
-        water = [np.empty(0, dtype=object)]
+        water: list[np.ndarray] = []
         if self.water is None:
             # Coastline records come first. Skip all water addresses before
             # expanding the delta-encoded index for a landmass-only request.
@@ -103,7 +103,8 @@ class LandSources(NamedTuple):
                         water.append(
                             shp.from_wkb(selected.to_numpy(zero_copy_only=False))
                         )
-        return np.concatenate(coastline), shp.STRtree(np.concatenate(water))
+        water_index = shp.STRtree(np.concatenate(water)) if water else None
+        return np.concatenate(coastline), water_index
 
 
 def _records(
@@ -248,12 +249,12 @@ def render_tiles(
     """Save the connectivity and edge intervals of each assigned tile.
 
     Returns:
-        Number of dry cells covered by these tiles.
+        Number of landmass cells covered before removing inland water.
 
     Raises:
         ValueError: A tile differs from the corresponding physical mask.
     """
-    dry_cells = 0
+    landmass_cells = 0
     tiles = list(grid.bounds.tiles(TILE_SIDE))
     files = RunFilePins()
     with (
@@ -279,15 +280,15 @@ def render_tiles(
                     raise ValueError(
                         f"{archive} differs from the physical mask in tile {key}"
                     )
-                if raster is dry_land:
-                    dry_cells += int(np.count_nonzero(mask))
+                if raster is landmass:
+                    landmass_cells += int(np.count_nonzero(mask))
                 save_tile(
                     directory / f'{Path(archive).stem}-{key}.npz',
                     labels,
                     count,
                     borders,
                 )
-    return dry_cells
+    return landmass_cells
 
 
 def _tile_runs(labels: np.ndarray) -> np.ndarray:
