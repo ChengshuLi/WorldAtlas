@@ -227,10 +227,11 @@ class LandTopologyTests(unittest.TestCase):
             for rows in (records, records[:, :1]):
                 polygons, empty = land_only.polygons(rows)
                 np.testing.assert_array_equal(polygons, coast)
-                self.assertEqual(len(empty), 0)
+                self.assertIsNone(empty)
             # An extra scope polygon can extend into a tile without coastal land.
             polygons, empty = sources.polygons(records[:, :0])
-            self.assertEqual((len(polygons), len(empty)), (0, 0))
+            self.assertEqual(len(polygons), 0)
+            self.assertIsNone(empty)
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -240,7 +241,9 @@ class LandTopologyTests(unittest.TestCase):
         land = root / 'land.geojson'
         # The first and last polygons meet across the seam. A river through
         # the western one separates dry land but leaves one landmass.
+        submerged = shp.box(0, 89, 1, 90)
         features = [
+            submerged,
             shp.box(-180, 89, -170, 90),
             shp.box(175, 89, 180, 90),
             shp.box(-10, 89, -9.99, 89.01),
@@ -261,14 +264,16 @@ class LandTopologyTests(unittest.TestCase):
             )
         )
         path = root / 'rivers.parquet'
+        river = shp.box(-177.01, 88, -177, 90)
         pq.write_table(
             pa.table(
                 {
-                    'subtype': ['river', 'ocean', 'lake'],
+                    'subtype': ['river', 'ocean', 'lake', 'lake'],
                     'geometry': [
-                        shp.box(-177.01, 88, -177, 90).wkb,
+                        river.wkb,
                         shp.box(-180, 88, 180, 90).wkb,
                         shp.Point(-175, 89).wkb,
+                        submerged.wkb,
                     ],
                 }
             ),
@@ -282,8 +287,8 @@ class LandTopologyTests(unittest.TestCase):
                 dataset.GetRasterBand(1).WriteArray(mask.astype(np.uint8))
             return pin_file(raster), int(np.count_nonzero(mask))
 
-        dry, dry_cells = make_mask("dry-land", [shp.box(-177.01, 88, -177, 90)])
-        landmass, _ = make_mask("landmass", [])
+        dry, _ = make_mask("dry-land", [river, submerged])
+        landmass, landmass_cells = make_mask("landmass", [])
         masks = LandMasks(dry, landmass)
 
         def build(directory, workers=1):
@@ -297,7 +302,7 @@ class LandTopologyTests(unittest.TestCase):
                 workers,
                 timing,
                 lock,
-                dry_cells=dry_cells,
+                landmass_cells=landmass_cells,
             )
 
         for n in (1, 2):
@@ -313,7 +318,7 @@ class LandTopologyTests(unittest.TestCase):
                 ComponentGrid(directory / 'landmass', grid) as landmass,
             ):
                 self.assertEqual(len(dry_land.cell_counts_by_component), 2)
-                self.assertEqual(len(landmass.cell_counts_by_component), 1)
+                self.assertEqual(len(landmass.cell_counts_by_component), 2)
                 self.assertEqual(
                     dry_land.component_id_at_cell(0, 1),
                     dry_land.component_id_at_cell(grid.width - 1, 1),
@@ -324,11 +329,11 @@ class LandTopologyTests(unittest.TestCase):
                 )
 
         def missing_tile(*args):
-            return [key for key in index_tile_sources(*args) if key != 0]
+            return [key for key in index_tile_sources(*args) if key != 1]
 
-        # The remaining tiles match their masks but miss the first island.
+        # Removing the middle tile loses a landmass but no dry cells.
         with patch.object(components, "index_tile_sources", missing_tile):
-            with self.assertRaisesRegex(ValueError, "cover all dry cells"):
+            with self.assertRaisesRegex(ValueError, "cover all landmass cells"):
                 build(root / "missing")
 
         # Move one dry cell to water while keeping the total unchanged.
