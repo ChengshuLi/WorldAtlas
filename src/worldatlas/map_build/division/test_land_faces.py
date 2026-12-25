@@ -35,9 +35,9 @@ from worldatlas.map_build.execution.runtime import Checkpoints, RunLock
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical.components import pack_tiles
 from worldatlas.map_build.physical.land_tiles import (
-    INDEX,
+    SOURCE_INDEX,
     LandSources,
-    index_tiles,
+    index_tile_sources,
     save_tile,
 )
 from worldatlas.map_build.physical.land_topology import Borders, Window, land_tile
@@ -54,11 +54,11 @@ class LandFacesTests(TestCase):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
-        # A river cuts a single coastal landmass in two, plus a separate islet.
+        # A river cuts a single landmass in two, plus a separate islet.
         self.land = land = [shp.box(-60, -4, -44, 6), shp.box(-42, -2, -41, -1)]
         river = shp.box(-56, -5, -55, 7)
         self.tile = tile = Window(*grid.bounds)
-        for name, holes in (('coast', []), ('land', [river])):
+        for name, holes in (('landmass', []), ('dry-land', [river])):
             labels, count, borders = land_tile(
                 grid, tile, shp.STRtree(land), shp.STRtree(holes)
             )
@@ -102,17 +102,17 @@ class LandFacesTests(TestCase):
             )
         )
         self.sources = LandSources(
-            root / 'components' / INDEX, json.loads(settings.read_text())['land'], None
+            root / 'components' / SOURCE_INDEX, json.loads(settings.read_text())['land'], None
         )
         self.timing = timing = Timing(root / 'timing.jsonl')
         self.addCleanup(timing.close)
         self.lock = RunLock(root / 'lock')
         self.addCleanup(self.lock.close)
-        index_tiles(
+        index_tile_sources(
             grid,
             root,
-            self.sources.index_path,
-            self.sources.coast,
+            self.sources.source_index,
+            self.sources.coastline,
             [],
             1,
             timing,
@@ -196,7 +196,7 @@ class LandFacesTests(TestCase):
         )
         self.assertTrue(labels[82, 42])
         save_tile(self.root / '0.npz', labels, count, edges)
-        with ZipFile(self.root / 'components/coast.zip', 'w') as archive:
+        with ZipFile(self.root / 'components/landmass.zip', 'w') as archive:
             archive.write(self.root / '0.npz', '0.npz')
         line = feature(shp.LineString([(-139, -40), (-130, 84)]))
         cut_landmasses(
@@ -262,7 +262,7 @@ class LandFacesTests(TestCase):
             self.grid, self.tile, shp.STRtree(self.land), shp.STRtree([river, lake])
         )
         save_tile(self.root / "0.npz", labels, count, edges)
-        with ZipFile(self.root / "components/land.zip", "w") as archive:
+        with ZipFile(self.root / "components/dry-land.zip", "w") as archive:
             archive.write(self.root / "0.npz", "0.npz")
         rule = dict(
             self.rule,
@@ -335,7 +335,7 @@ class LandFacesTests(TestCase):
                 )
             )
             self.assertTrue(_parent_area(parent, Window(140, 150, 85, 90)).is_empty)
-            sources = self.context.land_sources(dry=False)
+            sources = self.context.land_sources(dry_land=False)
             scoped_components(self.grid, sources, parent, root / 'scoped')
             cut_landmasses(
                 self.grid,
@@ -384,15 +384,15 @@ class LandFacesTests(TestCase):
         bins = self.root / 'bins'
         bins.mkdir()
         sources = LandSources(
-            bins / INDEX,
+            bins / SOURCE_INDEX,
             [dict(dataset=str(source), files=[pin_file(source)], where=None)],
             None,
         )
-        index_tiles(
+        index_tile_sources(
             self.grid,
             bins,
-            sources.index_path,
-            sources.coast,
+            sources.source_index,
+            sources.coastline,
             [],
             8,
             self.timing,
@@ -431,7 +431,7 @@ class LandFacesTests(TestCase):
             _coastal_terminals(northern, below, sources), below
         )
         unmodified = np.asarray([shp.LineString([(2, 1), (3, 1)])])
-        np.savez(sources.index_path)
+        np.savez(sources.source_index)
         self.assertEqual(
             _coastal_terminals(self.grid, unmodified, sources)[0],
             unmodified[0],
@@ -552,18 +552,18 @@ class LandFacesTests(TestCase):
         bins = root / 'inland'
         bins.mkdir()
         sources = self.sources._replace(water=[water].__getitem__)
-        index_tiles(
+        index_tile_sources(
             grid,
             bins,
-            sources.index_path,
-            sources.coast,
+            sources.source_index,
+            sources.coastline,
             [water],
             1,
             self.timing,
             1,
             self.lock,
         )
-        for name, holes in [('land', waters), ('coast', [])]:
+        for name, holes in [('dry-land', waters), ('landmass', [])]:
             result = land_tile(
                 grid, self.tile, shp.STRtree(self.land), shp.STRtree(holes)
             )
@@ -654,11 +654,11 @@ class LandFacesTests(TestCase):
         report.write_text(json.dumps(data))
         bins = root / 'dry-tiles'
         bins.mkdir()
-        index_tiles(
+        index_tile_sources(
             self.grid,
             bins,
-            self.sources.index_path,
-            self.sources.coast,
+            self.sources.source_index,
+            self.sources.coastline,
             [root / digest / src.name],
             1,
             self.timing,
@@ -667,8 +667,8 @@ class LandFacesTests(TestCase):
         )
         rule = self.rule
         with patch.object(r2, 'make_r2_client'):
-            sources = self.context.land_sources(dry=True)
-            self.assertIs(sources, self.context.land_sources(dry=True))
+            sources = self.context.land_sources(dry_land=True)
+            self.assertIs(sources, self.context.land_sources(dry_land=True))
             mask = np.zeros((180, 360), np.uint32)
             mask[85:92, 121:133] = 1
             write_layer(
@@ -677,8 +677,8 @@ class LandFacesTests(TestCase):
                 patch_rows(mask, self.grid.bounds, self.grid),
             )
             with open_grid(root / 'parent', self.grid) as parent:
-                scoped_components(self.grid, sources, parent, root / 'scoped-land')
-            with ComponentGrid(root / 'scoped-land', self.grid) as g:
+                scoped_components(self.grid, sources, parent, root / 'scoped-dry-land')
+            with ComponentGrid(root / 'scoped-dry-land', self.grid) as g:
                 self.assertIsNone(g.component_id_at_cell(120, 88))
                 self.assertIsNone(g.component_id_at_cell(124, 88))
                 west = g.component_id_at_cell(123, 88)
@@ -702,8 +702,8 @@ class LandFacesTests(TestCase):
                 args[0]['physical']['inland_water'], pin_file(water)['sha256']
             )
             self.assertEqual(
-                args[0]['physical']['coast.zip'],
-                pin_file(root / 'components' / 'coast.zip')['sha256'],
+                args[0]['physical']['landmass.zip'],
+                pin_file(root / 'components' / 'landmass.zip')['sha256'],
             )
             result = execute_rule(self.context, rule, root / 'empty', root / 'dry-cut')
             with open_grid(result['directory'], self.grid) as owned:

@@ -33,7 +33,15 @@ The physical build joins the original coastline polygons into landmasses, then s
 
 The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. A window with one polygon reuses the mask directly. With multiple polygons the builder draws the smaller pieces and tests the remaining cell centres against the most complex polygon. When clipping shifts a shoreline past a land cell’s centre, the builder uses the closest piece with positive area inside that cell. A tie or a missing piece stops the build. Connections between polygons always come from their original geometry.
 
-All divisions reuse three files under `components/`. The two tile archives, `coast.zip` and `land.zip`, store local map cell runs and the intervals where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. `tiles.npz` locates the original coastline features and Parquet rows in the shared source cache. Rebuild the physical grid once if those files are missing.
+All divisions reuse three files under `components/`.
+
+| File | Contents |
+| --- | --- |
+| `landmass.zip` | Connected landmasses before subtracting inland water. |
+| `dry-land.zip` | Connected pieces of dry land after subtracting inland water. |
+| `source-index.npz` | Locations of the original coastline features and inland-water Parquet rows for each tile in the shared source cache. |
+
+Both archives store local component IDs as runs of map cells and record where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
 
 The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. It checks the joined dry land against the physical grid. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
 

@@ -1,4 +1,4 @@
-"""Cut continuous coastal landmasses before assigning dry map cells."""
+"""Cut continuous landmasses before assigning dry map cells."""
 
 from collections.abc import Sequence
 from contextlib import ExitStack, closing
@@ -25,7 +25,9 @@ from worldatlas.map_build.inputs.configuration import (
 )
 from worldatlas.map_build.physical.components import write_component_grid
 from worldatlas.map_build.physical.land_tiles import (
-    INDEX,
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
     TILE_SIDE,
     LandSources,
     save_tile,
@@ -44,7 +46,7 @@ from worldatlas.source_assets.pins import R2ObjectPin
 
 
 def resolve_sources(
-    physical: Path, pins: RunFilePins, resources: ExitStack, *, dry: bool
+    physical: Path, pins: RunFilePins, resources: ExitStack, *, dry_land: bool
 ) -> LandSources:
     """Resolve the shared polygon index and the raw files it addresses.
 
@@ -69,9 +71,9 @@ def resolve_sources(
             if not Path(file["path"]).exists():
                 cache.acquire(request["land_config"]["land"][i]["files"][j])
         checked_files(layer, pins)
-    index = physical / 'components' / INDEX
-    if not dry:
-        return LandSources(index, settings['land'], None)
+    source_index = physical / 'components' / SOURCE_INDEX
+    if not dry_land:
+        return LandSources(source_index, settings['land'], None)
     pins.verify([report["inland_water"]])
     config: InlandWaterSettings[R2ObjectPin] = read_json(report["inland_water"]["path"])
 
@@ -83,7 +85,7 @@ def resolve_sources(
         """
         return cache.acquire(config['files'][shard])
 
-    return LandSources(index, settings['land'], water_file)
+    return LandSources(source_index, settings['land'], water_file)
 
 
 def _parent_area(parent: RowRunGrid, window: Window) -> BaseGeometry:
@@ -257,7 +259,7 @@ def _coastal_terminals(
     """
     result = []
     boundaries = shp.STRtree(lines)
-    with np.load(sources.index_path) as index:
+    with np.load(sources.source_index) as index:
         for line in lines:
             if line.is_closed:
                 result.append(line)
@@ -280,12 +282,12 @@ def _coastal_terminals(
                     continue
                 polygons, _ = sources.polygons(index[key])
                 tree = shp.STRtree(polygons)
-                coast = shp.union_all(tree.geometries[tree.query(link)])
+                landmass = shp.union_all(tree.geometries[tree.query(link)])
                 if (
-                    coast.contains(shp.Point(xy))
-                    and coast.disjoint(shp.Point(centre))
+                    landmass.contains(shp.Point(xy))
+                    and landmass.disjoint(shp.Point(centre))
                     and link.intersection(line).equals(shp.Point(xy))
-                    and isinstance(link.intersection(coast.boundary), shp.Point)
+                    and isinstance(link.intersection(landmass.boundary), shp.Point)
                 ):
                     if i == 0:
                         points.insert(0, centre)
@@ -305,7 +307,7 @@ def cut_landmasses(
     *,
     components: Path,
 ) -> None:
-    """Build connected face runs for the coastal footprints cut by this rule.
+    """Build connected face runs for the landmasses cut by this rule.
 
     Landmasses extend across inland water. The final claim still filters
     these faces by the selected landmasses and eligible dry map cells.
@@ -377,10 +379,10 @@ def _render_faces(
 ) -> None:
     """Clip the source polygons, process each tile, then stitch open edges."""
     windows = list(Window(*grid.bounds).tiles(TILE_SIDE))
-    name = 'land' if sources.water is not None else 'coast'
+    archive_name = DRY_LAND_ARCHIVE if sources.water is not None else LANDMASS_ARCHIVE
     with (
-        np.load(sources.index_path) as index,
-        ZipFile(sources.index_path.with_name(f'{name}.zip')) as archive,
+        np.load(sources.source_index) as index,
+        ZipFile(sources.source_index.with_name(archive_name)) as archive,
         task_scratch(directory) as scratch,
     ):
         tiles = scratch / 'tiles'
@@ -454,7 +456,7 @@ def label_faces(
     for entity, x, y in labels:
         face = faces.component_id_at_cell(x, y)
         if face is None:
-            raise ValueError(f'land label {x},{y} is outside the coastal footprint')
+            raise ValueError(f'land label {x},{y} is outside the landmass')
         if owners.setdefault(face, entity) != entity:
             raise ValueError(f'conflicting land labels on the same face at {x},{y}')
     return owners
