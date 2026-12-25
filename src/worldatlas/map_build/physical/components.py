@@ -1,4 +1,4 @@
-"""Save physical dry land and coastal landmass IDs in the component grid format."""
+"""Save physical dry-land and landmass IDs in the component grid format."""
 
 from collections.abc import Iterator
 from functools import partial
@@ -18,11 +18,13 @@ from worldatlas.map_build.execution.runtime import RunLock, task_scratch
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.map_build.physical.land_tiles import (
-    INDEX,
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
     TILE_SIDE,
     LandMasks,
     LandSources,
-    index_tiles,
+    index_tile_sources,
     render_tiles,
 )
 from worldatlas.map_build.physical.land_topology import Borders, TileGraph, Window
@@ -31,11 +33,11 @@ from worldatlas.shared.files import FilePin
 
 def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
     """Store each tile once in stable order, independent of process scheduling."""
-    for name in ('land', 'coast'):
-        with ZipFile(destination / f'{name}.zip', 'w') as archive:
+    for name in (DRY_LAND_ARCHIVE, LANDMASS_ARCHIVE):
+        with ZipFile(destination / name, 'w') as archive:
             for key in sorted(keys):
                 check_cancelled()
-                path = scratch / f'{name}-{key}.npz'
+                path = scratch / f'{Path(name).stem}-{key}.npz'
                 archive.writestr(ZipInfo(f'{key}.npz'), path.read_bytes())
                 path.unlink()
 
@@ -147,7 +149,7 @@ def build(
     timing: Timing,
     lock: RunLock,
 ) -> None:
-    """Build one reusable polygon identity for every land sample.
+    """Build reusable dry-land and landmass components for the physical grid.
 
     Args:
         grid: Native physical grid.
@@ -162,11 +164,11 @@ def build(
     """
     with task_scratch(destination) as scratch:
         destination.mkdir()
-        sources = LandSources(destination / INDEX, layers, water.__getitem__)
-        keys = index_tiles(
+        sources = LandSources(destination / SOURCE_INDEX, layers, water.__getitem__)
+        keys = index_tile_sources(
             grid,
             scratch,
-            sources.index_path,
+            sources.source_index,
             layers,
             water,
             batch_size,
@@ -209,7 +211,10 @@ def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
     """
     # Check the joined rows directly. The physical build need not write a
     # second, worldwide component grid just to compare the two land masks.
-    with ZipFile(directory / 'land.zip') as archive, open_grid(physical, grid) as cells:
+    with (
+        ZipFile(directory / DRY_LAND_ARCHIVE) as archive,
+        open_grid(physical, grid) as cells,
+    ):
         keys = [int(Path(name).stem) for name in archive.namelist()]
         strips = _strips(grid, archive, None, keys)
         empty = np.empty((0, 4), dtype=np.uint32)
