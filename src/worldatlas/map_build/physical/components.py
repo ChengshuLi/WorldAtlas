@@ -138,7 +138,7 @@ def build(
     timing: Timing,
     lock: RunLock,
     *,
-    dry_cells: int,
+    landmass_cells: int,
 ) -> None:
     """Build reusable dry-land and landmass components for the physical grid.
 
@@ -152,10 +152,10 @@ def build(
         workers: Maximum simultaneous overlay processes.
         timing: Physical build journal.
         lock: Held build lock.
-        dry_cells: Expected dry cell count from physical composition.
+        landmass_cells: Cell count from the coastline raster before subtracting water.
 
     Raises:
-        ValueError: The tile index omitted dry map cells.
+        ValueError: The tile index omitted landmass cells.
     """
     with task_scratch(destination) as scratch:
         destination.mkdir()
@@ -179,10 +179,10 @@ def build(
             totals = run_processes(jobs, workers, timing, run_lock=lock)
         else:
             totals = [job(timing) for job in jobs]
-        # Each tile matched its mask cell for cell. Check the total as well
-        # so a missing tile cannot pass by being absent from every worker.
-        if sum(totals) != dry_cells:
-            raise ValueError("component tiles do not cover all dry cells")
+        # Every dry cell belongs to a landmass. Counting before subtracting
+        # water also catches omitted tiles that contain no dry cells.
+        if sum(totals) != landmass_cells:
+            raise ValueError("component tiles do not cover all landmass cells")
         pack_tiles(scratch, keys, destination)
 
 
