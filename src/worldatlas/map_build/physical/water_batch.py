@@ -341,16 +341,7 @@ def _draw_water_tiles(
         height = min(tile, grid.height - y)
         values = band.ReadAsArray(x, y, width, height, buf_type=gdal.GDT_Byte)
         target = gdal_array.OpenArray(values)
-        if target is None or target.SetGeoTransform(
-            (
-                grid.west + x * grid.step,
-                grid.step,
-                0,
-                grid.north - y * grid.step,
-                0,
-                -grid.step,
-            )
-        ):
+        if target is None or target.SetGeoTransform(grid.geotransform(x, y)):
             raise ValueError('GDAL tile transform failed')
         if srs is not None:
             target.SetSpatialRef(srs)

@@ -20,7 +20,7 @@ The WGS84 distance functions return metres. `geodesic_distance()` measures betwe
 
 ### Pass shapes to GDAL
 
-`geometry_layer()` takes an Arrow array with one shape per element. Each shape is stored as bytes in a standard format called Well-Known Binary (WKB). Each shape becomes a feature in a temporary in-memory layer. Keep the returned dataset alive while using its layer. Watershed imports use this for river lines, and physical map building uses it for water polygons. [GDAL layer helper](ogr.py)
+`geometry_layer()` takes an Arrow array with one shape per element. Each shape is stored as bytes in a standard format called Well-Known Binary (WKB). Each shape becomes a feature in a temporary in-memory layer. Keep the returned dataset alive while using its layer. Watershed imports use this for river lines. Map builds use the same writer for masks and pass polygon IDs when each feature needs a distinct raster label. [GDAL layer helper](ogr.py)
 
 ## Code and tests
 

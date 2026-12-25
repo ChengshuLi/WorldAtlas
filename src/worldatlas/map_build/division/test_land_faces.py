@@ -11,7 +11,7 @@ import numpy as np
 import shapely as shp
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.partition import split_grid_line
 from worldatlas.map_build.core.rle import open_grid
@@ -40,7 +40,7 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tile_sources,
     save_tile,
 )
-from worldatlas.map_build.physical.land_topology import Borders, Window, land_tile
+from worldatlas.map_build.physical.land_topology import Borders, LandTile
 from worldatlas.shared.files import pin_file
 
 
@@ -57,10 +57,10 @@ class LandFacesTests(TestCase):
         # A river cuts a single landmass in two, plus a separate islet.
         self.land = land = [shp.box(-60, -4, -44, 6), shp.box(-42, -2, -41, -1)]
         river = shp.box(-56, -5, -55, 7)
-        self.tile = tile = Window(*grid.bounds)
+        self.tile = tile = grid.bounds
         for name, holes in (('landmass', []), ('dry-land', [river])):
-            labels, count, borders = land_tile(
-                grid, tile, shp.STRtree(land), shp.STRtree(holes)
+            labels, count, borders = LandTile(grid, tile, shp.STRtree(land)).components(
+                shp.STRtree(holes)
             )
             save_tile(root / f'{name}-0.npz', labels, count, borders)
         (root / 'components').mkdir()
@@ -102,7 +102,9 @@ class LandFacesTests(TestCase):
             )
         )
         self.sources = LandSources(
-            root / 'components' / SOURCE_INDEX, json.loads(settings.read_text())['land'], None
+            root / 'components' / SOURCE_INDEX,
+            json.loads(settings.read_text())['land'],
+            None,
         )
         self.timing = timing = Timing(root / 'timing.jsonl')
         self.addCleanup(timing.close)
@@ -191,16 +193,21 @@ class LandFacesTests(TestCase):
         geo = json.loads(source.read_text())
         geo['features'][0]['geometry'] = shp.geometry.mapping(triangle)
         source.write_text(json.dumps(geo))
-        labels, count, edges = land_tile(
-            self.grid, self.tile, shp.STRtree([triangle, self.land[1]]), shp.STRtree([])
-        )
+        labels, count, edges = LandTile(
+            self.grid, self.tile, shp.STRtree([triangle, self.land[1]])
+        ).components(None)
         self.assertTrue(labels[82, 42])
         save_tile(self.root / '0.npz', labels, count, edges)
         with ZipFile(self.root / 'components/landmass.zip', 'w') as archive:
             archive.write(self.root / '0.npz', '0.npz')
         line = feature(shp.LineString([(-139, -40), (-130, 84)]))
         cut_landmasses(
-            self.grid, self.sources, None, [line], [], self.root / 'faces',
+            self.grid,
+            self.sources,
+            None,
+            [line],
+            [],
+            self.root / 'faces',
             components=self.root / 'components',
         )
         with ComponentGrid(self.root / 'faces', self.grid) as faces:
@@ -258,9 +265,9 @@ class LandFacesTests(TestCase):
         # the lake, leaving a connection across the top of the landmass.
         river = shp.box(-56, -5, -55, 7)
         lake = shp.box(-60, 5, -44, 6)
-        labels, count, edges = land_tile(
-            self.grid, self.tile, shp.STRtree(self.land), shp.STRtree([river, lake])
-        )
+        labels, count, edges = LandTile(
+            self.grid, self.tile, shp.STRtree(self.land)
+        ).components(shp.STRtree([river, lake]))
         save_tile(self.root / "0.npz", labels, count, edges)
         with ZipFile(self.root / "components/dry-land.zip", "w") as archive:
             archive.write(self.root / "0.npz", "0.npz")
@@ -283,7 +290,7 @@ class LandFacesTests(TestCase):
             )
 
     def test_parent_mask_keeps_both_banks_only_inside_parent(self):
-        tile = Window(120, 126, 85, 87)
+        tile = GridWindow(120, 126, 85, 87)
         # A narrow river separates components 1 and 2 without a water cell.
         labels = np.array([[1, 1, 2, 0, 3, 3], [1, 0, 2, 0, 0, 3]])
         save_tile(self.root / '7.npz', labels, 3, Borders([], [], [], []))
@@ -304,7 +311,12 @@ class LandFacesTests(TestCase):
     def test_scope_polygon_can_extend_the_cut_beyond_the_coast(self):
         area = feature(shp.box(-64, 0, -59, 3))
         cut_landmasses(
-            self.grid, self.sources, None, [], [area], self.root / 'extended',
+            self.grid,
+            self.sources,
+            None,
+            [],
+            [area],
+            self.root / 'extended',
             components=self.root / 'components',
         )
         with ComponentGrid(self.root / 'extended', self.grid) as faces:
@@ -330,11 +342,11 @@ class LandFacesTests(TestCase):
             self.assertEqual(shp.get_num_geometries(land), 1)
             self.assertEqual(shp.get_num_geometries(clipped), 2)
             self.assertTrue(
-                _parent_area(parent, Window(120, 123, 85, 90)).equals(
+                _parent_area(parent, GridWindow(120, 123, 85, 90)).equals(
                     shp.box(-60, 0, -57, 5)
                 )
             )
-            self.assertTrue(_parent_area(parent, Window(140, 150, 85, 90)).is_empty)
+            self.assertTrue(_parent_area(parent, GridWindow(140, 150, 85, 90)).is_empty)
             sources = self.context.land_sources(dry_land=False)
             scoped_components(self.grid, sources, parent, root / 'scoped')
             cut_landmasses(
@@ -464,7 +476,7 @@ class LandFacesTests(TestCase):
                 _validate_operation_requirements(bad, bad['features'], bad['targets'])
 
     def test_cut_through_cell_centres_keeps_west_and_south_when_reversed(self):
-        window = Window(100, 115, 95, 108)
+        window = GridWindow(100, 115, 95, 108)
         coast = shp.STRtree([shp.box(-81, -21, -60, -1)])
         for line, same, other in [
             ([(-71.5, -3), (-71.5, -21)], (3, 7), (3, 9)),
@@ -472,8 +484,8 @@ class LandFacesTests(TestCase):
         ]:
             for endpoints in (line, line[::-1]):
                 cut = LandCut(np.array([shp.LineString(endpoints)]), [], self.root)
-                labels, count, _ = land_tile(
-                    self.grid, window, coast, shp.STRtree([]), cut=cut
+                labels, count, _ = LandTile(self.grid, window, coast).components(
+                    None, cut=cut
                 )
                 self.assertEqual(count, 2)
                 self.assertEqual(labels[3, 8], labels[same])
@@ -484,11 +496,13 @@ class LandFacesTests(TestCase):
         for start, end in [(-53, -28), (-32, -147), (-2, -177)]:
             points = [(start, 90), (end, -85)]
             for left in [0, 32]:
-                window = Window(left, 256, 0, 175)
+                window = GridWindow(left, 256, 0, 175)
                 for path in [points, points[::-1]]:
                     line = shp.LineString(path)
-                    labels, count, _ = land_tile(
-                        self.grid, window, shp.STRtree([land]), shp.STRtree([]),
+                    labels, count, _ = LandTile(
+                        self.grid, window, shp.STRtree([land])
+                    ).components(
+                        None,
                         cut=LandCut(np.array([line]), [], self.root),
                     )
                     self.assertEqual(count, 2)
@@ -501,12 +515,14 @@ class LandFacesTests(TestCase):
                     np.testing.assert_array_equal(labels[y, x] == labels[1, 1], west)
 
     def test_centre_at_junction_stays_within_the_nearest_faces(self):
-        window = Window(170, 190, 80, 100)
+        window = GridWindow(170, 190, 80, 100)
         # The diagonal meets a vertical boundary at (0.5, 0.5). Nearby
         # cuts limit how far south and west the selected face extends.
         paths = [
-            [(-10, -10), (10, 10)], [(0.5, 0.5), (0.5, -10)],
-            [(-10, 0.4), (10, 0.4)], [(0.3, -10), (0.3, 10)],
+            [(-10, -10), (10, 10)],
+            [(0.5, 0.5), (0.5, -10)],
+            [(-10, 0.4), (10, 0.4)],
+            [(0.3, -10), (0.3, 10)],
         ]
         cut = LandCut(shp.linestrings(paths), [], self.root)
         land = shp.box(-9, -9, 9, 9)
@@ -523,11 +539,8 @@ class LandFacesTests(TestCase):
         )
         # A cut just to the west of the bridge must not disconnect the bridge itself.
         lines = np.asarray([shp.LineString([(-59.1, -1), (-59.1, 6)])])
-        labels, _, _ = land_tile(
-            self.grid,
-            self.tile,
-            shp.STRtree([land]),
-            shp.STRtree([]),
+        labels, _, _ = LandTile(self.grid, self.tile, shp.STRtree([land])).components(
+            None,
             cut=LandCut(lines, [], self.root),
         )
         self.assertEqual(labels[88, 121], labels[88, 134])
@@ -564,8 +577,8 @@ class LandFacesTests(TestCase):
             self.lock,
         )
         for name, holes in [('dry-land', waters), ('landmass', [])]:
-            result = land_tile(
-                grid, self.tile, shp.STRtree(self.land), shp.STRtree(holes)
+            result = LandTile(grid, self.tile, shp.STRtree(self.land)).components(
+                shp.STRtree(holes)
             )
             save_tile(bins / f'{name}-0.npz', *result)
         pack_tiles(bins, [0], root / 'components')

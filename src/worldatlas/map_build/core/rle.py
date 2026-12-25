@@ -34,6 +34,20 @@ def concatenate_uint32_parts(parts: Sequence[np.ndarray]) -> np.ndarray:
     return np.concatenate(parts, dtype=np.uint32)
 
 
+def dense_run_ends(values: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Find runs of equal values in a two-dimensional grid block.
+
+    Returns:
+        Row and exclusive end column for every run in row-major order.
+    """
+    last = np.empty(values.shape, dtype=bool)
+    last[:, -1] = True
+    np.not_equal(values[:, :-1], values[:, 1:], out=last[:, :-1])
+    # Scan contiguous bytes and calculate coordinates only at run ends.
+    rows, columns = np.unravel_index(np.flatnonzero(last), last.shape)
+    return rows, columns + 1
+
+
 def merge_adjacent_runs(
     ends: np.ndarray, codes: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
