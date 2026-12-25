@@ -108,15 +108,13 @@ def _rasterize(
     return raster.ReadAsArray()
 
 
-def sample_polygons(
-    parts: np.ndarray, grid: Grid, tile: GridWindow, offset: int
-) -> np.ndarray:
+def sample_polygons(parts: np.ndarray, grid: Grid, tile: GridWindow) -> np.ndarray:
     """Rasterize polygon IDs in one nonwrapping grid window.
 
     Returns:
-        A row by column array of one-based IDs plus offset, with zero outside.
+        A row by column array of one-based IDs, with zero outside.
     """
-    ids = pa.array(np.arange(len(parts), dtype=np.int32) + (offset + 1))
+    ids = pa.array(np.arange(1, len(parts) + 1, dtype=np.int32))
     source, layer = geometry_layer(
         pa.array(shp.to_wkb(parts), type=pa.binary()), _crs84(), ids=ids
     )

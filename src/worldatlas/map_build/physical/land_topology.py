@@ -199,7 +199,7 @@ def _restore_cells(
 
 
 def _masked_labels(
-    parts: np.ndarray, grid: Grid, tile: GridWindow, offset: int, mask: np.ndarray
+    parts: np.ndarray, grid: Grid, tile: GridWindow, mask: np.ndarray
 ) -> np.ndarray:
     """Keep the physical mask authoritative when labelling clipped polygons.
 
@@ -210,11 +210,11 @@ def _masked_labels(
         ValueError: A dry cell missed by rasterization has no unique local piece.
     """
     if len(parts) == 1:
-        return mask.astype(np.int32) * (offset + 1)
+        return mask.astype(np.int32)
     # Drawing a complex polygon with thousands of holes is expensive in
     # GDAL. Test the remaining centres against that polygon in one batch.
     largest = int(shp.get_num_coordinates(parts).argmax())
-    labels = sample_polygons(np.delete(parts, largest), grid, tile, 0)
+    labels = sample_polygons(np.delete(parts, largest), grid, tile)
     labels[labels > largest] += 1
     labels[mask == 0] = 0
     rows, cols = np.nonzero((labels == 0) & (mask != 0))
@@ -223,7 +223,6 @@ def _masked_labels(
     )
     labels[rows[inside], cols[inside]] = largest + 1
     _restore_cells(labels, parts, grid, tile, rows[~inside], cols[~inside])
-    labels[mask != 0] += offset
     return labels
 
 
@@ -251,7 +250,7 @@ class LandTile:
         self,
         water: shp.STRtree | None,
         *,
-        mask: np.ndarray | None = None,
+        mask: np.ndarray,
     ) -> tuple[np.ndarray, int, Borders]:
         """Join connected pieces across windows, optionally subtracting water.
 
@@ -272,24 +271,21 @@ class LandTile:
             for tile, box, land in self._pieces:
                 surface = land
                 if water is not None:
-                    inland = _coverage(
-                        water, box, masked_land=land if mask is not None else None
-                    )
+                    inland = _coverage(water, box, masked_land=land)
                     if not inland.is_empty:
                         surface = land.difference(inland)
-                parts = shp.get_parts(surface)
-                parts = parts[shp.area(parts) > 0]
-                if not len(parts):
-                    continue
                 x, r, y, b = tile
                 region = np.s_[
                     y - window.top : b - window.top, x - window.left : r - window.left
                 ]
-                labels[region] = (
-                    sample_polygons(parts, grid, tile, graph.count)
-                    if mask is None
-                    else _masked_labels(parts, grid, tile, graph.count, mask[region])
-                )
-                graph.add(tile, len(parts), _contacts(parts, box))
+                parts = shp.get_parts(surface)
+                parts = parts[shp.area(parts) > 0]
+                if not len(parts):
+                    continue
+                contacts = _contacts(parts, box)
+                local = _masked_labels(parts, grid, tile, mask[region])
+                graph.add(tile, len(parts), contacts)
+                # Apply the same offset to cell and edge IDs. Zero stays water.
+                np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)
         groups, borders = graph.resolve()
         return groups[labels], int(groups.max()), borders
