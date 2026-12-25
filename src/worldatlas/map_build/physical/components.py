@@ -14,7 +14,7 @@ from worldatlas.map_build.core.rle import RowRunIndex, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunLock, task_scratch
-from worldatlas.map_build.execution.timing import TaskTiming, Timing
+from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.map_build.physical.land_tiles import (
     DRY_LAND_ARCHIVE,
@@ -127,23 +127,6 @@ def write_component_grid(
     write_row_index(directory, grid.height, index.first_row, index.offsets)
 
 
-def _render(
-    grid: Grid,
-    scratch: Path,
-    sources: LandSources,
-    masks: LandMasks,
-    keys: list[int],
-    timing: TaskTiming,
-) -> int:
-    """Render one worker's tiles under a single journal interval.
-
-    Returns:
-        Number of dry map cells in this disjoint set of tiles.
-    """
-    with timing.measure('physical', f'land-tiles/{keys[0]}'):
-        return render_tiles(grid, scratch, sources, keys, masks)
-
-
 def build(
     grid: Grid,
     destination: Path,
@@ -188,18 +171,14 @@ def build(
             workers,
             lock,
         )
-        if workers > 1 and len(keys) > 1:
-            totals = run_processes(
-                [
-                    partial(_render, grid, scratch, sources, masks, keys[i::workers])
-                    for i in range(min(workers, len(keys)))
-                ],
-                workers,
-                timing,
-                run_lock=lock,
-            )
+        jobs = [
+            partial(render_tiles, grid, scratch, sources, keys[i::workers], masks)
+            for i in range(min(workers, len(keys)))
+        ]
+        if len(jobs) > 1:
+            totals = run_processes(jobs, workers, timing, run_lock=lock)
         else:
-            totals = [render_tiles(grid, scratch, sources, keys, masks)]
+            totals = [job(timing) for job in jobs]
         # Each tile matched its mask cell for cell. Check the total as well
         # so a missing tile cannot pass by being absent from every worker.
         if sum(totals) != dry_cells:
