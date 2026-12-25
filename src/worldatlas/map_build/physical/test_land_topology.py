@@ -30,6 +30,7 @@ from worldatlas.map_build.physical.land_topology import (
     LandTile,
 )
 from worldatlas.map_build.physical.sources import create_mask
+from worldatlas.map_build.test_support import physical_mask
 from worldatlas.shared.files import pin_file
 
 
@@ -37,9 +38,10 @@ class LandTopologyTests(unittest.TestCase):
     grid = Grid(360, 180, 1)
 
     def sample(self, land, water=()):
+        mask = physical_mask(self.grid, self.grid.bounds, land, water)
         labels, _, _ = LandTile(
             self.grid, self.grid.bounds, shp.STRtree(land)
-        ).components(shp.STRtree(water))
+        ).components(shp.STRtree(water), mask=mask)
         return labels
 
     def test_mask_preserves_the_island_inside_a_lake_and_the_unsampled_bridge(self):
@@ -48,16 +50,16 @@ class LandTopologyTests(unittest.TestCase):
         neck = shp.box(-57, -55.2, 81, -55.1)
         island = shp.box(-64, -54, -62, -51)
         lake = shp.box(-65, -57, -60, -49).difference(island)
-        tile = LandTile(self.grid, self.grid.bounds, shp.STRtree([west, neck, east]))
-        water = shp.STRtree([lake])
-        expected, count, edges = tile.components(water)
-        mask = (expected != 0).astype(np.uint8)
-        labels, total, borders = tile.components(water, mask=mask)
-        landmass, total_landmasses, _ = tile.components(None)
+        land = [west, neck, east]
+        tile = LandTile(self.grid, self.grid.bounds, shp.STRtree(land))
+        mask = physical_mask(self.grid, self.grid.bounds, land, [lake])
+        labels, total, _ = tile.components(shp.STRtree([lake]), mask=mask)
+        coast = physical_mask(self.grid, self.grid.bounds, land)
+        landmass, total_landmasses, _ = tile.components(None, mask=coast)
         self.assertEqual(total_landmasses, 1)
         self.assertEqual(landmass[142, 117], landmass[144, 261])
-        self.assertEqual((total, borders), (count, edges))
-        np.testing.assert_array_equal(labels, expected)
+        self.assertEqual(total, 2)
+        np.testing.assert_array_equal(labels != 0, mask)
         self.assertEqual(labels[144, 121], labels[144, 261])
         self.assertNotEqual(labels[142, 117], labels[144, 261])
         self.assertGreater(labels[142, 117], 0)
@@ -70,8 +72,7 @@ class LandTopologyTests(unittest.TestCase):
         island = shp.Polygon([(-152, -87), (-153, -76), (-147, -78)])
         river = shp.Polygon([(-156, -82), (-145, -81), (-145, -72), (-156, -72)])
         window = self.grid.bounds
-        mask = self.sample([other, island]) != 0
-        mask &= self.sample([river]) == 0
+        mask = physical_mask(self.grid, window, [other, island], [river])
         self.assertTrue(mask[172, 30])
         labels, _, _ = LandTile(
             self.grid, window, shp.STRtree([other, island])
@@ -87,10 +88,10 @@ class LandTopologyTests(unittest.TestCase):
         window = GridWindow(180, 181, 89, 90)
         west = shp.box(0, 0, 0.5, 1)
         east = shp.box(0.85, 0.25, 0.95, 0.75)
-        mask = self.sample([west, east])[89:90, 180:181] != 0
+        mask = physical_mask(self.grid, window, [west, east])
         self.assertTrue(mask[0, 0])
-        for parts, expected in [([west, east], 8), ([east, west], 9)]:
-            labels = _masked_labels(np.array(parts), self.grid, window, 7, mask)
+        for parts, expected in [([west, east], 1), ([east, west], 2)]:
+            labels = _masked_labels(np.array(parts), self.grid, window, mask)
             self.assertEqual(labels.tolist(), [[expected]])
 
     def test_unresolved_mask_cell_requires_one_local_polygon(self):
@@ -100,14 +101,14 @@ class LandTopologyTests(unittest.TestCase):
         touches = shp.box(1, 0, 2, 1)
         mask = np.ones((1, 1), dtype=bool)
         # Only area overlap counts. Touching the side does not qualify.
-        labels = _masked_labels(np.array([left, touches]), self.grid, window, 7, mask)
-        self.assertEqual(labels.tolist(), [[8]])
+        labels = _masked_labels(np.array([left, touches]), self.grid, window, mask)
+        self.assertEqual(labels.tolist(), [[1]])
         # Roundoff can move the original edge just past the centre.
         near = shp.box(0, 0, np.nextafter(0.5, 0), 1)
-        labels = _masked_labels(np.array([near, right]), self.grid, window, 7, mask)
-        self.assertEqual(labels.tolist(), [[8]])
+        labels = _masked_labels(np.array([near, right]), self.grid, window, mask)
+        self.assertEqual(labels.tolist(), [[1]])
         with self.assertRaisesRegex(ValueError, 'unique land polygon at cell 180,89'):
-            _masked_labels(np.array([left, right]), self.grid, window, 7, mask)
+            _masked_labels(np.array([left, right]), self.grid, window, mask)
 
     def test_completely_submerged_land_has_no_dry_component(self):
         land = shp.box(-50, -5, -45, 5)
@@ -303,12 +304,10 @@ class LandTopologyTests(unittest.TestCase):
 
         def make_mask(name, water):
             raster = root / f'{name}.tif'
-            labels, _, _ = LandTile(
-                grid, grid.bounds, shp.STRtree(features)
-            ).components(shp.STRtree(water))
+            mask = physical_mask(grid, grid.bounds, features, water)
             with create_mask(raster, grid) as dataset:
-                dataset.GetRasterBand(1).WriteArray((labels != 0).astype(np.uint8))
-            return pin_file(raster), int(np.count_nonzero(labels))
+                dataset.GetRasterBand(1).WriteArray(mask.astype(np.uint8))
+            return pin_file(raster), int(np.count_nonzero(mask))
 
         dry, dry_cells = make_mask("dry-land", [shp.box(-177.01, 88, -177, 90)])
         landmass, _ = make_mask("landmass", [])

@@ -191,29 +191,24 @@ class LandCut:
         )
 
     def __call__(
-        self, land: BaseGeometry, grid: Grid, tile: GridWindow, offset: int
-    ) -> tuple[np.ndarray, Borders, np.ndarray]:
+        self, land: BaseGeometry, grid: Grid, tile: GridWindow
+    ) -> tuple[np.ndarray, Borders, np.ndarray] | None:
         """Cut the footprint and sample its faces with the grid's tie rule.
 
         Returns:
-            Face polygons, open edge intervals and offset labels for this window.
+            Face polygons, open edge intervals and local labels, or None if
+            the window needs no cut.
         """
         box = tile.polygon(grid)
         lines = self.lines.geometries[self.lines.query(box)]
         if not len(lines):
-            parts = shp.get_parts(land)
-            parts = parts[shp.area(parts) > 0]
-            return (
-                parts,
-                polygon_contacts(parts, box),
-                sample_polygons(parts, grid, tile, offset),
-            )
+            return None
         cuts = shp.union_all(lines)
         outline = land.boundary
         network = shp.union(outline, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
         parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
-        labels = sample_polygons(parts, grid, tile, offset)
+        labels = sample_polygons(parts, grid, tile)
         # GDAL can assign an exact centre hit to the last polygon drawn.
         # Use the original segment and the same south-then-west tie rule
         # as grid cuts, independently of polygon order and clipping.
@@ -227,7 +222,7 @@ class LandCut:
             south = _first_interval(edges, (lon, lat), (lon, box.bounds[1]))
             west = _first_interval(edges, (lon, south), (box.bounds[0], south))
             (face,) = np.flatnonzero(shp.contains_xy(parts, west, south))
-            labels[y - tile.top, x - tile.left] = offset + 1 + face
+            labels[y - tile.top, x - tile.left] = face + 1
         return parts, _open_edges(parts, box, cuts), labels
 
 

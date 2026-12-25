@@ -176,7 +176,6 @@ def _restore_cells(
     tile: GridWindow,
     rows: np.ndarray,
     cols: np.ndarray,
-    offset: int = 0,
 ) -> None:
     """Restore missing local labels in place using the physical cell centres.
 
@@ -196,11 +195,11 @@ def _restore_cells(
         candidates = ids[distances == distances.min(initial=np.inf)]
         if len(candidates) != 1:
             raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
-        labels[row, col] = offset + 1 + candidates[0]
+        labels[row, col] = candidates[0] + 1
 
 
 def _masked_labels(
-    parts: np.ndarray, grid: Grid, tile: GridWindow, offset: int, mask: np.ndarray
+    parts: np.ndarray, grid: Grid, tile: GridWindow, mask: np.ndarray
 ) -> np.ndarray:
     """Keep the physical mask authoritative when labelling clipped polygons.
 
@@ -211,11 +210,11 @@ def _masked_labels(
         ValueError: A dry cell missed by rasterization has no unique local piece.
     """
     if len(parts) == 1:
-        return mask.astype(np.int32) * (offset + 1)
+        return mask.astype(np.int32)
     # Drawing a complex polygon with thousands of holes is expensive in
     # GDAL. Test the remaining centres against that polygon in one batch.
     largest = int(shp.get_num_coordinates(parts).argmax())
-    labels = sample_polygons(np.delete(parts, largest), grid, tile, 0)
+    labels = sample_polygons(np.delete(parts, largest), grid, tile)
     labels[labels > largest] += 1
     labels[mask == 0] = 0
     rows, cols = np.nonzero((labels == 0) & (mask != 0))
@@ -224,7 +223,6 @@ def _masked_labels(
     )
     labels[rows[inside], cols[inside]] = largest + 1
     _restore_cells(labels, parts, grid, tile, rows[~inside], cols[~inside])
-    labels[mask != 0] += offset
     return labels
 
 
@@ -252,10 +250,10 @@ class LandTile:
         self,
         water: shp.STRtree | None,
         *,
-        mask: np.ndarray | None = None,
+        mask: np.ndarray,
         cut: Callable[
-            [BaseGeometry, Grid, GridWindow, int],
-            tuple[np.ndarray, Borders, np.ndarray],
+            [BaseGeometry, Grid, GridWindow],
+            tuple[np.ndarray, Borders, np.ndarray] | None,
         ]
         | None = None,
     ) -> tuple[np.ndarray, int, Borders]:
@@ -265,7 +263,8 @@ class LandTile:
             water: Inland-water polygons for dry land, or None for landmasses.
             mask: Physical cells to preserve, by row and column. Cuts can add
                 scope polygons but cannot remove these cells.
-            cut: Optional partition of a window into labelled geographic faces.
+            cut: Optional partition into labelled faces. A window without a
+                dividing line uses the ordinary physical polygons.
 
         Returns:
             Local polygon IDs by row and column, component count including
@@ -283,7 +282,7 @@ class LandTile:
                     inland = _coverage(
                         water,
                         box,
-                        masked_land=land if mask is not None and cut is None else None,
+                        masked_land=land if cut is None else None,
                     )
                     if not inland.is_empty:
                         surface = land.difference(inland)
@@ -291,29 +290,22 @@ class LandTile:
                 region = np.s_[
                     y - window.top : b - window.top, x - window.left : r - window.left
                 ]
-                if cut is None:
+                faces = cut(surface, grid, tile) if cut is not None else None
+                if faces is None:
                     parts = shp.get_parts(surface)
                     parts = parts[shp.area(parts) > 0]
                     if not len(parts):
                         continue
                     contacts = polygon_contacts(parts, box)
-                    local = (
-                        sample_polygons(parts, grid, tile, graph.count)
-                        if mask is None
-                        else _masked_labels(
-                            parts, grid, tile, graph.count, mask[region]
-                        )
-                    )
+                    local = _masked_labels(parts, grid, tile, mask[region])
                 else:
-                    parts, contacts, local = cut(surface, grid, tile, graph.count)
-                    if mask is not None:
-                        # Noding a shoreline can round it past a land centre.
-                        local[mask[region] == 0] = 0
-                        rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
-                        _restore_cells(
-                            local, parts, grid, tile, rows, cols, graph.count
-                        )
-                labels[region] = local
+                    parts, contacts, local = faces
+                    # Noding a shoreline can round it past a land centre.
+                    local[mask[region] == 0] = 0
+                    rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
+                    _restore_cells(local, parts, grid, tile, rows, cols)
                 graph.add(tile, len(parts), contacts)
+                # Apply the same offset to cell and edge IDs. Zero stays water.
+                np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)
         groups, borders = graph.resolve()
         return groups[labels], int(groups.max()), borders
