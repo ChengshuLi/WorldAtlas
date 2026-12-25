@@ -157,7 +157,6 @@ def run(
         Report with selected layer counts, the grid, and the land raster's SHA-256.
     """
     width, height = grid.width, grid.height
-    west, north, step = grid.west, grid.north, grid.step
     specs = settings['land']
     if not specs:
         raise ValueError('nonempty explicitly pinned land inputs required')
@@ -178,11 +177,10 @@ def run(
                 'free disk below configured reserve; partial output left in place'
             )
         row_count = min(strip_rows, height - first_row)
-        top = north - first_row * step
         strip_raster = gdal.GetDriverByName('MEM').Create(
             '', width, row_count, 1, gdal.GDT_Byte
         )
-        strip_raster.SetGeoTransform((west, step, 0, top, 0, -step))
+        strip_raster.SetGeoTransform(grid.geotransform(0, first_row))
         for source in layers:
             _rasterize_strip(strip_raster, source, strip)
         values = strip_raster.ReadAsArray()

@@ -107,10 +107,10 @@ def _crossings(
         yield row, edge, remainder
 
 
-def diagonal_centres(
+def segment_centres(
     endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
 ) -> Iterator[tuple[int, int]]:
-    """Find cell centres lying exactly on diagonal segments before clipping.
+    """Find cell centres lying exactly on source segments before clipping.
 
     Args:
         endpoints: Pairs of WGS84 endpoints, shape (N, 2, 2).
@@ -123,13 +123,19 @@ def diagonal_centres(
     left, right, top, bottom = bounds
     west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
     for a, b in endpoints:
-        if a[0] == b[0] or a[1] == b[1]:
-            continue
         x0, y0, x1, y1, scale = _scaled_segment(
             ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
             ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
         )
         half = scale // 2
+        if y0 == y1:
+            row, remainder = divmod(y0 - half, scale)
+            if remainder == 0 and top <= row < bottom:
+                first = max(left, (min(x0, x1) + half - 1) // scale)
+                stop = min(right, (max(x0, x1) + half) // scale)
+                for column in range(first, stop):
+                    yield column, row
+            continue
         first = max(top, (min(y0, y1) + half - 1) // scale)
         stop = min(bottom, (max(y0, y1) + half) // scale)
         for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
@@ -153,10 +159,10 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
     points = [line.coords[0]]
     for a, b in pairwise(line.coords):
         shift = longitude_shift(a[0], b[0])
-        if shift:
+        if shift and a[1] != b[1]:
             # Keep the original endpoint precision in the adjacent grid copy.
             end = (Fraction(b[0]) + shift, b[1])
-            hits = diagonal_centres(
+            hits = segment_centres(
                 np.asarray([[a, end]]),
                 grid,
                 (-grid.width, 2 * grid.width, 0, grid.height),

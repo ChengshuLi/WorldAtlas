@@ -27,7 +27,7 @@ from worldatlas.map_build.division.nearest_rules import (
     nearest_land,
 )
 from worldatlas.map_build.division.scope import Scope, selected
-from worldatlas.map_build.division.shores import ShoreGeometry, _reference_spans
+from worldatlas.map_build.division.shores import ShoreGeometry, _label_shore_spans
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.component_builder import build_components
 from worldatlas.map_build.test_support import open_test_scope_grids
@@ -88,13 +88,24 @@ class ScopeRows(unittest.TestCase):
             np.testing.assert_array_equal(actual, expected)
 
     def test_reference_shore_changes_component_within_a_single_owner(self):
-        shores = np.array([[2, 8, 11], [10, 13, 12]], dtype=np.uint32)
-        components = np.array([[1, 3, 0], [3, 6, 7], [6, 9, 2], [10, 13, 7]], dtype=np.uint32)
-        result = _reference_spans(shores, components, components[:, 2] == 7)
-        self.assertEqual(result.tolist(), [[3, 6, 11], [10, 13, 12]])
+        components = np.array(
+            [[1, 3, 0], [3, 6, 7], [6, 9, 2], [10, 13, 7]], dtype=np.uint32
+        )
+
+        def labelled():
+            return _label_shore_spans(
+                np.array([2, 10], dtype=np.uint32),
+                np.array([8, 13], dtype=np.uint32),
+                np.array([9, 13], dtype=np.uint32),
+                np.array([11, 12], dtype=np.uint32),
+                np.empty(0, dtype=np.uint32),
+                (components, components[:, 2] == 7),
+            )
+
+        self.assertEqual(labelled().tolist(), [[3, 6, 11], [10, 13, 12]])
         components[2, 0] = 7
         with self.assertRaisesRegex(ValueError, "outside parent land components"):
-            _reference_spans(shores, components, components[:, 2] == 7)
+            labelled()
 
     def test_no_components_match_an_empty_selection(self):
         self.assertEqual(selected(np.array([5, 6]), []).tolist(), [False, False])

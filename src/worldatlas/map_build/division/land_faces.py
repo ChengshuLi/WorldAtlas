@@ -11,9 +11,9 @@ import shapely as shp
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.geometry import PolygonRasterizer
-from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.partition import diagonal_centres, split_grid_line
+from worldatlas.map_build.core.geometry import PolygonRasterizer, sample_polygons
+from worldatlas.map_build.core.grid import Grid, GridWindow
+from worldatlas.map_build.core.partition import segment_centres, split_grid_line
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled
@@ -34,10 +34,8 @@ from worldatlas.map_build.physical.land_tiles import (
 )
 from worldatlas.map_build.physical.land_topology import (
     Borders,
-    Window,
-    land_tile,
+    LandTile,
     polygon_contacts,
-    sample_polygons,
 )
 from worldatlas.map_build.physical.sources import checked_files
 from worldatlas.shared.files import FilePin, read_json
@@ -88,7 +86,7 @@ def resolve_sources(
     return LandSources(source_index, settings['land'], water_file)
 
 
-def _parent_area(parent: RowRunGrid, window: Window) -> BaseGeometry:
+def _parent_area(parent: RowRunGrid, window: GridWindow) -> BaseGeometry:
     """Clip to the inherited footprint, retaining paths through water cells.
 
     Returns:
@@ -193,7 +191,7 @@ class LandCut:
         )
 
     def __call__(
-        self, land: BaseGeometry, grid: Grid, tile: Window, offset: int
+        self, land: BaseGeometry, grid: Grid, tile: GridWindow, offset: int
     ) -> tuple[np.ndarray, Borders, np.ndarray]:
         """Cut the footprint and sample its faces with the grid's tie rule.
 
@@ -216,11 +214,11 @@ class LandCut:
         polygons = shp.get_parts(shp.polygonize([network]))
         parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
         labels = sample_polygons(parts, grid, tile, offset)
-        # GDAL fills horizontal and vertical edges consistently. For diagonals,
-        # clipping can round an exact centre crossing to either side. Use the
-        # original segment and the same south-then-west convention as grid cuts.
+        # GDAL can assign an exact centre hit to the last polygon drawn.
+        # Use the original segment and the same south-then-west tie rule
+        # as grid cuts, independently of polygon order and clipping.
         endpoints = shp.get_coordinates(lines).reshape(-1, 2, 2)
-        hits = set(diagonal_centres(endpoints, grid, tile))
+        hits = set(segment_centres(endpoints, grid, tile))
         edges = [outline, *lines]
         for x, y in hits:
             lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
@@ -339,7 +337,7 @@ def scoped_components(
 def _parent_land_mask(
     archive: ZipFile,
     key: int | None,
-    tile: Window,
+    tile: GridWindow,
     parent: RowRunGrid | None,
     expansion: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -378,7 +376,7 @@ def _render_faces(
     cut: LandCut | None = None,
 ) -> None:
     """Clip the source polygons, process each tile, then stitch open edges."""
-    windows = list(Window(*grid.bounds).tiles(TILE_SIDE))
+    windows = list(grid.bounds.tiles(TILE_SIDE))
     archive_name = DRY_LAND_ARCHIVE if sources.water is not None else LANDMASS_ARCHIVE
     with (
         np.load(sources.source_index) as index,
@@ -429,8 +427,8 @@ def _render_faces(
             land = _parent_land_mask(
                 archive, k if str(k) in index else None, tile, parent, expansion
             )
-            result = land_tile(
-                grid, tile, shp.STRtree(shapes), holes, mask=land, cut=cut
+            result = LandTile(grid, tile, shp.STRtree(shapes)).components(
+                holes, mask=land, cut=cut
             )
             patches[k] = tiles / f'{k}.npz'
             save_tile(patches[k], *result)

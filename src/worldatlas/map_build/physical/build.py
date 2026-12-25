@@ -253,7 +253,8 @@ class PhysicalBuild:
             )
 
             union_config, water_mask = self._merge_water(water_config, shards)
-            compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
+            compose_config, composed = self._compose_grid(land_mask, water_mask)
+            output_checksums = composed['output_sha256']
             component_directory = self.output / 'components'
             masks = LandMasks(
                 FilePin(
@@ -278,9 +279,7 @@ class PhysicalBuild:
                     self.water_workers,
                     self.timing,
                     self.run_lock,
-                )
-                components.verify_coverage(
-                    self.grid, component_directory, self.output / 'physical'
+                    dry_cells=composed['candidate_dry_cells'],
                 )
 
             self._run_task(
@@ -291,7 +290,6 @@ class PhysicalBuild:
                     land_config,
                     water_config,
                     *masks,
-                    *self.files.row_streams(self.output / 'physical'),
                 ],
                 includes_downloads=True,
             )
@@ -510,7 +508,7 @@ class PhysicalBuild:
 
     def _compose_grid(
         self, land_mask: FilePin, water_mask: FilePin
-    ) -> tuple[FilePin, dict[str, str]]:
+    ) -> tuple[FilePin, composition.CompositionReport]:
         """Subtract the inland-water mask from the land mask.
 
         Args:
@@ -518,7 +516,7 @@ class PhysicalBuild:
             water_mask: Path and SHA-256 of the combined inland-water raster.
 
         Returns:
-            The composition settings pin and the grid checksums by filename.
+            The settings pin and the report with grid checksums and dry cell count.
         """
         compose_config = save_or_verify_settings(
             self.config_directory / 'compose.json',
@@ -549,7 +547,7 @@ class PhysicalBuild:
             physical_directory,
             inputs=[compose_config, land_mask, water_mask],
         )
-        return compose_config, report['output_sha256']
+        return compose_config, report
 
     def _write_report(
         self,

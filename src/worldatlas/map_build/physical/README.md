@@ -43,7 +43,7 @@ All divisions reuse three files under `components/`.
 
 Both archives store local component IDs as runs of map cells and record where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
 
-The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. It checks the joined dry land against the physical grid. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
+The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The dry cell total must also match the full physical grid so the index cannot skip a tile containing dry land. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
 
 ### Checkpoints and outputs
 
@@ -67,7 +67,7 @@ R2 uses the normal boto3 credential chain, with credentials outside the code. Th
 | `union.py` | Combine all water shards into one water mask. |
 | `land_tiles.py` | Index original records and save local polygon connectivity. |
 | `land_topology.py` | Subtract water and join polygon interiors across tile edges. |
-| `components.py` | Join tile edges, assign connected IDs and verify physical coverage. |
+| `components.py` | Join tile edges, assign connected IDs and check coverage. |
 | `composition.py` | Subtract inland water from land and write the physical grid. |
 | `build.py` | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
 

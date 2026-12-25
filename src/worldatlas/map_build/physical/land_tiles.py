@@ -1,7 +1,7 @@
 """Index original coastline and water records once for every division."""
 
 import gzip
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
 from functools import partial
 from itertools import batched, pairwise
@@ -13,14 +13,16 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely as shp
+from osgeo import ogr
 
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import dense_run_ends
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
-from worldatlas.map_build.physical.land_topology import Borders, Window, land_tile
+from worldatlas.map_build.physical.land_topology import Borders, LandTile
 from worldatlas.map_build.physical.sources import open_coastline_layer, open_mask
 from worldatlas.map_build.physical.water import classify_water_subtypes
 from worldatlas.shared.files import FilePin
@@ -29,6 +31,15 @@ TILE_SIDE = 1024
 DRY_LAND_ARCHIVE = 'dry-land.zip'
 LANDMASS_ARCHIVE = 'landmass.zip'
 SOURCE_INDEX = 'source-index.npz'
+
+
+def _coastline(features: Iterable[ogr.Feature]) -> np.ndarray:
+    """Decode a batch of selected coastline features.
+
+    Returns:
+        Land polygons in source order.
+    """
+    return shp.from_wkb([bytes(f.GetGeometryRef().ExportToWkb()) for f in features])
 
 
 class LandSources(NamedTuple):
@@ -63,29 +74,19 @@ class LandSources(NamedTuple):
                 ids = addresses[start:end, 2]
                 if file == 0:
                     dataset, layer = open_coastline_layer(self.coastline[group])
-                    coastline.append(
-                        shp.from_wkb(
-                            [
-                                bytes(f.GetGeometryRef().ExportToWkb())
-                                for f in map(layer.GetFeature, ids.tolist())
-                            ]
-                        )
-                    )
+                    coastline.append(_coastline(map(layer.GetFeature, ids.tolist())))
                 elif self.water is not None:
                     if file not in shards:
                         shards[file] = opened.enter_context(
                             pq.ParquetFile(self.water(file - 1))
                         )
-                    geometry = (
+                    selected = (
                         shards[file]
                         .read_row_group(group, columns=['geometry'], use_threads=False)
                         .column(0)
+                        .take(pa.array(ids))
                     )
-                    water.append(
-                        shp.from_wkb(
-                            geometry.take(pa.array(ids)).to_numpy(zero_copy_only=False)
-                        )
-                    )
+                    water.append(shp.from_wkb(selected.to_numpy(zero_copy_only=False)))
         return np.concatenate(coastline), shp.STRtree(np.concatenate(water))
 
 
@@ -102,13 +103,7 @@ def _records(
             dataset, layer = open_coastline_layer(spec)
             for batch in batched(layer, batch_size):
                 ids = np.array([f.GetFID() for f in batch])
-                yield (
-                    group,
-                    ids,
-                    shp.from_wkb(
-                        [bytes(f.GetGeometryRef().ExportToWkb()) for f in batch]
-                    ),
-                )
+                yield group, ids, _coastline(batch)
         return
     with pq.ParquetFile(source) as parquet:
         for group in range(parquet.num_row_groups):
@@ -145,7 +140,7 @@ def _index_source(
     directory = scratch / str(file)
     directory.mkdir()
     with timing.measure('physical', f'index-source/{file}'):
-        tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
+        tiles = list(grid.bounds.tiles(TILE_SIDE))
         index = shp.STRtree([tile.polygon(grid) for tile in tiles])
         counts: dict[int, int] = {}
         for group, ids, shapes in _records(source, batch_size):
@@ -227,9 +222,17 @@ class LandMasks(NamedTuple):
 
 def render_tiles(
     grid: Grid, directory: Path, sources: LandSources, keys: list[int], masks: LandMasks
-) -> None:
-    """Save the connectivity and edge intervals of each assigned tile."""
-    tiles = list(Window(*grid.bounds).tiles(TILE_SIDE))
+) -> int:
+    """Save the connectivity and edge intervals of each assigned tile.
+
+    Returns:
+        Number of dry cells covered by these tiles.
+
+    Raises:
+        ValueError: A tile differs from the corresponding physical mask.
+    """
+    dry_cells = 0
+    tiles = list(grid.bounds.tiles(TILE_SIDE))
     files = RunFilePins()
     with (
         np.load(sources.source_index) as index,
@@ -239,24 +242,29 @@ def render_tiles(
         for key in keys:
             check_cancelled()
             polygons, water = sources.polygons(index[str(key)])
-            coastline = shp.STRtree(polygons)
+            tile = LandTile(grid, tiles[key], shp.STRtree(polygons))
             x, r, y, b = tiles[key]
             for archive, holes, raster in [
                 (DRY_LAND_ARCHIVE, water, dry_land),
-                (LANDMASS_ARCHIVE, shp.STRtree([]), landmass),
+                (LANDMASS_ARCHIVE, None, landmass),
             ]:
                 mask = raster.ReadAsArray(x, y, r - x, b - y)
                 # Each GDAL block belongs to just one tile.
                 raster.FlushCache()
-                labels, count, borders = land_tile(
-                    grid, tiles[key], coastline, holes, mask=mask
-                )
+                labels, count, borders = tile.components(holes, mask=mask)
+                if not np.array_equal(labels != 0, mask):
+                    raise ValueError(
+                        f"{archive} differs from the physical mask in tile {key}"
+                    )
+                if raster is dry_land:
+                    dry_cells += int(np.count_nonzero(mask))
                 save_tile(
                     directory / f'{Path(archive).stem}-{key}.npz',
                     labels,
                     count,
                     borders,
                 )
+    return dry_cells
 
 
 def _tile_runs(labels: np.ndarray) -> np.ndarray:
@@ -265,12 +273,10 @@ def _tile_runs(labels: np.ndarray) -> np.ndarray:
     Returns:
         Four arrays of row, start, exclusive end and nonzero local ID.
     """
-    changes = np.empty_like(labels, dtype=bool)
-    changes[:, 0] = True
-    changes[:, 1:] = labels[:, 1:] != labels[:, :-1]
-    y, x = np.unravel_index(np.flatnonzero(changes), changes.shape)
-    stop = np.where(np.diff(y, append=-1) != 0, labels.shape[1], np.roll(x, -1))
-    code = labels[y, x]
+    y, stop = dense_run_ends(labels)
+    x = np.roll(stop, 1)
+    x[x == labels.shape[1]] = 0
+    code = labels[y, stop - 1]
     keep = code != 0
     return np.stack((y[keep], x[keep], stop[keep], code[keep])).astype('<u4')
 
