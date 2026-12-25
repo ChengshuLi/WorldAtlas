@@ -41,6 +41,7 @@ from worldatlas.map_build.physical.land_tiles import (
     save_tile,
 )
 from worldatlas.map_build.physical.land_topology import Borders, LandTile
+from worldatlas.map_build.test_support import physical_mask
 from worldatlas.shared.files import pin_file
 
 
@@ -60,7 +61,7 @@ class LandFacesTests(TestCase):
         self.tile = tile = grid.bounds
         for name, holes in (('landmass', []), ('dry-land', [river])):
             labels, count, borders = LandTile(grid, tile, shp.STRtree(land)).components(
-                shp.STRtree(holes)
+                shp.STRtree(holes), mask=physical_mask(grid, tile, land, holes)
             )
             save_tile(root / f'{name}-0.npz', labels, count, borders)
         (root / 'components').mkdir()
@@ -193,9 +194,10 @@ class LandFacesTests(TestCase):
         geo = json.loads(source.read_text())
         geo['features'][0]['geometry'] = shp.geometry.mapping(triangle)
         source.write_text(json.dumps(geo))
+        land = [triangle, self.land[1]]
         labels, count, edges = LandTile(
-            self.grid, self.tile, shp.STRtree([triangle, self.land[1]])
-        ).components(None)
+            self.grid, self.tile, shp.STRtree(land)
+        ).components(None, mask=physical_mask(self.grid, self.tile, land))
         self.assertTrue(labels[82, 42])
         save_tile(self.root / '0.npz', labels, count, edges)
         with ZipFile(self.root / 'components/landmass.zip', 'w') as archive:
@@ -246,7 +248,7 @@ class LandFacesTests(TestCase):
         for points in (path, path[::-1]):
             lines = split_grid_line(shp.LineString(points), self.grid)
             cut = LandCut(np.array(lines), [], self.root)
-            _, _, labels = cut(land, self.grid, self.tile, 0)
+            _, _, labels = cut(land, self.grid, self.tile)
             # The segment slopes east going north. Immediately south of the
             # centre is the eastern face, even when the path is reversed.
             self.assertEqual(labels[89, 0], labels[89, 1])
@@ -267,7 +269,10 @@ class LandFacesTests(TestCase):
         lake = shp.box(-60, 5, -44, 6)
         labels, count, edges = LandTile(
             self.grid, self.tile, shp.STRtree(self.land)
-        ).components(shp.STRtree([river, lake]))
+        ).components(
+            shp.STRtree([river, lake]),
+            mask=physical_mask(self.grid, self.tile, self.land, [river, lake]),
+        )
         save_tile(self.root / "0.npz", labels, count, edges)
         with ZipFile(self.root / "components/dry-land.zip", "w") as archive:
             archive.write(self.root / "0.npz", "0.npz")
@@ -431,7 +436,7 @@ class LandFacesTests(TestCase):
         )
         adjusted = _coastal_terminals(self.grid, junction, sources)
         np.testing.assert_array_equal(adjusted, junction)
-        faces, _, _ = LandCut(adjusted, [], bins)(coast, self.grid, self.tile, 0)
+        faces, _, _ = LandCut(adjusted, [], bins)(coast, self.grid, self.tile)
         self.assertEqual(len(faces), 3)
         loop = shp.LineString([(0.2, 1), (-1, 2), (-1, 1), (0.2, 1)])
         self.assertEqual(
@@ -485,7 +490,9 @@ class LandFacesTests(TestCase):
             for endpoints in (line, line[::-1]):
                 cut = LandCut(np.array([shp.LineString(endpoints)]), [], self.root)
                 labels, count, _ = LandTile(self.grid, window, coast).components(
-                    None, cut=cut
+                    None,
+                    mask=physical_mask(self.grid, window, coast.geometries),
+                    cut=cut,
                 )
                 self.assertEqual(count, 2)
                 self.assertEqual(labels[3, 8], labels[same])
@@ -503,6 +510,7 @@ class LandFacesTests(TestCase):
                         self.grid, window, shp.STRtree([land])
                     ).components(
                         None,
+                        mask=physical_mask(self.grid, window, [land]),
                         cut=LandCut(np.array([line]), [], self.root),
                     )
                     self.assertEqual(count, 2)
@@ -526,8 +534,8 @@ class LandFacesTests(TestCase):
         ]
         cut = LandCut(shp.linestrings(paths), [], self.root)
         land = shp.box(-9, -9, 9, 9)
-        parts, _, labels = cut(land, self.grid, window, 7)
-        self.assertTrue(parts[labels[9, 10] - 8].contains(shp.Point(0.48, 0.45)))
+        parts, _, labels = cut(land, self.grid, window)
+        self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(0.48, 0.45)))
 
     def test_tile_edge_with_invisible_bridge_and_closed_borders(self):
         land = shp.union_all(
@@ -541,6 +549,7 @@ class LandFacesTests(TestCase):
         lines = np.asarray([shp.LineString([(-59.1, -1), (-59.1, 6)])])
         labels, _, _ = LandTile(self.grid, self.tile, shp.STRtree([land])).components(
             None,
+            mask=physical_mask(self.grid, self.tile, [land]),
             cut=LandCut(lines, [], self.root),
         )
         self.assertEqual(labels[88, 121], labels[88, 134])
@@ -578,7 +587,8 @@ class LandFacesTests(TestCase):
         )
         for name, holes in [('dry-land', waters), ('landmass', [])]:
             result = LandTile(grid, self.tile, shp.STRtree(self.land)).components(
-                shp.STRtree(holes)
+                shp.STRtree(holes),
+                mask=physical_mask(grid, self.tile, self.land, holes),
             )
             save_tile(bins / f'{name}-0.npz', *result)
         pack_tiles(bins, [0], root / 'components')
