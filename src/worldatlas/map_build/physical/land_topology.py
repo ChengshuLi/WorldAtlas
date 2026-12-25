@@ -133,13 +133,34 @@ class TileGraph:
         )
 
 
-def _coverage(tree: shp.STRtree, box: shp.Polygon) -> BaseGeometry:
-    """Dissolve overlapping provider polygons inside a processing window.
+def _coverage(
+    tree: shp.STRtree, box: shp.Polygon, *, masked_land: BaseGeometry | None = None
+) -> BaseGeometry:
+    """Dissolve overlapping source polygons in one processing window.
+
+    Args:
+        tree: Index of validated coastline or inland-water polygons.
+        box: Processing window in degrees.
+        masked_land: Land before subtracting water, only when a separate
+            mask already determines which cell centres are dry.
 
     Returns:
-        Their union clipped to the window.
+        Clipped polygons needed to determine connectivity.
     """
     shapes = tree.geometries[tree.query(box)]
+    if masked_land is not None and len(shapes):
+        # A hole-free lake strictly inside the land cannot split it unless
+        # it touches other water. Require even its bounding box to be isolated.
+        # The physical mask still removes every water cell in the lake.
+        lakes = np.flatnonzero(
+            (shp.get_type_id(shapes) == shp.GeometryType.POLYGON)
+            & (shp.get_num_interior_rings(shapes) == 0)
+        )
+        hits, _ = tree.query(shapes[lakes])
+        isolated = lakes[np.bincount(hits, minlength=len(lakes)) == 1]
+        shp.prepare(masked_land)
+        inside = shp.contains_properly(masked_land, shapes[isolated])
+        shapes = np.delete(shapes, isolated[inside])
     clipped = shp.clip_by_rect(shapes, *box.bounds)
     # Fast rectangle clipping can produce invalid rings at a tile edge.
     invalid = ~shp.is_valid(clipped)
@@ -251,7 +272,9 @@ class LandTile:
             for tile, box, land in self._pieces:
                 surface = land
                 if water is not None:
-                    inland = _coverage(water, box)
+                    inland = _coverage(
+                        water, box, masked_land=land if mask is not None else None
+                    )
                     if not inland.is_empty:
                         surface = land.difference(inland)
                 parts = shp.get_parts(surface)

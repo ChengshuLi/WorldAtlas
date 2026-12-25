@@ -14,7 +14,7 @@ from worldatlas.map_build.core.rle import RowRunIndex, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunLock, task_scratch
-from worldatlas.map_build.execution.timing import TaskTiming, Timing
+from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.map_build.physical.land_tiles import (
     DRY_LAND_ARCHIVE,
@@ -41,32 +41,20 @@ def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
                 path.unlink()
 
 
-def _strips(
-    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int]
-) -> Iterator[np.ndarray]:
+def _strips(grid: Grid, archive: ZipFile) -> Iterator[np.ndarray]:
     """Join across tile boundaries before discarding unsampled polygons.
 
     Yields:
         A strip's runs in row-major order, with no breaks at tile borders.
     """
 
-    def tile_file(key: int) -> Path | BytesIO:
-        """Locate a tile after clipping.
-
-        Returns:
-            A local replacement if present, otherwise the shared physical tile.
-        """
-        name = f'{key}.npz'
-        if scratch is not None and (scratch / name).exists():
-            return scratch / name
-        return BytesIO(archive.read(name))
-
+    keys = [int(Path(name).stem) for name in archive.namelist()]
     world = grid.bounds
     tiles = list(world.tiles(TILE_SIDE))
     graph = TileGraph(world, wrap=True)
     for k in keys:
         check_cancelled()
-        with np.load(tile_file(k)) as saved:
+        with np.load(BytesIO(archive.read(f'{k}.npz'))) as saved:
             edges = Borders(
                 *[
                     [(a, b, int(i)) for a, b, i in saved[key].tolist()]
@@ -83,7 +71,7 @@ def _strips(
         check_cancelled()
         arrays = []
         for k in row:
-            with np.load(tile_file(k)) as saved:
+            with np.load(BytesIO(archive.read(f'{k}.npz'))) as saved:
                 tile = tiles[k]
                 runs = saved['runs']
                 runs[0] += tile.top
@@ -110,35 +98,16 @@ def _strips(
         yield runs
 
 
-def write_component_grid(
-    grid: Grid, archive: ZipFile, scratch: Path | None, keys: list[int], directory: Path
-) -> None:
-    """Join a set of tiles into one global component grid in row order."""
+def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
+    """Join the physical tiles into a component grid without reading raw sources."""
     directory.mkdir()
     offsets = np.zeros(grid.height + 1, dtype='<u4')
-    with (directory / 'runs.u32le').open('wb') as stream:
-        for runs in _strips(grid, archive, scratch, keys):
+    with ZipFile(source) as archive, (directory / 'runs.u32le').open('wb') as stream:
+        for runs in _strips(grid, archive):
             np.add.at(offsets, runs[:, 0] + 1, 1)
             runs[:, 1:].astype('<u4', copy=False).tofile(stream)
     index = RowRunIndex(0, offsets.cumsum()).trimmed()
     write_row_index(directory, grid.height, index.first_row, index.offsets)
-
-
-def _render(
-    grid: Grid,
-    scratch: Path,
-    sources: LandSources,
-    masks: LandMasks,
-    keys: list[int],
-    timing: TaskTiming,
-) -> int:
-    """Render one worker's tiles under a single journal interval.
-
-    Returns:
-        Number of dry map cells in this disjoint set of tiles.
-    """
-    with timing.measure('physical', f'land-tiles/{keys[0]}'):
-        return render_tiles(grid, scratch, sources, keys, masks)
 
 
 def build(
@@ -185,27 +154,16 @@ def build(
             workers,
             lock,
         )
-        if workers > 1 and len(keys) > 1:
-            totals = run_processes(
-                [
-                    partial(_render, grid, scratch, sources, masks, keys[i::workers])
-                    for i in range(min(workers, len(keys)))
-                ],
-                workers,
-                timing,
-                run_lock=lock,
-            )
+        jobs = [
+            partial(render_tiles, grid, scratch, sources, keys[i::workers], masks)
+            for i in range(min(workers, len(keys)))
+        ]
+        if len(jobs) > 1:
+            totals = run_processes(jobs, workers, timing, run_lock=lock)
         else:
-            totals = [render_tiles(grid, scratch, sources, keys, masks)]
+            totals = [job(timing) for job in jobs]
         # Each tile matched its mask cell for cell. Check the total as well
         # so a missing tile cannot pass by being absent from every worker.
         if sum(totals) != dry_cells:
             raise ValueError("component tiles do not cover all dry cells")
         pack_tiles(scratch, keys, destination)
-
-
-def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
-    """Join unmodified tiles without opening any raw files."""
-    with ZipFile(source) as archive:
-        keys = [int(Path(name).stem) for name in archive.namelist()]
-        write_component_grid(grid, archive, None, keys, directory)

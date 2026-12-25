@@ -140,6 +140,24 @@ class LandTopologyTests(unittest.TestCase):
         labels = self.sample([shp.box(-55, -41, -52, -38), shp.box(-52, -38, -49, -35)])
         self.assertNotEqual(labels[128, 127], labels[127, 128])
 
+    def test_only_isolated_interior_lakes_can_skip_the_connectivity_overlay(self):
+        land = shp.box(0, 0, 20, 20)
+        lake = shp.box(1, 1, 3, 3)
+        contact = shp.box(4, 1, 6, 3)
+        neighbour = shp.box(6, 3, 7, 5)
+        channel = shp.box(8, 0, 9, 20)
+        island = shp.box(10, 1, 13, 5).difference(shp.box(11, 2, 12, 3))
+        multiple = shp.MultiPolygon([shp.box(14, 1, 15, 2), island])
+        required = [contact, neighbour, channel, multiple]
+        water = shp.STRtree([lake, *required])
+        self.assertTrue(
+            _coverage(water, land, masked_land=land).equals(shp.union_all(required))
+        )
+        self.assertTrue(_coverage(water, land).covers(lake))
+        self.assertTrue(
+            _coverage(shp.STRtree([island]), land, masked_land=land).equals(island)
+        )
+
     def test_invalid_fast_clip_retries_original_geometry(self):
         box = shp.box(0, 0, 4, 4)
         source = shp.box(-1, -1, 2, 3)
@@ -202,38 +220,16 @@ class LandTopologyTests(unittest.TestCase):
         sources = LandSources(root / SOURCE_INDEX, coastline, get_file)
         with np.load(root / SOURCE_INDEX) as tiles:
             records = tiles['0']
-            _, water = sources.polygons(records)
+            coast, water = sources.polygons(records)
             self.assertEqual(list(water.geometries), [a, b])
-            _, empty = sources._replace(water=None).polygons(records)
-            self.assertEqual(len(empty), 0)
+            land_only = sources._replace(water=None)
+            for rows in (records, records[:, :1]):
+                polygons, empty = land_only.polygons(rows)
+                np.testing.assert_array_equal(polygons, coast)
+                self.assertEqual(len(empty), 0)
             # An extra scope polygon can extend into a tile without coastal land.
             polygons, empty = sources.polygons(records[:, :0])
             self.assertEqual((len(polygons), len(empty)), (0, 0))
-
-    def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
-        from zipfile import ZipFile
-
-        from worldatlas.map_build.physical.land_tiles import save_tile
-        from worldatlas.map_build.physical.land_topology import Borders
-
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        grid = Grid(4, 1, 90)
-        borders = Borders([], [], [], [])
-        for name in ('dry-land', 'landmass'):
-            save_tile(root / f'{name}-0.npz', np.ones((1, 4), np.int32), 1, borders)
-        components.pack_tiles(root, [0], root)
-        patches = root / 'changed'
-        patches.mkdir()
-        save_tile(patches / '0.npz', np.array([[1, 1, 2, 2]]), 2, borders)
-        with ZipFile(root / 'dry-land.zip') as archive:
-            components.write_component_grid(grid, archive, patches, [0], root / 'local')
-        components.write_world_grid(grid, root / 'dry-land.zip', root / 'world')
-        with (
-            ComponentGrid(root / 'local', grid) as local,
-            ComponentGrid(root / 'world', grid) as world,
-        ):
-            self.assertEqual(local.cell_counts_by_component, {0: 2, 1: 2})
-            self.assertEqual(world.cell_counts_by_component, {0: 4})
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
