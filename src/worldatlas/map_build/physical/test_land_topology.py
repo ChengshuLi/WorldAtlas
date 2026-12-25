@@ -13,8 +13,7 @@ import pyarrow.parquet as pq
 import shapely as shp
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import write_layer
+from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.execution.runtime import RunLock
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical import components
@@ -25,11 +24,10 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tile_sources,
 )
 from worldatlas.map_build.physical.land_topology import (
-    Window,
     _coverage,
     _masked_labels,
     _overlaps,
-    land_tile,
+    LandTile,
 )
 from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.shared.files import pin_file
@@ -39,9 +37,9 @@ class LandTopologyTests(unittest.TestCase):
     grid = Grid(360, 180, 1)
 
     def sample(self, land, water=()):
-        labels, _, _ = land_tile(
-            self.grid, Window(*self.grid.bounds), shp.STRtree(land), shp.STRtree(water)
-        )
+        labels, _, _ = LandTile(
+            self.grid, self.grid.bounds, shp.STRtree(land)
+        ).components(shp.STRtree(water))
         return labels
 
     def test_mask_preserves_the_island_inside_a_lake_and_the_unsampled_bridge(self):
@@ -50,15 +48,14 @@ class LandTopologyTests(unittest.TestCase):
         neck = shp.box(-57, -55.2, 81, -55.1)
         island = shp.box(-64, -54, -62, -51)
         lake = shp.box(-65, -57, -60, -49).difference(island)
-        args = (
-            self.grid,
-            Window(*self.grid.bounds),
-            shp.STRtree([west, neck, east]),
-            shp.STRtree([lake]),
-        )
-        expected, count, edges = land_tile(*args)
+        tile = LandTile(self.grid, self.grid.bounds, shp.STRtree([west, neck, east]))
+        water = shp.STRtree([lake])
+        expected, count, edges = tile.components(water)
         mask = (expected != 0).astype(np.uint8)
-        labels, total, borders = land_tile(*args, mask=mask)
+        labels, total, borders = tile.components(water, mask=mask)
+        landmass, total_landmasses, _ = tile.components(None)
+        self.assertEqual(total_landmasses, 1)
+        self.assertEqual(landmass[142, 117], landmass[144, 261])
         self.assertEqual((total, borders), (count, edges))
         np.testing.assert_array_equal(labels, expected)
         self.assertEqual(labels[144, 121], labels[144, 261])
@@ -72,14 +69,13 @@ class LandTopologyTests(unittest.TestCase):
         other = shp.Point(-158, -82).buffer(1.5)
         island = shp.Polygon([(-152, -87), (-153, -76), (-147, -78)])
         river = shp.Polygon([(-156, -82), (-145, -81), (-145, -72), (-156, -72)])
-        window = Window(*self.grid.bounds)
+        window = self.grid.bounds
         mask = self.sample([other, island]) != 0
         mask &= self.sample([river]) == 0
         self.assertTrue(mask[172, 30])
-        labels, _, _ = land_tile(
-            self.grid,
-            window,
-            shp.STRtree([other, island]),
+        labels, _, _ = LandTile(
+            self.grid, window, shp.STRtree([other, island])
+        ).components(
             shp.STRtree([river]),
             mask=mask,
         )
@@ -88,7 +84,7 @@ class LandTopologyTests(unittest.TestCase):
         self.assertNotEqual(labels[172, 30], labels[172, 22])
 
     def test_two_islands_in_one_cell_use_the_unique_shore_at_its_centre(self):
-        window = Window(180, 181, 89, 90)
+        window = GridWindow(180, 181, 89, 90)
         west = shp.box(0, 0, 0.5, 1)
         east = shp.box(0.85, 0.25, 0.95, 0.75)
         mask = self.sample([west, east])[89:90, 180:181] != 0
@@ -98,7 +94,7 @@ class LandTopologyTests(unittest.TestCase):
             self.assertEqual(labels.tolist(), [[expected]])
 
     def test_unresolved_mask_cell_requires_one_local_polygon(self):
-        window = Window(180, 181, 89, 90)
+        window = GridWindow(180, 181, 89, 90)
         left = shp.box(0, 0, 0.25, 1)
         right = shp.box(0.75, 0, 1, 1)
         touches = shp.box(1, 0, 2, 1)
@@ -194,7 +190,9 @@ class LandTopologyTests(unittest.TestCase):
         )
         timing = self.enterContext(closing(Timing(root / 'events')))
         lock = self.enterContext(closing(RunLock(root / 'lock')))
-        keys = index_tile_sources(grid, root, root / SOURCE_INDEX, coastline, [path], 1, timing, 1, lock)
+        keys = index_tile_sources(
+            grid, root, root / SOURCE_INDEX, coastline, [path], 1, timing, 1, lock
+        )
         self.assertEqual(keys, [0])
 
         def get_file(i):
@@ -236,39 +234,6 @@ class LandTopologyTests(unittest.TestCase):
         ):
             self.assertEqual(local.cell_counts_by_component, {0: 2, 1: 2})
             self.assertEqual(world.cell_counts_by_component, {0: 4})
-
-    def test_coverage_reads_consecutive_strips_and_trailing_empty_rows(self):
-        from worldatlas.map_build.physical.land_tiles import save_tile
-        from worldatlas.map_build.physical.land_topology import Borders
-
-        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        grid = Grid(2560, 1111, 360 / 2560)
-        for name in ('landmass', 'dry-land'):
-            for key in (0, 3):
-                save_tile(
-                    root / f'{name}-{key}.npz',
-                    np.ones((1, 1), np.int32),
-                    1,
-                    Borders([], [], [], []),
-                )
-        folder = root / 'components'
-        folder.mkdir()
-        components.pack_tiles(root, [0, 3], folder)
-        mask = root / 'physical'
-        write_layer(
-            mask,
-            grid,
-            (
-                (
-                    y,
-                    [(0, 1, 17), (1, grid.width, 1)]
-                    if y in (0, 1024)
-                    else [(0, grid.width, 1)],
-                )
-                for y in range(grid.height)
-            ),
-        )
-        components.verify_coverage(grid, folder, mask)
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -315,18 +280,18 @@ class LandTopologyTests(unittest.TestCase):
 
         def make_mask(name, water):
             raster = root / f'{name}.tif'
-            labels, _, _ = land_tile(
-                grid, Window(*grid.bounds), shp.STRtree(features), shp.STRtree(water)
-            )
+            labels, _, _ = LandTile(
+                grid, grid.bounds, shp.STRtree(features)
+            ).components(shp.STRtree(water))
             with create_mask(raster, grid) as dataset:
                 dataset.GetRasterBand(1).WriteArray((labels != 0).astype(np.uint8))
-            return pin_file(raster)
+            return pin_file(raster), int(np.count_nonzero(labels))
 
-        masks = LandMasks(
-            make_mask('dry-land', [shp.box(-177.01, 88, -177, 90)]), make_mask('landmass', [])
-        )
-        for n in (1, 2):
-            directory = root / str(n)
+        dry, dry_cells = make_mask("dry-land", [shp.box(-177.01, 88, -177, 90)])
+        landmass, _ = make_mask("landmass", [])
+        masks = LandMasks(dry, landmass)
+
+        def build(directory, workers=1):
             components.build(
                 grid,
                 directory,
@@ -334,10 +299,15 @@ class LandTopologyTests(unittest.TestCase):
                 [path],
                 masks,
                 1,
-                n,
+                workers,
                 timing,
                 lock,
+                dry_cells=dry_cells,
             )
+
+        for n in (1, 2):
+            directory = root / str(n)
+            build(directory, n)
             self.assertFalse((root / f'.{n}-work').exists())
             for name in ('dry-land', 'landmass'):
                 components.write_world_grid(
@@ -354,12 +324,28 @@ class LandTopologyTests(unittest.TestCase):
                     dry_land.component_id_at_cell(grid.width - 1, 1),
                 )
                 self.assertNotEqual(
-                    dry_land.component_id_at_cell(0, 1), dry_land.component_id_at_cell(45, 1)
+                    dry_land.component_id_at_cell(0, 1),
+                    dry_land.component_id_at_cell(45, 1),
                 )
-        mask = root / "water-only"
-        write_layer(mask, grid, ((y, [(0, grid.width, 1)]) for y in range(grid.height)))
-        with self.assertRaisesRegex(ValueError, "physical grid at row 0"):
-            components.verify_coverage(grid, root / "1", mask)
+
+        def missing_tile(*args):
+            return [key for key in index_tile_sources(*args) if key != 0]
+
+        # The remaining tiles match their masks but miss the first island.
+        with patch.object(components, "index_tile_sources", missing_tile):
+            with self.assertRaisesRegex(ValueError, "cover all dry cells"):
+                build(root / "missing")
+
+        # Move one dry cell to water while keeping the total unchanged.
+        original = LandTile.components
+
+        def misplaced(tile, water, **kwargs):
+            labels, count, edges = original(tile, water, **kwargs)
+            return np.roll(labels, 1, axis=1), count, edges
+
+        with patch.object(LandTile, "components", misplaced):
+            with self.assertRaisesRegex(ValueError, "physical mask in tile"):
+                build(root / "mismatch")
         for file in (root / '1').rglob('*'):
             if not file.is_file():
                 continue

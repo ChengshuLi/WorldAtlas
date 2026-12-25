@@ -10,47 +10,13 @@ from typing import NamedTuple
 
 import numpy as np
 import shapely as shp
-from osgeo import gdal, ogr, osr
+from osgeo import gdal, ogr
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.map_build.core.grid import Grid
-
-
-class Window(NamedTuple):
-    """A half-open window of global columns and rows."""
-
-    left: int
-    right: int
-    top: int
-    bottom: int
-
-    def tiles(self, side: int) -> Iterator["Window"]:
-        """Partition the window in row order.
-
-        Yields:
-            Nonoverlapping tiles clipped at the last column and row.
-        """
-        for y in range(self.top, self.bottom, side):
-            for x in range(self.left, self.right, side):
-                yield Window(
-                    x, min(x + side, self.right), y, min(y + side, self.bottom)
-                )
-
-    def polygon(self, grid: Grid) -> shp.Polygon:
-        """Calculate shared edges from global indices.
-
-        Returns:
-            Geographic rectangle of the window in degrees.
-        """
-        return shp.box(
-            grid.west + self.left * grid.step,
-            grid.north - self.bottom * grid.step,
-            grid.west + self.right * grid.step,
-            grid.north - self.top * grid.step,
-        )
-
+from worldatlas.map_build.core.geometry import sample_polygons
+from worldatlas.map_build.core.grid import Grid, GridWindow
 
 type Edge = list[tuple[float, float, int]]
 
@@ -113,18 +79,18 @@ def _overlaps(first: Edge, second: Edge) -> Iterator[tuple[int, int]]:
 class TileGraph:
     """Stitch a row-ordered stream of tiles using just the active edge intervals."""
 
-    def __init__(self, window: Window, *, wrap: bool) -> None:
+    def __init__(self, window: GridWindow, *, wrap: bool) -> None:
         """Wrap the first and last columns only for a complete longitude band."""
         self.window = window
         self.wrap = wrap
         self.count = 0
-        self.offsets: dict[Window, int] = {}
+        self.offsets: dict[GridWindow, int] = {}
         self._east: dict[tuple[int, int], Edge] = {}
         self._south: dict[tuple[int, int], Edge] = {}
         self._links: list[tuple[int, int]] = []
         self._outside = Borders([], [], [], [])
 
-    def add(self, tile: Window, count: int, edges: Borders) -> None:
+    def add(self, tile: GridWindow, count: int, edges: Borders) -> None:
         """Reserve IDs for a tile and join its west and north edges to prior tiles."""
         self.offsets[tile] = self.count
         west, south, east, north = [
@@ -182,44 +148,11 @@ def _coverage(tree: shp.STRtree, box: shp.Polygon) -> BaseGeometry:
     return shp.disjoint_subset_union_all(clipped)
 
 
-def _sample(parts: np.ndarray, grid: Grid, tile: Window, offset: int) -> np.ndarray:
-    """Burn one-based polygon IDs using the physical GDAL convention.
-
-    Returns:
-        A row by column array of offset polygon IDs with zeros for water.
-    """
-    x, r, y, b = tile
-    ref = osr.SpatialReference()
-    ref.SetFromUserInput('OGC:CRS84')
-    source = ogr.GetDriverByName('Memory').CreateDataSource('')
-    layer = source.CreateLayer('land', ref, geom_type=ogr.wkbPolygon)
-    layer.CreateField(ogr.FieldDefn('id', ogr.OFTInteger))
-    for identifier, wkb in enumerate(shp.to_wkb(parts), offset + 1):
-        feature = ogr.Feature(layer.GetLayerDefn())
-        feature.SetField('id', identifier)
-        feature.SetGeometryDirectly(ogr.CreateGeometryFromWkb(wkb))
-        layer.CreateFeature(feature)
-    raster = gdal.GetDriverByName('MEM').Create('', r - x, b - y, 1, gdal.GDT_Int32)
-    raster.SetGeoTransform(
-        (
-            grid.west + x * grid.step,
-            grid.step,
-            0,
-            grid.north - y * grid.step,
-            0,
-            -grid.step,
-        )
-    )
-    raster.SetSpatialRef(ref)
-    gdal.RasterizeLayer(raster, [1], layer, options=['ATTRIBUTE=id'])
-    return raster.ReadAsArray()
-
-
 def _restore_cells(
     labels: np.ndarray,
     parts: np.ndarray,
     grid: Grid,
-    tile: Window,
+    tile: GridWindow,
     rows: np.ndarray,
     cols: np.ndarray,
 ) -> None:
@@ -233,7 +166,7 @@ def _restore_cells(
         # An edge through the centre can move slightly during an overlay.
         # Consider only actual pieces of this cell. A second piece in the
         # same cell need not touch the centre at all.
-        cell = Window(x, x + 1, y, y + 1).polygon(grid)
+        cell = GridWindow(x, x + 1, y, y + 1).polygon(grid)
         pieces = shp.intersection(parts, cell)
         ids = np.flatnonzero(shp.area(pieces) > 0)
         centre = shp.Point(float(grid.longitude(x)), float(grid.latitude(y)))
@@ -245,7 +178,7 @@ def _restore_cells(
 
 
 def _masked_labels(
-    parts: np.ndarray, grid: Grid, tile: Window, offset: int, mask: np.ndarray
+    parts: np.ndarray, grid: Grid, tile: GridWindow, offset: int, mask: np.ndarray
 ) -> np.ndarray:
     """Keep the physical mask authoritative when labelling clipped polygons.
 
@@ -260,7 +193,7 @@ def _masked_labels(
     # Drawing a complex polygon with thousands of holes is expensive in
     # GDAL. Test the remaining centres against that polygon in one batch.
     largest = int(shp.get_num_coordinates(parts).argmax())
-    labels = _sample(np.delete(parts, largest), grid, tile, 0)
+    labels = sample_polygons(np.delete(parts, largest), grid, tile, 0)
     labels[labels > largest] += 1
     labels[mask == 0] = 0
     rows, cols = np.nonzero((labels == 0) & (mask != 0))
@@ -273,51 +206,67 @@ def _masked_labels(
     return labels
 
 
-def land_tile(
-    grid: Grid,
-    window: Window,
-    coastline: shp.STRtree,
-    water: shp.STRtree,
-    *,
-    mask: np.ndarray | None = None,
-) -> tuple[np.ndarray, int, Borders]:
-    """Subtract inland water and connect land across small overlay windows.
+class LandTile:
+    """Share the clipped landmass geometry between the two component layers."""
 
-    Args:
-        grid: Physical sample grid.
-        window: Global extent to process.
-        coastline: Index of land polygons before removing inland water.
-        water: Index of inland-water polygons selected by the physical build.
-        mask: Existing physical coverage for an uncut tile, by row and column.
+    def __init__(self, grid: Grid, window: GridWindow, coastline: shp.STRtree) -> None:
+        """Clip the original coastline once per overlay window.
 
-    Returns:
-        Local polygon IDs by row and column, component count including
-        unsampled pieces, and land intervals on the four sides.
-    """
-    graph = TileGraph(window, wrap=False)
-    labels = np.zeros(
-        (window.bottom - window.top, window.right - window.left), np.int32
-    )
-    with ogr.ExceptionMgr(), gdal.ExceptionMgr():
+        Args:
+            grid: Physical map grid.
+            window: Global columns and rows in this tile.
+            coastline: Index of land polygons before subtracting inland water.
+        """
+        self.grid = grid
+        self.window = window
+        self._pieces: list[tuple[GridWindow, shp.Polygon, BaseGeometry]] = []
         for tile in window.tiles(128):
             box = tile.polygon(grid)
             land = _coverage(coastline, box)
-            if land.is_empty:
-                continue
-            dry = land.difference(_coverage(water, box))
-            parts = shp.get_parts(dry)
-            parts = parts[shp.area(parts) > 0]
-            if not len(parts):
-                continue
-            x, r, y, b = tile
-            region = np.s_[
-                y - window.top : b - window.top, x - window.left : r - window.left
-            ]
-            labels[region] = (
-                _sample(parts, grid, tile, graph.count)
-                if mask is None
-                else _masked_labels(parts, grid, tile, graph.count, mask[region])
-            )
-            graph.add(tile, len(parts), _contacts(parts, box))
-    groups, borders = graph.resolve()
-    return groups[labels], int(groups.max()), borders
+            if not land.is_empty:
+                self._pieces.append((tile, box, land))
+
+    def components(
+        self,
+        water: shp.STRtree | None,
+        *,
+        mask: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, int, Borders]:
+        """Join connected pieces across windows, optionally subtracting water.
+
+        Args:
+            water: Inland-water polygons for dry land, or None for landmasses.
+            mask: Existing physical coverage for an uncut tile, by row and column.
+
+        Returns:
+            Local polygon IDs by row and column, component count including
+            unsampled pieces, and land intervals on the four sides.
+        """
+        grid, window = self.grid, self.window
+        graph = TileGraph(window, wrap=False)
+        labels = np.zeros(
+            (window.bottom - window.top, window.right - window.left), np.int32
+        )
+        with ogr.ExceptionMgr(), gdal.ExceptionMgr():
+            for tile, box, land in self._pieces:
+                surface = land
+                if water is not None:
+                    inland = _coverage(water, box)
+                    if not inland.is_empty:
+                        surface = land.difference(inland)
+                parts = shp.get_parts(surface)
+                parts = parts[shp.area(parts) > 0]
+                if not len(parts):
+                    continue
+                x, r, y, b = tile
+                region = np.s_[
+                    y - window.top : b - window.top, x - window.left : r - window.left
+                ]
+                labels[region] = (
+                    sample_polygons(parts, grid, tile, graph.count)
+                    if mask is None
+                    else _masked_labels(parts, grid, tile, graph.count, mask[region])
+                )
+                graph.add(tile, len(parts), _contacts(parts, box))
+        groups, borders = graph.resolve()
+        return groups[labels], int(groups.max()), borders

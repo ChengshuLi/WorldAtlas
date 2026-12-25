@@ -1,11 +1,13 @@
 """The global cell-center grid, with longitude wrapping and native row alignment."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
+from typing import NamedTuple
 
 import numpy as np
+import shapely as shp
 
 
 def column_windows(first: int, end: int, width: int) -> tuple[tuple[int, int], ...]:
@@ -25,6 +27,40 @@ def column_windows(first: int, end: int, width: int) -> tuple[tuple[int, int], .
     if stop <= width:
         return ((start, stop),)
     return ((start, width), (0, stop - width))
+
+
+class GridWindow(NamedTuple):
+    """A rectangle of map cells, excluding the right and bottom indices."""
+
+    left: int
+    right: int
+    top: int
+    bottom: int
+
+    def tiles(self, side: int) -> Iterator["GridWindow"]:
+        """Partition the window in row order.
+
+        Yields:
+            Nonoverlapping tiles clipped at the last column and row.
+        """
+        for y in range(self.top, self.bottom, side):
+            for x in range(self.left, self.right, side):
+                yield GridWindow(
+                    x, min(x + side, self.right), y, min(y + side, self.bottom)
+                )
+
+    def polygon(self, grid: "Grid") -> shp.Polygon:
+        """Calculate shared edges from global indices.
+
+        Returns:
+            Geographic rectangle of the window in degrees.
+        """
+        return shp.box(
+            grid.west + self.left * grid.step,
+            grid.north - self.bottom * grid.step,
+            grid.west + self.right * grid.step,
+            grid.north - self.top * grid.step,
+        )
 
 
 @dataclass(frozen=True)
@@ -68,13 +104,30 @@ class Grid:
             raise ValueError('expected an aligned global longitude/latitude grid')
 
     @property
-    def bounds(self) -> tuple[int, int, int, int]:
+    def bounds(self) -> GridWindow:
         """Return the full window in grid coordinates.
 
         Returns:
             (first_column, end_column, first_row, end_row). Ends are exclusive.
         """
-        return (0, self.width, 0, self.height)
+        return GridWindow(0, self.width, 0, self.height)
+
+    def geotransform(
+        self, column: int, row: int
+    ) -> tuple[float, float, int, float, int, float]:
+        """Position a raster window on the native grid.
+
+        Returns:
+            GDAL transform from the upper-left corner of the given map cell.
+        """
+        return (
+            self.west + column * self.step,
+            self.step,
+            0,
+            self.north - row * self.step,
+            0,
+            -self.step,
+        )
 
     def longitude(
         self, columns: int | Sequence[int] | np.ndarray

@@ -10,8 +10,7 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
-from worldatlas.map_build.core.rle import RowRunIndex, open_grid, write_row_index
+from worldatlas.map_build.core.rle import RowRunIndex, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunLock, task_scratch
@@ -27,7 +26,7 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tile_sources,
     render_tiles,
 )
-from worldatlas.map_build.physical.land_topology import Borders, TileGraph, Window
+from worldatlas.map_build.physical.land_topology import Borders, TileGraph
 from worldatlas.shared.files import FilePin
 
 
@@ -62,7 +61,7 @@ def _strips(
             return scratch / name
         return BytesIO(archive.read(name))
 
-    world = Window(*grid.bounds)
+    world = grid.bounds
     tiles = list(world.tiles(TILE_SIDE))
     graph = TileGraph(world, wrap=True)
     for k in keys:
@@ -132,10 +131,14 @@ def _render(
     masks: LandMasks,
     keys: list[int],
     timing: TaskTiming,
-) -> None:
-    """Give one worker a disjoint set of tiles and a single journal interval."""
+) -> int:
+    """Render one worker's tiles under a single journal interval.
+
+    Returns:
+        Number of dry map cells in this disjoint set of tiles.
+    """
     with timing.measure('physical', f'land-tiles/{keys[0]}'):
-        render_tiles(grid, scratch, sources, keys, masks)
+        return render_tiles(grid, scratch, sources, keys, masks)
 
 
 def build(
@@ -148,6 +151,8 @@ def build(
     workers: int,
     timing: Timing,
     lock: RunLock,
+    *,
+    dry_cells: int,
 ) -> None:
     """Build reusable dry-land and landmass components for the physical grid.
 
@@ -161,6 +166,10 @@ def build(
         workers: Maximum simultaneous overlay processes.
         timing: Physical build journal.
         lock: Held build lock.
+        dry_cells: Expected dry cell count from physical composition.
+
+    Raises:
+        ValueError: The tile index omitted dry map cells.
     """
     with task_scratch(destination) as scratch:
         destination.mkdir()
@@ -177,7 +186,7 @@ def build(
             lock,
         )
         if workers > 1 and len(keys) > 1:
-            run_processes(
+            totals = run_processes(
                 [
                     partial(_render, grid, scratch, sources, masks, keys[i::workers])
                     for i in range(min(workers, len(keys)))
@@ -187,7 +196,11 @@ def build(
                 run_lock=lock,
             )
         else:
-            render_tiles(grid, scratch, sources, keys, masks)
+            totals = [render_tiles(grid, scratch, sources, keys, masks)]
+        # Each tile matched its mask cell for cell. Check the total as well
+        # so a missing tile cannot pass by being absent from every worker.
+        if sum(totals) != dry_cells:
+            raise ValueError("component tiles do not cover all dry cells")
         pack_tiles(scratch, keys, destination)
 
 
@@ -196,51 +209,3 @@ def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
     with ZipFile(source) as archive:
         keys = [int(Path(name).stem) for name in archive.namelist()]
         write_component_grid(grid, archive, None, keys, directory)
-
-
-def verify_coverage(grid: Grid, directory: Path, physical: Path) -> None:
-    """Reject any disagreement between polygon sampling and the physical mask.
-
-    Args:
-        grid: Sampling grid.
-        directory: Completed component streams.
-        physical: Physical land and water rows.
-
-    Raises:
-        ValueError: Some land has no ID or a water cell has a land ID.
-    """
-    # Check the joined rows directly. The physical build need not write a
-    # second, worldwide component grid just to compare the two land masks.
-    with (
-        ZipFile(directory / DRY_LAND_ARCHIVE) as archive,
-        open_grid(physical, grid) as cells,
-    ):
-        keys = [int(Path(name).stem) for name in archive.namelist()]
-        strips = _strips(grid, archive, None, keys)
-        empty = np.empty((0, 4), dtype=np.uint32)
-        strip = next(strips, empty)
-        start = 0
-        for y in range(grid.height):
-            check_cancelled()
-            if len(strip) and start == len(strip):
-                strip = next(strips, empty)
-                start = 0
-            end = int(np.searchsorted(strip[:, 0], np.uint32(y), side='right'))
-            runs = strip[start:end, 1:3]
-            start = end
-            ends, codes = cells.row(y)
-            # Remove component breaks within a continuous row of sampled land.
-            gaps = runs[:-1, 1] != runs[1:, 0]
-            starts = np.r_[np.uint32(0), ends[:-1]]
-            dry = codes == LAND_CELL_CODE
-            if len(runs):
-                covered = runs[np.r_[True, gaps], 0]
-                stops = runs[np.r_[gaps, True], 1]
-            else:
-                covered = stops = runs[:, 0]
-            if not np.array_equal(covered, starts[dry]) or not np.array_equal(
-                stops, ends[dry]
-            ):
-                raise ValueError(
-                    f'land components differ from physical grid at row {y}'
-                )
