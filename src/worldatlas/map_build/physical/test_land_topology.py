@@ -25,8 +25,8 @@ from worldatlas.map_build.physical.land_tiles import (
 )
 from worldatlas.map_build.physical.land_topology import (
     _coverage,
-    _masked_labels,
     _overlaps,
+    label_land,
     LandTile,
 )
 from worldatlas.map_build.physical.sources import create_mask
@@ -91,24 +91,45 @@ class LandTopologyTests(unittest.TestCase):
         mask = physical_mask(self.grid, window, [west, east])
         self.assertTrue(mask[0, 0])
         for parts, expected in [([west, east], 1), ([east, west], 2)]:
-            labels = _masked_labels(np.array(parts), self.grid, window, mask)
+            labels = label_land(np.array(parts), self.grid, window, mask, {})
             self.assertEqual(labels.tolist(), [[expected]])
 
-    def test_unresolved_mask_cell_requires_one_local_polygon(self):
+    def test_shore_choice_is_independent_of_vertex_count_and_polygon_order(self):
+        # Only the east bank touches the centre. Converting both polygons to
+        # pixel coordinates can round the west bank onto that same centre.
+        window = GridWindow(178, 183, 87, 92)
+        west = shp.box(-1, -1, np.nextafter(0.5, 0), 2)
+        east = shp.box(0.5, -1, 2, 2)
+        mask = physical_mask(self.grid, window, [west, east])
+        self.assertTrue(mask[2, 2])
+        for a, b in [(shp.segmentize(west, 0.25), east), (west, shp.segmentize(east, 0.25))]:
+            for parts, expected in [([a, b], 2), ([b, a], 1)]:
+                labels = label_land(np.array(parts), self.grid, window, mask, {})
+                self.assertEqual(labels[2, 2], expected)
+
+    def test_cut_hits_only_apply_to_masked_cells(self):
+        window = GridWindow(180, 181, 89, 91)
+        parts = np.array([shp.box(0, -1, 0.5, 1), shp.box(0.5, -1, 1, 1)])
+        mask = np.array([[1], [0]], dtype=np.int8)
+        labels = label_land(parts, self.grid, window, mask, {(0, 0): 1, (1, 0): 1})
+        self.assertEqual(labels.tolist(), [[1], [0]])
+        self.assertEqual(mask.tolist(), [[1], [0]])
+
+    def test_shore_cell_requires_a_unique_nearest_local_polygon(self):
         window = GridWindow(180, 181, 89, 90)
         left = shp.box(0, 0, 0.25, 1)
         right = shp.box(0.75, 0, 1, 1)
         touches = shp.box(1, 0, 2, 1)
         mask = np.ones((1, 1), dtype=bool)
         # Only area overlap counts. Touching the side does not qualify.
-        labels = _masked_labels(np.array([left, touches]), self.grid, window, mask)
+        labels = label_land(np.array([left, touches]), self.grid, window, mask, {})
         self.assertEqual(labels.tolist(), [[1]])
         # Roundoff can move the original edge just past the centre.
         near = shp.box(0, 0, np.nextafter(0.5, 0), 1)
-        labels = _masked_labels(np.array([near, right]), self.grid, window, mask)
+        labels = label_land(np.array([near, right]), self.grid, window, mask, {})
         self.assertEqual(labels.tolist(), [[1]])
         with self.assertRaisesRegex(ValueError, 'unique land polygon at cell 180,89'):
-            _masked_labels(np.array([left, right]), self.grid, window, mask)
+            label_land(np.array([left, right]), self.grid, window, mask, {})
 
     def test_completely_submerged_land_has_no_dry_component(self):
         land = shp.box(-50, -5, -45, 5)

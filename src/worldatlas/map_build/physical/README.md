@@ -31,9 +31,13 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
-The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. A window with one polygon reuses the mask directly. With multiple polygons the builder draws the smaller pieces and tests the remaining cell centres against the most complex polygon. When clipping shifts a shoreline past a land cell’s centre, the builder uses the closest piece with positive area inside that cell. A tie or a missing piece stops the build. Connections between polygons always come from their original geometry.
+The builder indexes source files in parallel and combines the results in source order. The mask determines which cells need a polygon ID. The physical build and divisions that cut land polygons use the same procedure to assign those IDs. A window with one polygon uses the mask directly. With multiple polygons, each land cell gets one ID.
 
-All divisions reuse three files under `components/`.
+1. For a centre exactly on a dividing line inside land, use the [division tie rule](../division/README.md#how-it-works).
+2. For a centre strictly inside one piece, use that piece.
+3. A shore cell’s centre can lie on the coast or just outside it after clipping. Among the pieces covering positive area in that cell, use the one closest to its centre. A tie or a missing piece stops the build.
+
+The physical stage saves three files under `components/` alongside its `report.json`. When a division needs source polygons, it uses the cache recorded in the original physical build’s `source_directory`. Missing files can require R2 access even with `--reuse-from`.
 
 | File | Contents |
 | --- | --- |
