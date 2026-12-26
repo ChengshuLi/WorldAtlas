@@ -41,13 +41,19 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tile_sources,
     save_tile,
 )
-from worldatlas.map_build.physical.land_topology import Borders, LandTile
+from worldatlas.map_build.physical.land_topology import Borders, LandTile, label_land
 from worldatlas.map_build.test_support import physical_mask, write_test_coastline
 from worldatlas.shared.files import pin_file
 
 
 def feature(geometry):
     return dict(id="source", geometry=shp.geometry.mapping(geometry))
+
+
+def sample_cut(cut, land, grid, tile):
+    parts, contacts, ties = cut(land, grid, tile)
+    mask = physical_mask(grid, tile, [land])
+    return parts, contacts, label_land(parts, grid, tile, mask, ties)
 
 
 class LandFacesTests(TestCase):
@@ -219,7 +225,7 @@ class LandFacesTests(TestCase):
         for points in (path, path[::-1]):
             lines = split_grid_line(shp.LineString(points), self.grid)
             cut = LandCut(self.grid, np.array(lines), [], self.root)
-            _, _, labels = cut(land, self.grid, self.tile)
+            _, _, labels = sample_cut(cut, land, self.grid, self.tile)
             # The segment slopes east going north. Immediately south of the
             # centre is the eastern face, even when the path is reversed.
             self.assertEqual(labels[89, 0], labels[89, 1])
@@ -626,7 +632,7 @@ class LandFacesTests(TestCase):
                         cut = LandCut(
                             self.grid, shp.linestrings([points]), [], self.root
                         )
-                        parts, _, labels = cut(land, self.grid, window)
+                        parts, _, labels = sample_cut(cut, land, self.grid, window)
                         label = labels[9, 10]
                         self.assertGreater(label, 0)
                         self.assertTrue(parts[label - 1].contains(centre))
@@ -644,7 +650,7 @@ class LandFacesTests(TestCase):
                 b = (x + dx * grid.step, y + dy * grid.step)
                 for path in ([a, b], [b, a]):
                     cut = LandCut(grid, shp.linestrings([path]), [], self.root)
-                    parts, _, labels = cut(land, grid, window)
+                    parts, _, labels = sample_cut(cut, land, grid, window)
                     self.assertEqual(len(parts), 2)
                     self.assertNotEqual(labels[4, 5], labels[6, 5])
                     self.assertEqual(labels[5, 5], labels[6 if direction > 0 else 4, 5])
@@ -659,7 +665,7 @@ class LandFacesTests(TestCase):
         paths = [[(-9, y), (9, y)], [(-9, 0.5), (9, y)]]
         for lines in (paths, paths[::-1]):
             cut = LandCut(self.grid, shp.linestrings(lines), [], self.root)
-            parts, _, labels = cut(land, self.grid, window)
+            parts, _, labels = sample_cut(cut, land, self.grid, window)
             self.assertEqual(len(parts), 3)
             self.assertEqual(min(shp.area(parts)), 9 * (y - 0.5))
             self.assertEqual(labels[12, 10], 0)
@@ -701,7 +707,7 @@ class LandFacesTests(TestCase):
         for lines, interior in ((paths, (4, 0)), (paths[:, :, ::-1], (0, 4))):
             for ordered in (lines, lines[::-1, ::-1]):
                 cut = LandCut(self.grid, shp.linestrings(ordered), [], self.root)
-                parts, _, labels = cut(land, self.grid, window)
+                parts, _, labels = sample_cut(cut, land, self.grid, window)
                 self.assertEqual(len(parts), 3)
                 self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(interior)))
 
@@ -717,7 +723,7 @@ class LandFacesTests(TestCase):
         for lines in (paths, [p[::-1] for p in reversed(paths)]):
             cuts = np.array([shp.LineString(p) for p in lines])
             cut = LandCut(self.grid, cuts, [], self.root)
-            _, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
+            _, _, labels = sample_cut(cut, shp.box(-9, -9, 9, 9), self.grid, window)
             self.assertEqual(labels[9, 10], labels[10, 3])
             self.assertNotEqual(labels[9, 10], labels[10, 10])
 
@@ -728,7 +734,7 @@ class LandFacesTests(TestCase):
         outer = shp.box(-5, -5, 5, 0.5).exterior
         inner = shp.box(-2, -2, 2, np.nextafter(0.5, -np.inf)).exterior
         cut = LandCut(self.grid, np.array([outer, inner]), [], self.root)
-        parts, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
+        parts, _, labels = sample_cut(cut, shp.box(-9, -9, 9, 9), self.grid, window)
         self.assertEqual(len(parts), 3)
         self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(3, 0)))
 
@@ -744,7 +750,7 @@ class LandFacesTests(TestCase):
         ]
         cut = LandCut(self.grid, shp.linestrings(paths), [], self.root)
         land = shp.box(-9, -9, 9, 9)
-        parts, _, labels = cut(land, self.grid, window)
+        parts, _, labels = sample_cut(cut, land, self.grid, window)
         self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(0.48, 0.45)))
 
     def test_crossing_cuts_match_the_sides_of_the_original_lines(self):

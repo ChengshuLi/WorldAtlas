@@ -10,12 +10,10 @@ from typing import NamedTuple
 
 import numpy as np
 import shapely as shp
-from osgeo import gdal, ogr
 from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.map_build.core.geometry import sample_polygons
 from worldatlas.map_build.core.grid import Grid, GridWindow
 
 type Edge = list[tuple[float, float, int]]
@@ -28,6 +26,14 @@ class Borders(NamedTuple):
     south: Edge
     east: Edge
     north: Edge
+
+
+class CutFaces(NamedTuple):
+    """Keep each cut's polygons, open edges and exact centre decisions together."""
+
+    parts: np.ndarray
+    contacts: Borders
+    ties: dict[tuple[int, int], int]
 
 
 def polygon_contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
@@ -182,60 +188,81 @@ def _coverage(
     return shp.disjoint_subset_union_all(clipped)
 
 
-def _restore_cells(
-    labels: np.ndarray,
+def _shore_piece(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
+    """Select the closest land piece occupying area inside a shore cell.
+
+    Returns:
+        One-based polygon ID. A polygon touching only the cell edge is ineligible.
+
+    Raises:
+        ValueError: The cell has no eligible piece or no unique nearest one.
+    """
+    cell = GridWindow(x, x + 1, y, y + 1).polygon(grid)
+    pieces = shp.intersection(parts, cell)
+    ids = np.flatnonzero(shp.area(pieces) > 0)
+    centre = shp.Point(float(grid.longitude(x)), float(grid.latitude(y)))
+    distances = shp.distance(pieces[ids], centre)
+    candidates = ids[distances == distances.min(initial=np.inf)]
+    if len(candidates) != 1:
+        raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
+    return int(candidates[0]) + 1
+
+
+def label_land(
     parts: np.ndarray,
     grid: Grid,
     tile: GridWindow,
-    rows: np.ndarray,
-    cols: np.ndarray,
-) -> None:
-    """Restore missing local labels in place using the physical cell centres.
-
-    Raises:
-        ValueError: No piece covers any area in the cell or two are equally close.
-    """
-    for row, col in zip(rows, cols, strict=True):
-        x, y = tile.left + int(col), tile.top + int(row)
-        # An edge through the centre can move slightly during an overlay.
-        # Consider only actual pieces of this cell. A second piece in the
-        # same cell need not touch the centre at all.
-        cell = GridWindow(x, x + 1, y, y + 1).polygon(grid)
-        pieces = shp.intersection(parts, cell)
-        ids = np.flatnonzero(shp.area(pieces) > 0)
-        centre = shp.Point(float(grid.longitude(x)), float(grid.latitude(y)))
-        distances = shp.distance(pieces[ids], centre)
-        candidates = ids[distances == distances.min(initial=np.inf)]
-        if len(candidates) != 1:
-            raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
-        labels[row, col] = 1 + candidates[0]
-
-
-def _masked_labels(
-    parts: np.ndarray, grid: Grid, tile: GridWindow, mask: np.ndarray
+    mask: np.ndarray,
+    ties: dict[tuple[int, int], int],
 ) -> np.ndarray:
-    """Keep the physical mask authoritative when labelling clipped polygons.
+    """Assign each masked cell once, using disjoint polygon interiors.
+
+    Args:
+        parts: Land polygons, optionally partitioned by a division.
+        grid: Physical map grid.
+        tile: Global columns and rows for this window.
+        mask: Land cells by local row and column.
+        ties: One-based face IDs for exact cut hits by local row and column.
 
     Returns:
-        Local polygon IDs, with zeros outside the mask.
+        One-based polygon IDs, with zero outside the mask.
 
     Raises:
-        ValueError: A dry cell missed by rasterization has no unique local piece.
+        ValueError: A shore cell has no unique nearest piece within the cell.
     """
     if len(parts) == 1:
         return mask.astype(np.int32)
-    # Drawing a complex polygon with thousands of holes is expensive in
-    # GDAL. Test the remaining centres against that polygon in one batch.
-    largest = int(shp.get_num_coordinates(parts).argmax())
-    labels = sample_polygons(np.delete(parts, largest), grid, tile)
-    labels[labels > largest] += 1
-    labels[mask == 0] = 0
-    rows, cols = np.nonzero((labels == 0) & (mask != 0))
-    inside = shp.contains_xy(
-        parts[largest], grid.longitude(tile.left + cols), grid.latitude(tile.top + rows)
-    )
-    labels[rows[inside], cols[inside]] = largest + 1
-    _restore_cells(labels, parts, grid, tile, rows[~inside], cols[~inside])
+
+    pending = mask.astype(bool)
+    labels = np.zeros(mask.shape, dtype=np.int32)
+    for cell, face in ties.items():
+        if pending[cell]:
+            labels[cell] = face
+            pending[cell] = False
+
+    # A centre strictly inside a polygon has distance zero to that piece
+    # alone. Test these in batches, restricted to each polygon's bounds.
+    x = np.asarray(grid.longitude(np.arange(tile.left, tile.right)))
+    y = np.asarray(grid.latitude(np.arange(tile.top, tile.bottom)))
+    west, south, east, north = shp.bounds(parts).T
+    left = x.searchsorted(west)
+    right = x.searchsorted(east, side="right")
+    top = (-y).searchsorted(-north)
+    bottom = (-y).searchsorted(-south, side="right")
+    for i in np.flatnonzero((left < right) & (top < bottom)):
+        rows = slice(top[i], bottom[i])
+        cols = slice(left[i], right[i])
+        inside = shp.contains_xy(parts[i], x[cols], y[rows, None])
+        inside &= pending[rows, cols]
+        labels[rows, cols][inside] = i + 1
+        pending[rows, cols][inside] = False
+
+    # The mask includes shore cells whose centres can lie on or just
+    # outside a clipped coastline. Only these need an in-cell distance.
+    for row, col in zip(*np.nonzero(pending), strict=True):
+        labels[row, col] = _shore_piece(
+            parts, grid, tile.left + int(col), tile.top + int(row)
+        )
     return labels
 
 
@@ -266,7 +293,7 @@ class LandTile:
         mask: np.ndarray,
         cut: Callable[
             [BaseGeometry, Grid, GridWindow],
-            tuple[np.ndarray, Borders, np.ndarray] | None,
+            CutFaces | None,
         ]
         | None = None,
     ) -> tuple[np.ndarray, int, Borders]:
@@ -288,38 +315,31 @@ class LandTile:
         labels = np.zeros(
             (window.bottom - window.top, window.right - window.left), np.int32
         )
-        with ogr.ExceptionMgr(), gdal.ExceptionMgr():
-            for tile, box, land in self._pieces:
-                surface = land
-                if water is not None:
-                    inland = _coverage(water, box, masked_land=land)
-                    if not inland.is_empty:
-                        surface = land.difference(inland)
-                x, r, y, b = tile
-                region = np.s_[
-                    y - window.top : b - window.top, x - window.left : r - window.left
-                ]
-                faces = cut(surface, grid, tile) if cut is not None else None
-                if faces is None:
-                    # Both the physical build and windows away from a
-                    # dividing line use the uncut polygons.
-                    parts = polygon_parts(surface)
-                    if not len(parts):
-                        continue
-                    contacts = polygon_contacts(parts, box)
-                    local = _masked_labels(parts, grid, tile, mask[region])
-                else:
-                    # Keep the cut's labels and open edges so we don't
-                    # reconnect faces across a cut along a tile edge.
-                    parts, contacts, local = faces
-                    # Rounding a new intersection can shift the coastline
-                    # past a cell centre. The mask still decides which
-                    # cells need a label.
-                    local[mask[region] == 0] = 0
-                    rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
-                    _restore_cells(local, parts, grid, tile, rows, cols)
-                graph.add(tile, len(parts), contacts)
-                # Apply the same offset to cell and edge IDs. Zero stays water.
-                np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)
+        for tile, box, land in self._pieces:
+            surface = land
+            if water is not None:
+                inland = _coverage(water, box, masked_land=land)
+                if not inland.is_empty:
+                    surface = land.difference(inland)
+            x, r, y, b = tile
+            region = np.s_[
+                y - window.top : b - window.top, x - window.left : r - window.left
+            ]
+            faces = cut(surface, grid, tile) if cut is not None else None
+            if faces is None:
+                # Both the physical build and windows away from a
+                # dividing line use the uncut polygons.
+                parts = polygon_parts(surface)
+                if not len(parts):
+                    continue
+                contacts = polygon_contacts(parts, box)
+                ties = {}
+            else:
+                # Only open edges may connect faces across a tile boundary.
+                parts, contacts, ties = faces
+            local = label_land(parts, grid, tile, mask[region], ties)
+            graph.add(tile, len(parts), contacts)
+            # Apply the same offset to cell and edge IDs. Zero stays water.
+            np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)
         groups, borders = graph.resolve()
         return groups[labels], int(groups.max()), borders

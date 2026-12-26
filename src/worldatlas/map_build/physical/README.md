@@ -36,9 +36,11 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
-The builder indexes source files in parallel and combines the results in source order. In a window with one polygon, it uses the physical mask directly. With multiple polygons, it draws all but the most complex one and tests the remaining cell centres against that polygon.
+The builder indexes source files in parallel and combines the results in source order. The mask determines which cells need a polygon ID. The physical build and divisions that cut land polygons use the same procedure to assign those IDs. A window with one polygon uses the mask directly. With multiple polygons, each land cell gets one ID.
 
-The mask determines which cells need land labels. Clipping a polygon or [cutting a boundary](../division/README.md#how-it-works) can round a shoreline past a cell centre. If a masked land cell is left without a label, the builder chooses the piece closest to its centre among those covering positive area in that cell. A tie or a missing piece stops the build. This step assigns a label without changing the coastline or connecting separate polygons.
+1. For a centre exactly on a dividing line inside land, use the [division tie rule](../division/README.md#how-it-works).
+2. For a centre strictly inside one piece, use that piece.
+3. A shore cell’s centre can lie on the coast or just outside it after clipping. Among the pieces covering positive area in that cell, use the one closest to its centre. A tie or a missing piece stops the build.
 
 The physical stage saves three files under `components/` alongside its `report.json`. When a division needs source polygons, it uses the cache recorded in the original physical build’s `source_directory`. Missing files can require R2 access even with `--reuse-from`.
 

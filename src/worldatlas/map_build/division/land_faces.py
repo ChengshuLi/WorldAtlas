@@ -42,6 +42,7 @@ from worldatlas.map_build.physical.land_tiles import (
 )
 from worldatlas.map_build.physical.land_topology import (
     Borders,
+    CutFaces,
     LandTile,
     polygon_contacts,
     polygon_parts,
@@ -195,33 +196,6 @@ def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Bord
     return edges
 
 
-def _face_labels(parts: np.ndarray, grid: Grid, tile: GridWindow) -> np.ndarray:
-    """Test cell centres against the cut faces in geographic coordinates.
-
-    Converting a cut to pixel coordinates can round it onto a nearby
-    centre. Restrict each Shapely query to the face's bounding box.
-
-    Returns:
-        One-based polygon IDs by row and column, with zero outside land.
-        The caller resolves centres shared by multiple faces.
-    """
-    x = np.asarray(grid.longitude(np.arange(tile.left, tile.right)))
-    y = np.asarray(grid.latitude(np.arange(tile.top, tile.bottom)))
-    labels = np.zeros((len(y), len(x)), dtype=np.int32)
-    west, south, east, north = shp.bounds(parts).T
-    left = x.searchsorted(west)
-    right = x.searchsorted(east, side="right")
-    # Latitudes decrease as row numbers increase.
-    top = (-y).searchsorted(-north)
-    bottom = (-y).searchsorted(-south, side="right")
-    for i in np.flatnonzero((left < right) & (top < bottom)):
-        rows = slice(top[i], bottom[i])
-        cols = slice(left[i], right[i])
-        inside = shp.intersects_xy(parts[i], x[cols], y[rows, None])
-        labels[rows, cols][inside] = i + 1
-    return labels
-
-
 class LandCut:
     """Index the linework once and cut each small overlay window independently."""
 
@@ -246,11 +220,11 @@ class LandCut:
 
     def __call__(
         self, land: BaseGeometry, grid: Grid, tile: GridWindow
-    ) -> tuple[np.ndarray, Borders, np.ndarray] | None:
-        """Cut the footprint and sample its faces with the grid's tie rule.
+    ) -> CutFaces | None:
+        """Cut the footprint and resolve exact hits with the grid's tie rule.
 
         Returns:
-            Face polygons, open edge intervals and local labels, or None if
+            Face polygons, open edge intervals and exact ties, or None if
             the window needs no cut.
         """
         box = tile.polygon(grid)
@@ -271,17 +245,17 @@ class LandCut:
         on_coast = ~inside & shp.intersects(land, samples)
         inside[on_coast] = shp.covers(land, polygons[on_coast])
         parts = polygons[inside]
-        labels = _face_labels(parts, grid, tile)
+        ties = {}
         # Both faces cover a shared edge. Break ties independently of
         # polygon order, even when no float fits between adjacent cuts.
         for x, y in self.hits:
             if not (tile.left <= x < tile.right and tile.top <= y < tile.bottom):
                 continue
             if shp.contains_xy(land, grid.longitude(x), grid.latitude(y)):
-                labels[y - tile.top, x - tile.left] = (
+                ties[y - tile.top, x - tile.left] = (
                     face_at_centre(parts, grid, x, y) + 1
                 )
-        return parts, _open_edges(parts, box, cuts), labels
+        return CutFaces(parts, _open_edges(parts, box, cuts), ties)
 
 
 def _coastal_terminals(

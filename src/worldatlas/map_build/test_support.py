@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import shapely as shp
 
-from worldatlas.map_build.core.geometry import sample_polygons
+from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.execution.runtime import (
     RunLock,
@@ -26,9 +26,9 @@ from worldatlas.source_assets.cache import SourceCache
 
 def physical_mask(grid, window, land, water=()):
     """Rasterize land and water independently of the connectivity calculation."""
-    mask = sample_polygons(np.asarray(land), grid, window) != 0
+    mask = PolygonRasterizer(shp.GeometryCollection(land), grid).rasterize(window)[1]
     if len(water):
-        mask &= sample_polygons(np.asarray(water), grid, window) == 0
+        mask &= ~PolygonRasterizer(shp.GeometryCollection(water), grid).rasterize(window)[1]
     return mask
 
 
