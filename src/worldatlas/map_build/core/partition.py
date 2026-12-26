@@ -24,7 +24,7 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
-from worldatlas.map_build.core.grid import Grid, GridWindow
+from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
 from worldatlas.map_build.execution.control import check_cancelled
@@ -110,15 +110,12 @@ def _crossings(
         yield row, edge, remainder
 
 
-def insert_segment_centres(
-    segments: np.ndarray, grid: Grid, tile: GridWindow
-) -> set[tuple[int, int]]:
+def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, int]]:
     """Preserve hits and near misses before clipping the segments.
 
     Args:
-        segments: Tile-local array of two-point WGS84 lines, updated in place.
+        segments: Array of two-point WGS84 lines, updated in place.
         grid: Global map grid.
-        tile: Half-open column and row ranges (left, right, top, bottom).
 
     Returns:
         Unique global (column, row) pairs exactly on the input lines.
@@ -129,8 +126,8 @@ def insert_segment_centres(
     # positions round the same way on both sides of each comparison.
     candidates = np.ones(len(endpoints), dtype=bool)
     for offsets, cells in (
-        (endpoints[:, :, 0] - grid.west, np.arange(tile.left, tile.right)),
-        (grid.north - endpoints[:, :, 1], np.arange(tile.top, tile.bottom)),
+        (endpoints[:, :, 0] - grid.west, np.arange(grid.width)),
+        (grid.north - endpoints[:, :, 1], np.arange(grid.height)),
     ):
         centres = (cells + 0.5) * grid.step
         lo, hi = np.sort(offsets, axis=1).T
@@ -139,7 +136,7 @@ def insert_segment_centres(
     for i in np.flatnonzero(candidates):
         a, b = map(tuple, endpoints[i])
         interior = []
-        for point, cell in _centre_vertices(endpoints[i], grid, tile):
+        for point, cell in _centre_vertices(endpoints[i], grid, grid.bounds):
             if cell is not None:
                 hits.add(cell)
             if point == a or point == b:

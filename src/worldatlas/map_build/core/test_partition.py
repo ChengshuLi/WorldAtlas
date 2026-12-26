@@ -40,12 +40,12 @@ class ExactCrossings(unittest.TestCase):
                     [[7.5, 22.5], [7.5, 22.5]],
                 ]
             )
-            hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
+            hits = insert_segment_centres(segments, self.grid)
             self.assertEqual(hits, expected)
 
     def test_insert_centres_preserves_the_segment_and_shared_endpoints(self):
         segments = linestrings([[[30, 30], [7.5, 7.5]], [[7.5, 7.5], [0, 0]]])
-        hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
+        hits = insert_segment_centres(segments, self.grid)
         self.assertEqual(hits, {(12, 5), (13, 4)})
         self.assertEqual(list(segments[0].coords), [(30, 30), (22.5, 22.5), (7.5, 7.5)])
         self.assertEqual(list(segments[1].coords), [(7.5, 7.5), (0, 0)])

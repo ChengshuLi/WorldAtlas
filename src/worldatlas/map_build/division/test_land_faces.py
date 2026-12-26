@@ -200,7 +200,7 @@ class LandFacesTests(TestCase):
         land = shp.box(-180, -20, -160, 20)
         for points in (path, path[::-1]):
             lines = split_grid_line(shp.LineString(points), self.grid)
-            cut = LandCut(np.array(lines), [], self.root)
+            cut = LandCut(self.grid, np.array(lines), [], self.root)
             _, _, labels = cut(land, self.grid, self.tile)
             # The segment slopes east going north. Immediately south of the
             # centre is the eastern face, even when the path is reversed.
@@ -522,7 +522,7 @@ class LandFacesTests(TestCase):
         )
         adjusted = _coastal_terminals(self.grid, junction, sources)
         np.testing.assert_array_equal(adjusted, junction)
-        faces, _, _ = LandCut(adjusted, [], bins)(coast, self.grid, self.tile)
+        faces, _, _ = LandCut(self.grid, adjusted, [], bins)(coast, self.grid, self.tile)
         self.assertEqual(len(faces), 3)
         loop = shp.LineString([(0.2, 1), (-1, 2), (-1, 1), (0.2, 1)])
         self.assertEqual(
@@ -580,7 +580,7 @@ class LandFacesTests(TestCase):
             ([(-80, -8.5), (-62, -8.5)], (4, 8), (2, 8)),
         ]:
             for endpoints in (line, line[::-1]):
-                cut = LandCut(np.array([shp.LineString(endpoints)]), [], self.root)
+                cut = LandCut(self.grid, shp.linestrings([endpoints]), [], self.root)
                 labels, count, _ = LandTile(self.grid, window, coast).components(
                     None,
                     mask=physical_mask(self.grid, window, coast.geometries),
@@ -603,7 +603,9 @@ class LandFacesTests(TestCase):
             ):
                 for points in (path, path[::-1]):
                     with self.subTest(points=points):
-                        cut = LandCut(shp.linestrings([points]), [], self.root)
+                        cut = LandCut(
+                            self.grid, shp.linestrings([points]), [], self.root
+                        )
                         parts, _, labels = cut(land, self.grid, window)
                         label = labels[9, 10]
                         self.assertGreater(label, 0)
@@ -621,7 +623,7 @@ class LandFacesTests(TestCase):
                 a = (x - dx * grid.step, np.nextafter(y - dy * grid.step, direction))
                 b = (x + dx * grid.step, y + dy * grid.step)
                 for path in ([a, b], [b, a]):
-                    cut = LandCut(shp.linestrings([path]), [], self.root)
+                    cut = LandCut(grid, shp.linestrings([path]), [], self.root)
                     parts, _, labels = cut(land, grid, window)
                     self.assertEqual(len(parts), 2)
                     self.assertNotEqual(labels[4, 5], labels[6, 5])
@@ -636,7 +638,7 @@ class LandFacesTests(TestCase):
         y = np.nextafter(0.5, np.inf)
         paths = [[(-9, y), (9, y)], [(-9, 0.5), (9, y)]]
         for lines in (paths, paths[::-1]):
-            cut = LandCut(shp.linestrings(lines), [], self.root)
+            cut = LandCut(self.grid, shp.linestrings(lines), [], self.root)
             parts, _, labels = cut(land, self.grid, window)
             self.assertEqual(len(parts), 3)
             self.assertEqual(min(shp.area(parts)), 9 * (y - 0.5))
@@ -655,7 +657,7 @@ class LandFacesTests(TestCase):
                     ).components(
                         None,
                         mask=physical_mask(self.grid, window, [land]),
-                        cut=LandCut(np.array([line]), [], self.root),
+                        cut=LandCut(self.grid, np.array([line]), [], self.root),
                     )
                     self.assertEqual(count, 2)
                     # Evaluate the original line at half-integer centres
@@ -678,7 +680,7 @@ class LandFacesTests(TestCase):
         ])
         for lines, interior in ((paths, (4, 0)), (paths[:, :, ::-1], (0, 4))):
             for ordered in (lines, lines[::-1, ::-1]):
-                cut = LandCut(shp.linestrings(ordered), [], self.root)
+                cut = LandCut(self.grid, shp.linestrings(ordered), [], self.root)
                 parts, _, labels = cut(land, self.grid, window)
                 self.assertEqual(len(parts), 3)
                 self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(interior)))
@@ -693,7 +695,8 @@ class LandFacesTests(TestCase):
         ]
         window = GridWindow(170, 190, 80, 100)
         for lines in (paths, [p[::-1] for p in reversed(paths)]):
-            cut = LandCut(np.array([shp.LineString(p) for p in lines]), [], self.root)
+            cuts = np.array([shp.LineString(p) for p in lines])
+            cut = LandCut(self.grid, cuts, [], self.root)
             _, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
             self.assertEqual(labels[9, 10], labels[10, 3])
             self.assertNotEqual(labels[9, 10], labels[10, 10])
@@ -704,7 +707,7 @@ class LandFacesTests(TestCase):
         # that crossing so only the narrow band between the rings wins.
         outer = shp.box(-5, -5, 5, 0.5).exterior
         inner = shp.box(-2, -2, 2, np.nextafter(0.5, -np.inf)).exterior
-        cut = LandCut(np.array([outer, inner]), [], self.root)
+        cut = LandCut(self.grid, np.array([outer, inner]), [], self.root)
         parts, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
         self.assertEqual(len(parts), 3)
         self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(3, 0)))
@@ -719,10 +722,41 @@ class LandFacesTests(TestCase):
             [(-10, 0.4), (10, 0.4)],
             [(0.3, -10), (0.3, 10)],
         ]
-        cut = LandCut(shp.linestrings(paths), [], self.root)
+        cut = LandCut(self.grid, shp.linestrings(paths), [], self.root)
         land = shp.box(-9, -9, 9, 9)
         parts, _, labels = cut(land, self.grid, window)
         self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(0.48, 0.45)))
+
+    def test_intersecting_cuts_do_not_reconnect_across_a_tile_edge(self):
+        # The two windows meet at longitude zero. Only the western window
+        # sees the second cut. Both must split their shared edge at (0, 0).
+        window = GridWindow(52, 185, 84, 94)
+        coast = shp.STRtree([shp.box(-5, -4, 5, 6)])
+        paths = [[(-6, -1), (6, 1)], [(-3, 7), (-2, -5)]]
+        for lines in (paths, [path[::-1] for path in reversed(paths)]):
+            labels, count, _ = LandTile(self.grid, window, coast).components(
+                None,
+                mask=physical_mask(self.grid, window, coast.geometries),
+                cut=LandCut(self.grid, shp.linestrings(lines), [], self.root),
+            )
+            self.assertEqual(count, 4)
+            # Each side continues into the next window, separately.
+            np.testing.assert_array_equal(labels[5:7, 127], labels[5:7, 128])
+            self.assertNotEqual(labels[5, 128], labels[6, 128])
+
+    def test_near_centre_vertex_keeps_the_same_crossing_in_both_windows(self):
+        # Only the eastern window contains the near miss at (0.5, 0.5).
+        west = GridWindow(172, 180, 82, 98)
+        east = GridWindow(180, 188, 82, 98)
+        path = [(-8.5, np.nextafter(-0.5, np.inf)), (9.5, 1.5)]
+        cut = LandCut(self.grid, shp.linestrings([path]), [], self.root)
+        _, left, _ = cut(west.polygon(self.grid), self.grid, west)
+        _, right, _ = cut(east.polygon(self.grid), self.grid, east)
+        self.assertEqual(len(left.east), 2)
+        self.assertEqual(
+            [(a, b) for a, b, _ in left.east],
+            [(a, b) for a, b, _ in right.west],
+        )
 
     def test_tile_edge_with_invisible_bridge_and_closed_borders(self):
         land = shp.union_all(
@@ -737,7 +771,7 @@ class LandFacesTests(TestCase):
         labels, _, _ = LandTile(self.grid, self.tile, shp.STRtree([land])).components(
             None,
             mask=physical_mask(self.grid, self.tile, [land]),
-            cut=LandCut(lines, [], self.root),
+            cut=LandCut(self.grid, lines, [], self.root),
         )
         self.assertEqual(labels[88, 121], labels[88, 134])
         self.assertNotEqual(labels[88, 120], labels[88, 121])

@@ -6,6 +6,7 @@ from io import BytesIO
 from itertools import groupby, pairwise
 from pathlib import Path
 from threading import Lock
+from typing import cast
 from zipfile import ZipFile
 
 import numpy as np
@@ -224,7 +225,11 @@ class LandCut:
     """Index the linework once and cut each small overlay window independently."""
 
     def __init__(
-        self, lines: np.ndarray, areas: Sequence[CompiledFeature], components: Path
+        self,
+        grid: Grid,
+        lines: np.ndarray,
+        areas: Sequence[CompiledFeature],
+        components: Path,
     ) -> None:
         """Index the cuts and scope polygons over the parent's clipped tiles."""
         self.clipped = components / 'clipped'
@@ -233,6 +238,9 @@ class LandCut:
         )
         # Pyright ships Shapely 2.1 stubs. get_segments is public in 2.2.
         segments = shp.get_segments(lines)  # pyright: ignore[reportAttributeAccessIssue]
+        # Prepare each segment once. Inserting a vertex independently per
+        # window can change where that segment crosses the shared edge.
+        self.hits = insert_segment_centres(segments, grid)
         self.lines = shp.STRtree(segments)
 
     def __call__(
@@ -248,8 +256,10 @@ class LandCut:
         lines = self.lines.geometries[self.lines.query(box)]
         if not len(lines):
             return None
-        hits = insert_segment_centres(lines, grid, tile)
-        cuts = shp.union_all(lines)
+        # Intersect the cuts and the land boundary in one overlay. Splitting
+        # the cuts first can round their crossing with a shared tile edge
+        # differently on each side, opening a gap between adjacent tiles.
+        cuts = cast(shp.MultiLineString, shp.multilinestrings(lines))
         network = shp.union(land.boundary, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
         # A face can be too narrow for a representable interior point.
@@ -263,7 +273,9 @@ class LandCut:
         labels = _face_labels(parts, grid, tile)
         # Both faces cover a shared edge. Break ties independently of
         # polygon order, even when no float fits between adjacent cuts.
-        for x, y in hits:
+        for x, y in self.hits:
+            if not (tile.left <= x < tile.right and tile.top <= y < tile.bottom):
+                continue
             if shp.contains_xy(land, grid.longitude(x), grid.latitude(y)):
                 labels[y - tile.top, x - tile.left] = (
                     face_at_centre(parts, grid, x, y) + 1
@@ -342,7 +354,7 @@ def cut_landmasses(
         for line in shp.get_parts(shp.geometry.shape(dict(feature['geometry']))):
             lines.extend(split_grid_line(line, grid))
     cut = LandCut(
-        _coastal_terminals(grid, np.asarray(lines), sources), areas, components
+        grid, _coastal_terminals(grid, np.asarray(lines), sources), areas, components
     )
     _render_faces(grid, sources, parent, directory, workers, cut=cut)
 
