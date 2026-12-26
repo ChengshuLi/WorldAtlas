@@ -21,7 +21,7 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
-from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
 from worldatlas.map_build.execution.control import check_cancelled
@@ -108,17 +108,39 @@ def _crossings(
 
 
 def segment_centres(
-    endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
+    endpoints: np.ndarray, grid: Grid, tile: GridWindow
 ) -> Iterator[tuple[int, int]]:
     """Find cell centres lying exactly on source segments before clipping.
 
     Args:
         endpoints: Pairs of WGS84 endpoints, shape (N, 2, 2).
         grid: Global map grid.
-        bounds: Half-open column and row ranges (left, right, top, bottom).
+        tile: Half-open column and row ranges (left, right, top, bottom).
 
     Yields:
         Global (column, row) pairs. Adjacent segments can share a hit.
+    """
+    # Skip exact arithmetic if the segment's bounding box contains
+    # no cell centre. Compare offsets from the grid origin so equal
+    # positions round the same way on both sides of each comparison.
+    candidates = np.ones(len(endpoints), dtype=bool)
+    for offsets, cells in (
+        (endpoints[:, :, 0] - grid.west, np.arange(tile.left, tile.right)),
+        (grid.north - endpoints[:, :, 1], np.arange(tile.top, tile.bottom)),
+    ):
+        centres = (cells + 0.5) * grid.step
+        lo, hi = np.sort(offsets, axis=1).T
+        candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
+    yield from _exact_centres(endpoints[candidates], grid, tile)
+
+
+def _exact_centres(
+    endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
+) -> Iterator[tuple[int, int]]:
+    """Check possible hits, including segments in an adjacent longitude copy.
+
+    Yields:
+        Column and row when a segment passes exactly through the centre.
     """
     left, right, top, bottom = bounds
     west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
@@ -162,7 +184,7 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
         if shift and a[1] != b[1]:
             # Keep the original endpoint precision in the adjacent grid copy.
             end = (Fraction(b[0]) + shift, b[1])
-            hits = segment_centres(
+            hits = _exact_centres(
                 np.asarray([[a, end]]),
                 grid,
                 (-grid.width, 2 * grid.width, 0, grid.height),

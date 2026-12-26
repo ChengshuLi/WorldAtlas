@@ -1,9 +1,11 @@
 """Cut continuous landmasses before assigning dry map cells."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, closing
 from io import BytesIO
+from itertools import groupby, pairwise
 from pathlib import Path
+from threading import Lock
 from zipfile import ZipFile
 
 import numpy as np
@@ -15,8 +17,9 @@ from worldatlas.map_build.core.geometry import PolygonRasterizer, sample_polygon
 from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.partition import segment_centres, split_grid_line
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
+from worldatlas.map_build.core.tiles import split_runs_into_tile_columns
 from worldatlas.map_build.division.contracts import CompiledFeature
-from worldatlas.map_build.execution.control import check_cancelled
+from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import RunFilePins, task_scratch
 from worldatlas.map_build.inputs.configuration import (
     InlandWaterSettings,
@@ -75,43 +78,29 @@ def resolve_sources(
     pins.verify([report["inland_water"]])
     config: InlandWaterSettings[R2ObjectPin] = read_json(report["inland_water"]["path"])
 
+    # Several tiles may need the same shard. Acquire and verify it once,
+    # then let each reader open its own Parquet handle outside the lock.
+    cache_lock = Lock()
+
     def water_file(shard: int) -> Path:
         """Resolve only shards used by a clipped tile.
 
         Returns:
             The local file after the cache verifies it on first use.
         """
-        return cache.acquire(config['files'][shard])
+        with cache_lock:
+            return cache.acquire(config['files'][shard])
 
     return LandSources(source_index, settings['land'], water_file)
 
 
-def _parent_area(parent: RowRunGrid, window: GridWindow) -> BaseGeometry:
-    """Clip to the inherited footprint, retaining paths through water cells.
+def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:
+    """Convert a partial tile's parent cells into a geographic clip.
 
     Returns:
-        A polygonal mask in the source coordinate system.
+        The union of the parent's row spans, including water cells.
     """
-    grid = parent.grid
-    left, right, top, bottom = window
-    intervals = []
-    for y in range(
-        max(parent.stored_rows.start, top), min(parent.stored_rows.stop, bottom)
-    ):
-        ends, codes = parent.row(y)
-        start = left
-        i = int(np.searchsorted(ends, left, side="right"))
-        while start < right:
-            stop = min(right, int(ends[i]))
-            if codes[i]:
-                intervals.append((start, stop, y))
-            start = stop
-            i += 1
-    if not intervals:
-        return shp.Polygon()
-    x0, x1, y = np.asarray(intervals).T
-    if len(intervals) == bottom - top and (x0 == left).all() and (x1 == right).all():
-        return window.polygon(grid)
+    y, x0, x1 = spans
     return shp.union_all(
         shp.box(
             grid.west + x0 * grid.step,
@@ -132,19 +121,43 @@ def _tile_key(grid: Grid, x: int, y: int) -> int:
     return y // TILE_SIDE * columns + x // TILE_SIDE
 
 
-def _parent_tiles(grid: Grid, parent: RowRunGrid) -> set[int]:
-    """Locate only tiles with inherited map cells, including water.
+def _parent_tiles(
+    parent: RowRunGrid | None, keys: set[int], windows: list[GridWindow]
+) -> Iterator[tuple[int, np.ndarray | None]]:
+    """Split inherited rows once for both polygon clipping and cell masking.
 
-    Returns:
-        Row-major tile numbers covered by the parent.
+    Yields:
+        Tile number and global (row, start, stop) arrays in map order.
+        A complete tile needs no clipping and yields None for its spans.
     """
-    keys: set[int] = set()
-    for y in parent.stored_rows:
-        for start, end, _ in nonzero_row_spans(*parent.row(y)):
-            keys.update(
-                range(_tile_key(grid, start, y), _tile_key(grid, end - 1, y) + 1)
-            )
-    return keys
+    if parent is None:
+        for key in sorted(keys):
+            yield key, None
+        return
+    for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
+        spans = [
+            (y, start, stop)
+            for y in rows
+            for start, stop, _ in nonzero_row_spans(*parent.row(y))
+        ]
+        if not spans:
+            continue
+        y, left, right = np.asarray(spans).T
+        source, columns, starts, stops = split_runs_into_tile_columns(
+            left, right, TILE_SIDE
+        )
+        order = columns.argsort(kind="stable")
+        first = _tile_key(parent.grid, 0, band * TILE_SIDE)
+        for ids in np.split(order, np.flatnonzero(np.diff(columns[order])) + 1):
+            key = first + int(columns[ids[0]])
+            if key not in keys:
+                continue
+            tile = windows[key]
+            size = (tile.right - tile.left) * (tile.bottom - tile.top)
+            if (stops[ids] - starts[ids]).sum() == size:
+                yield key, None
+            else:
+                yield key, np.stack((y[source[ids]], starts[ids], stops[ids]))
 
 
 def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Borders:
@@ -157,7 +170,7 @@ def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Bord
     blocked = cuts.intersection(box.boundary)
     for segment in shp.get_parts(blocked):
         coords = shp.get_coordinates(segment)
-        for p, q in zip(coords, coords[1:]):
+        for p, q in pairwise(coords):
             for side, value in enumerate(box.bounds):
                 axis = side % 2
                 if p[axis] == q[axis] == value:
@@ -299,6 +312,7 @@ def cut_landmasses(
     directory: Path,
     *,
     components: Path,
+    workers: int = 1,
 ) -> None:
     """Build connected face runs for the landmasses cut by this rule.
 
@@ -314,11 +328,16 @@ def cut_landmasses(
     cut = LandCut(
         _coastal_terminals(grid, np.asarray(lines), sources), areas, components
     )
-    _render_faces(grid, sources, parent, directory, cut=cut)
+    _render_faces(grid, sources, parent, directory, workers, cut=cut)
 
 
 def scoped_components(
-    grid: Grid, sources: LandSources, parent: RowRunGrid | None, directory: Path
+    grid: Grid,
+    sources: LandSources,
+    parent: RowRunGrid | None,
+    directory: Path,
+    *,
+    workers: int = 1,
 ) -> None:
     """Recompute local IDs after intersecting the parent with source land.
 
@@ -326,14 +345,14 @@ def scoped_components(
     land bridge with no dry map cell centre. Only the original water polygons
     remove dry land. A path through a different parent never joins two pieces.
     """
-    _render_faces(grid, sources, parent, directory)
+    _render_faces(grid, sources, parent, directory, workers)
 
 
 def _parent_land_mask(
     archive: ZipFile,
     key: int | None,
     tile: GridWindow,
-    parent: RowRunGrid | None,
+    spans: np.ndarray | None,
     expansion: np.ndarray | None = None,
 ) -> np.ndarray:
     """Restrict the physical tile and any additional scope cells to the parent.
@@ -343,22 +362,30 @@ def _parent_land_mask(
         cells but cannot change which cell centres are on land.
     """
     left, right, top, bottom = tile
+
+    def mask_from_runs(
+        rows: np.ndarray, starts: np.ndarray, stops: np.ndarray
+    ) -> np.ndarray:
+        """Expand nonoverlapping tile-local spans.
+
+        Returns:
+            A binary mask where adjacent runs share a cancelling endpoint.
+        """
+        edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
+        edges[rows, starts] += 1
+        edges[rows, stops] -= 1
+        return edges[:, :-1].cumsum(axis=1, dtype=np.int8)
+
     if key is None:
         mask = np.zeros((bottom - top, right - left), dtype=np.int8)
     else:
         with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
-            rows, starts, stops, _ = saved['runs']
-        # Adjacent runs may have different component IDs. Their common endpoint
-        # cancels because both cells are land.
-        edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
-        edges[rows, starts] += 1
-        edges[rows, stops] -= 1
-        mask = edges[:, :-1].cumsum(axis=1, dtype=np.int8)
+            mask = mask_from_runs(*saved["runs"][:3])
     if expansion is not None:
         mask |= expansion
-    if parent is not None:
-        for y, row in enumerate(mask, top):
-            row[parent.crop(y, left, right) == 0] = 0
+    if spans is not None:
+        y, x0, x1 = spans
+        mask &= mask_from_runs(y - top, x0 - left, x1 - left)
     return mask
 
 
@@ -367,6 +394,7 @@ def _render_faces(
     sources: LandSources,
     parent: RowRunGrid | None,
     directory: Path,
+    workers: int,
     *,
     cut: LandCut | None = None,
 ) -> None:
@@ -382,52 +410,66 @@ def _render_faces(
         tiles.mkdir()
         patches: dict[int, Path] = {}
         keys = {int(key) for key in index.files}
+        additions: dict[int, np.ndarray] = {}
         if cut is not None:
             patches = {int(path.stem): path for path in cut.clipped.glob('*.npz')}
-            keys.update(
-                i
-                for i, tile in enumerate(windows)
-                if len(cut.areas.query(tile.polygon(grid)))
-            )
-        if parent is not None:
-            keys.intersection_update(_parent_tiles(grid, parent))
-        for k in sorted(keys):
+            if len(cut.areas):
+                for i, window in enumerate(windows):
+                    ids = cut.areas.query(window.polygon(grid))
+                    if len(ids):
+                        additions[i] = cut.areas.geometries[ids]
+                keys.update(additions)
+        selected = []
+        pending: list[tuple[int, np.ndarray | None]] = []
+        for k, spans in _parent_tiles(parent, keys, windows):
             check_cancelled()
+            selected.append(k)
             tile = windows[k]
-            box = tile.polygon(grid)
-            # The first pass clips the parent once. Later cuts only replace
-            # tiles touched by this rule, retaining the parent's open edges.
-            additions = cut.areas.query(box) if cut is not None else ()
-            if cut is not None and not len(additions) and not len(cut.lines.query(box)):
+            if cut is None and spans is None:
                 continue
-            mask = _parent_area(parent, tile) if parent is not None else box
-            complete = mask.equals(box)
-            if cut is None and complete:
+            if (
+                cut is not None
+                and k not in additions
+                and not len(cut.lines.query(tile.polygon(grid)))
+            ):
                 continue
+            pending.append((k, spans))
+
+        def render(job: tuple[int, np.ndarray | None]) -> tuple[int, Path]:
+            """Rebuild only the tiles touched by the parent edge or this rule.
+
+            Returns:
+                Index and path of the replacement tile.
+            """
+            k, spans = job
+            tile = windows[k]
             shapes, holes = sources.polygons(
                 index.get(str(k), np.empty((3, 0), dtype=np.int64))
             )
             expansion = None
-            if cut is not None and len(additions):
-                areas = cut.areas.geometries[additions]
+            if k in additions:
+                areas = additions[k]
                 shapes = np.concatenate((shapes, areas))
                 rasterizer = PolygonRasterizer(shp.union_all(areas), grid)
                 expansion = rasterizer.rasterize(tile)[1]
-            if not complete:
-                shapes = shp.intersection(shapes, mask)
+            if spans is not None:
+                shapes = shp.intersection(shapes, _parent_area(grid, spans))
                 shapes = shp.get_parts(shapes)
                 shapes = shapes[shp.area(shapes) > 0]
             # A scope polygon can extend into a tile with no physical land.
             # Every other tile retains its original centres inside the parent.
             land = _parent_land_mask(
-                archive, k if str(k) in index else None, tile, parent, expansion
+                archive, k if str(k) in index else None, tile, spans, expansion
             )
             result = LandTile(grid, tile, shp.STRtree(shapes)).components(
                 holes, mask=land, cut=cut
             )
-            patches[k] = tiles / f'{k}.npz'
-            save_tile(patches[k], *result)
-        write_component_grid(grid, archive, patches, sorted(keys), directory)
+            path = tiles / f'{k}.npz'
+            save_tile(path, *result)
+            return k, path
+
+        patches.update(run_threaded(render, pending, workers))
+        write_component_grid(grid, archive, patches, selected, directory)
         if cut is None:
             # The parent owns these files until its temporary checkpoints
             # are removed. Concurrent rules only read the clipped tiles.

@@ -197,6 +197,7 @@ def divide_area(
     *,
     land_sources: LandSources | None = None,
     world: bool = False,
+    workers: int = 1,
 ) -> LayerReport:
     """Cut the geographic scope along lines and assign each labelled region.
 
@@ -209,6 +210,7 @@ def divide_area(
         targets: Child IDs and their label point geometries.
         land_sources: Original source tiles for a continuous landmass cut.
         world: Whether the parent covers every map cell.
+        workers: Available threads for independent polygon tiles.
         directory: New directory for the claim layer.
 
     Returns:
@@ -245,6 +247,7 @@ def divide_area(
                     scope.rule["features"].get("scope_area", ()),
                     faces_directory,
                     components=scope.physical_component_grid("landmass").directory,
+                    workers=workers,
                 )
                 land = stack.enter_context(ComponentGrid(faces_directory, grid))
                 faces = Faces(

@@ -433,7 +433,7 @@ def divide_parent(
         job: Inputs and output paths for one parent.
         checkpoints: Checkpoint store for this build attempt.
         timing: Recorder for checkpoint events.
-        division_workers: Maximum parallel rules inside this parent.
+        division_workers: Maximum concurrent rules or tiles inside this parent.
         empty_ownership: Supplies the empty starting ownership grid.
         physical_shores: Supplies the physical shore geometry on first use.
 
@@ -598,7 +598,7 @@ class HierarchyDivision:
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
-            division_workers: Limit on concurrent parents or rules within one parent.
+            division_workers: Limit on concurrent parents, rules or tiles.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.

@@ -13,12 +13,31 @@ from worldatlas.map_build.core.partition import (
     divide_regions,
     geographic_cuts,
     rasterize_barriers,
+    segment_centres,
     split_grid_line,
 )
 
 
 class ExactCrossings(unittest.TestCase):
     grid = Grid(24, 12, 15)
+
+    def test_segment_filter_keeps_closed_bounds_and_exact_ties_only(self):
+        # Moving the longitude by one float step can round to the same offset
+        # from the western edge. Only the exact centre hit is a tie.
+        for x, expected in (
+            (math.nextafter(7.5, -math.inf), []),
+            (7.5, [(12, 4)]),
+            (math.nextafter(7.5, math.inf), []),
+        ):
+            y = math.nextafter(22.5, math.inf)
+            segments = np.array([
+                [[x, 22.5], [x, 23]],
+                [[8, 22], [9, 23]],
+                [[0, 23], [8, 24]],
+                [[0, y], [8, y]],
+            ])
+            hits = segment_centres(segments, self.grid, self.grid.bounds)
+            self.assertEqual(list(hits), expected)
 
     def test_one_float_step_to_each_side_of_a_cell_centre(self):
         for longitude, edge in (

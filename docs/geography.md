@@ -47,7 +47,7 @@ For each land point in `divide_area`, decide whether the boundary should also as
 2. **Use `scope_component` for a specific dry piece.** Choose it when the geography calls for separate assignment across inland water. For example, select both mainland banks and leave intervening islands to `nearest_land` when the nearest bank best determines their region. It also selects an individual inland anchor without claiming its surrounding mainland. State which land should be separate and why.
 3. **Check the outcome.** If both choices seem plausible, compare the affected banks, whole islands, satellite islands and nearby water on the map. Check which shores serve as references for `nearest_land`. Keep the default when the geography is equivalent. Fewer warnings or fewer changed cells alone cannot justify switching scopes.
 
-A single rule can use both roles for different features. Use `scope_area` for a specified geographic extent. Water-only rules do not use either land selector.
+A single rule can use both roles for different features. Use `scope_area` for a specified geographic extent. For water, `scope_component` selects connected water cells.
 
 ## Choose and document sources
 

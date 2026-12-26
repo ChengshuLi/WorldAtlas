@@ -632,10 +632,11 @@ class Scope:
     def selected_component_ids_by_class(self) -> dict[str, np.ndarray]:
         """Choose whole connected components within the parent.
 
-        A ``scope_component`` point selects the component it lands in. A
-        ``scope_area`` polygon selects a component if it covers more than half of
+        A ``scope_component`` point selects one component. A ``scope_landmass``
+        point selects all dry pieces on its landmass. A ``scope_area``
+        polygon selects a component if it covers more than half of
         the component's cells. Covering two of three cells selects all three.
-        Without either selector, use every component of the rule's physical class.
+        Without selectors, use every component of the rule's physical class.
         A mixed rule considers both land and water. Ownership is checked later
         when the rule reads the cells it can assign.
 

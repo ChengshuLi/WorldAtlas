@@ -195,7 +195,7 @@ def _restore_cells(
         candidates = ids[distances == distances.min(initial=np.inf)]
         if len(candidates) != 1:
             raise ValueError(f'cannot identify a unique land polygon at cell {x},{y}')
-        labels[row, col] = candidates[0] + 1
+        labels[row, col] = 1 + candidates[0]
 
 
 def _masked_labels(

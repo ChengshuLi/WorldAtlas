@@ -25,6 +25,7 @@ from worldatlas.map_build.division.land_faces import (
     _coastal_terminals,
     _parent_area,
     _parent_land_mask,
+    _parent_tiles,
     cut_landmasses,
     label_faces,
     scoped_components,
@@ -294,6 +295,24 @@ class LandFacesTests(TestCase):
                 owned.crop(85, 120, 136).tolist(), [11] * 4 + [0] + [11] * 11
             )
 
+    def test_each_parent_strip_skips_gaps_and_recognizes_complete_edge_tiles(self):
+        grid = Grid(10, 5, 36)
+        mask = np.zeros((5, 10), np.uint32)
+        mask[:2, 1:] = 1
+        mask[-1, 8:] = 1
+        directory = self.root / "strips"
+        write_layer(directory, grid, patch_rows(mask, grid.bounds, grid))
+        windows = list(grid.bounds.tiles(2))
+        with (
+            open_grid(directory, grid) as parent,
+            patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
+        ):
+            tiles = dict(_parent_tiles(parent, {0, 1, 3, 5, 14}, windows))
+        self.assertEqual(list(tiles), [0, 1, 3, 14])
+        np.testing.assert_array_equal(tiles[0], [[0, 1], [1, 1], [2, 2]])
+        for key in (1, 3, 14):
+            self.assertIsNone(tiles[key])
+
     def test_parent_mask_keeps_both_banks_only_inside_parent(self):
         tile = GridWindow(120, 126, 85, 87)
         # A narrow river separates components 1 and 2 without a water cell.
@@ -303,15 +322,46 @@ class LandFacesTests(TestCase):
         with ZipFile(path, 'w') as archive:
             archive.write(self.root / '7.npz', '7.npz')
         membership = np.array([[0, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0]], np.uint32)
-        directory = self.root / 'membership'
-        write_layer(directory, self.grid, patch_rows(membership, tile, self.grid))
-        with ZipFile(path) as archive, open_grid(directory, self.grid) as parent:
-            mask = _parent_land_mask(archive, 7, tile, parent)
+        spans = np.array([[85], [121], [126]])
+        with ZipFile(path) as archive:
+            mask = _parent_land_mask(archive, 7, tile, spans)
             expanded = _parent_land_mask(
-                archive, None, tile, parent, np.ones_like(labels, dtype=bool)
+                archive, None, tile, spans, np.ones_like(labels, dtype=bool)
             )
             np.testing.assert_array_equal(expanded, membership)
         self.assertEqual(mask.tolist(), [[0, 1, 1, 0, 1, 1], [0, 0, 0, 0, 0, 0]])
+
+    def test_parallel_scope_tiles_agree_across_the_seam_and_skip_empty_tiles(self):
+        # Only the two ends of this strip are selected. Their shared seam
+        # connects them even when different workers rasterize their polygons.
+        grid = Grid(12, 3, 30)
+        areas = [feature(shp.box(x, 0, x + 60, 60)) for x in (-180, 120)]
+        index = self.root / SOURCE_INDEX
+        np.savez(index)
+        with ZipFile(self.root / "landmass.zip", "w"):
+            pass
+        sources = LandSources(index, [], None)
+        with (
+            patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 3),
+            patch("worldatlas.map_build.physical.components.TILE_SIDE", 3),
+        ):
+            for workers in (1, 2):
+                out = self.root / f"tiles-{workers}"
+                cut_landmasses(
+                    grid,
+                    sources,
+                    None,
+                    [],
+                    areas,
+                    out,
+                    components=self.root / "components",
+                    workers=workers,
+                )
+                with ComponentGrid(out, grid) as faces:
+                    self.assertEqual(faces.cell_counts_by_component, {0: 8})
+                    self.assertEqual(faces.component_id_at_cell(11, 2), 0)
+                    self.assertEqual(faces.component_id_at_cell(0, 2), 0)
+                    self.assertIsNone(faces.component_id_at_cell(6, 2))
 
     def test_scope_polygon_can_extend_the_cut_beyond_the_coast(self):
         area = feature(shp.box(-64, 0, -59, 3))
@@ -343,15 +393,11 @@ class LandFacesTests(TestCase):
             root / 'parent', self.grid, patch_rows(mask, self.grid.bounds, self.grid)
         )
         with open_grid(root / 'parent', self.grid) as parent:
-            clipped = land.intersection(_parent_area(parent, self.tile))
+            [(key, spans)] = _parent_tiles(parent, {0}, [self.tile])
+            self.assertEqual(key, 0)
+            clipped = land.intersection(_parent_area(self.grid, spans))
             self.assertEqual(shp.get_num_geometries(land), 1)
             self.assertEqual(shp.get_num_geometries(clipped), 2)
-            self.assertTrue(
-                _parent_area(parent, GridWindow(120, 123, 85, 90)).equals(
-                    shp.box(-60, 0, -57, 5)
-                )
-            )
-            self.assertTrue(_parent_area(parent, GridWindow(140, 150, 85, 90)).is_empty)
             sources = self.context.land_sources(dry_land=False)
             scoped_components(self.grid, sources, parent, root / 'scoped')
             cut_landmasses(
