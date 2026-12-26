@@ -12,7 +12,7 @@ Each construction supplies `source_id`, `gml_member` and `selections` as argumen
 
 For example, the Arctic Ocean selection uses `urn:mrn:iho:00AA:01810:173944174678`. In the archived XML, the record for the whole area (`M.0012`) links to the records for its two polygon pieces (`M.0119` and `M.0120`). All three records share the same IHO area ID. Only the whole area is selectable by that ID.
 
-Shared acquisition checks the archive's size and checksum, which also fixes the bytes of each member. The S-130 reader requires the exact GML member name to appear once.
+The S-130 reader requires the exact GML member name to appear once.
 
 ## Code and tests
 

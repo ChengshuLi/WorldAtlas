@@ -1,6 +1,6 @@
 # Boundaries traced from source figures
 
-[`geodesic.py`](geodesic.py) checks `source_ids` against the Neon source catalog and uses `points` and `max_step_metres` to generate one boundary. The [shared WGS84 sampler](../../geodesy/wgs84.py) joins consecutive control points while preserving each point and limiting the spacing along the line.
+[`geodesic.py`](geodesic.py) uses the [WGS84 sampler](../../geodesy/wgs84.py) to join consecutive `points`. It preserves every control point and limits the distance between successive vertices to `max_step_metres`.
 
 ## Use
 
@@ -12,7 +12,7 @@ A standalone trace reconstructs a reviewed interpretation of a source figure. A 
 
 ### Construction record
 
-The typed constructor signature defines required fields, optional fields, and types. [Neon validates the arguments](../README.md#argument-validation) when the recipe is saved. The constructor checks the geometry when it runs.
+[Neon checks the arguments and evidence IDs](../README.md#argument-validation) when the recipe is saved. The constructor checks the geometry on replay.
 
 Set `method` to `geodesic_trace` on the construction row. Use `basis` to record the figure and page references, how the points were chosen, and any inferred connections. Store the settings below in the `arguments` column.
 

@@ -10,17 +10,13 @@ Run the map builder with a parent whose rules assign water. The physical grid al
 
 ### Which cells and shores each rule uses
 
-The division engine uses land cells that share an edge with water as shore cells. It measures from the water cell center to shore cell centers on WGS84. Each water rule uses the owners assigned to those shores at the start of its step. Only entities allowed to own water can have their shores considered for a water assignment.
+Measure WGS84 distances between the centres of the water cell and eligible [shore cells](../division/README.md#how-it-works). Only owners that can receive water compete. See the [parent division order](../README.md#inside-one-parent-division) for when each rule reads ownership and how overlapping claims are merged.
 
 | Rule | Water cells it can claim | Shores it searches | Distance limit |
 | --- | --- | --- | --- |
 | Coastal water (`nearest_coastal_water`) | Eligible water in the rule's scope | All eligible assigned shores | The rule's `coastal_band_metres`, including the exact limit |
 | Named basin (`nearest_basin_water`) | Eligible water inside the basin polygon | All eligible shores of owners that border the basin, including their shores outside the polygon | None |
 | Remaining water (`nearest_water`) | Eligible water in the rule's scope | All eligible assigned shores | None |
-
-For a named basin, `Scope` supplies both the physical water inside the polygon and the subset the rule can claim. The basin helper counts the edges that the physical water shares with owned land. That identifies which owners can participate, even where some basin cells already have an owner. Coastal and basin rules read the same land assignments and must agree wherever both claim the same cell. [Basin rule](../division/nearest_rules.py)
-
-The [parent division order](../README.md#inside-one-parent-division) determines when explicit water assignments run.
 
 ### How one check can assign many cells
 
@@ -30,8 +26,8 @@ The rectangle search uses the complete shore indexes for the participating owner
 
 ## Code and tests
 
-- [`shore_index.py`](shore_index.py) finds land cells that share an edge with water, including across the longitude seam. The division code adds owner IDs to those cells. [Shore ownership](../division/shores.py)
-- [`basins.py`](basins.py) counts the basin's water cells and the edges they share with owned land.
+- [`shore_index.py`](shore_index.py) indexes physical water-facing shores, including across the longitude seam. The division code adds owner IDs to those cells. [Shore ownership](../division/shores.py)
+- [`basins.py`](basins.py) identifies bordering owners by counting the edges shared by owned land and all physical basin water, including water already assigned.
 - [`shore_distance.py`](shore_distance.py) builds shore indexes and finds the nearest owner for a point. It uses distance bounds to skip owners that cannot win. When the bounds leave the winner unresolved, it compares exact WGS84 distances.
 - [`nearest_shore_rectangles.py`](nearest_shore_rectangles.py) tests whether the same owner is nearest throughout a rectangle. It searches individual cells when the rectangle test cannot prove a winner.
 

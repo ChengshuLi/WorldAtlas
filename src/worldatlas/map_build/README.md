@@ -105,7 +105,7 @@ After encoding the final grid, the builder saves a legend, a map-code lookup, an
 
 Grid layers use [row runs and offsets](core/README.md#grid-coordinates-and-saved-rows) so the reader can jump to any row.
 
-The physical grid stores land or water. The ownership grid stores the IDs of World’s descendants and uses zero for unassigned cells. World itself has entity ID zero in Neon and serves as the starting territory for the division. The final map uses a number for each combination of owner and cell type. For example, Asia’s land and water have different map codes.
+The physical grid records land or water. The ownership grid records the IDs of World’s descendants. The final grid combines each owner and physical class into a [map code](../../../database/README.md#schema). For example, Asia’s land and water have different codes. In both the ownership and final grids, `0` means unassigned. A completed division leaves no unassigned cells inside its parent.
 
 | File or directory | Purpose |
 | --- | --- |

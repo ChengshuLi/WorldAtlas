@@ -4,14 +4,14 @@ Use [`selected_vector_features`](../README.md#run-one-construction) to import ge
 
 ## How it works
 
-Raw files are pinned by their cataloged size and checksum. Neon checks the [recipe's argument names and types](../README.md#argument-validation) and the structure of stored coordinates. The importer checks that selected features exist and rejects invalid geometry, such as self-intersecting polygons.
+Beyond [recipe validation](../README.md#argument-validation), the importer checks that selected features exist and rejects invalid geometry, such as self-intersecting polygons.
 
 ### Vector selections
 
-The construction arguments contain `source_id`, `id_field`, and `selections`. Set `id_field` to the name of the source attribute that identifies features, or use `@fid` for the native feature ID reported by GDAL. A single-record selection supplies the ID to look up in `source_feature_id` and the ID to save in `feature_id`. Different output IDs can select the same provider feature. Provider attributes stay in the raw file.
+The construction arguments contain `source_id`, `id_field`, and `selections`. Set `id_field` to the identifying attribute, or to `@fid` for GDAL’s native feature ID. Follow the [source selection guidance](../../../../docs/geography.md#default-sources) when choosing an identifier. A single-record selection supplies the ID to look up in `source_feature_id` and the ID to save in `feature_id`. Different output IDs can select the same provider feature. Provider attributes stay in the raw file.
 
 - For a ZIP, set `member` to the dataset path inside the archive. You can omit it when the archive contains exactly one `.shp` file. Set `layer` when the selected dataset contains multiple layers.
-- For GeoParquet, use the standalone `.parquet` file and the provider's ID column, such as `id` in Overture Base Water. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted CRS uses GeoParquet's default OGC:CRS84.
+- For GeoParquet, use a standalone `.parquet` file and a provider ID column such as `id` in Overture Base Water. The reader rejects `@fid`, `member` and `layer` for this format. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted CRS uses GeoParquet's default OGC:CRS84.
 - PyArrow opens `.parquet` files and GDAL opens the other vector formats. A read error stops the import before any features are saved.
 - GDAL converts coordinates from the source's declared coordinate system to WGS84. For GeoJSON already in WGS84, the importer reads the original coordinate values. PostgreSQL normalizes `-0.0` to `0.0` when saving.
 - Each provider ID must match exactly one record in the selected layer.

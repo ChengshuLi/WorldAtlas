@@ -8,7 +8,7 @@ Replay `interpreted_geometry` using the [common import command](../README.md#run
 
 ## How it works
 
-Store the explanation in the construction row's `basis` column. In `arguments`, `source_ids` lists one or more distinct evidence IDs and `selections` pairs each output `feature_id` with its `geometry`. Supply at least one selection. Coordinates are WGS84 longitude first, latitude second. The importer checks evidence IDs against the Neon catalog. It reads the coordinates from the recipe and needs no R2 download.
+List one or more distinct evidence IDs in `source_ids`. Provide at least one entry in `selections`, pairing each output `feature_id` with its `geometry` in WGS84 longitude, latitude order. Replay uses these saved coordinates. [How Neon validates the sources](../README.md#argument-validation)
 
 ### Example
 

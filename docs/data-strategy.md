@@ -79,15 +79,15 @@ The goal is to represent every important inhabited island and every island of hi
 
 Non-river-water locations are named and selectable. Land-continent groups include nearby seas, island-region waters, and lakes. Ocean groups cover the remaining ocean waters. Broad waters may be grouped with relevant continents. Adjacent groups may share large seas. Some lakes may be too small to appear at this resolution.
 
-The following rules govern World → continents. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
+The following rules govern World → continents. See [water assignment](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) for how the builder measures distances and selects eligible shores. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
 
-**Bounded and shared seas.** Group these seas separately using documented geographic limits, including their bays, sounds, and passages. List the waters that belong to each sea group. A source dataset may draw the main sea, its bays, and its passages separately. Apply the chosen geographic boundary convention consistently when source conventions differ. For a shared sea, identify the continents whose physical shores border it. Assign each water cell to the continent with the nearest physical shore among those continents.
+**Bounded and shared seas.** Group these seas separately using documented geographic limits, including their bays, sounds, and passages. List the waters that belong to each sea group. A source dataset may draw the main sea, its bays, and its passages separately. Apply the chosen geographic boundary convention consistently when source conventions differ. Use `nearest_basin_water` for shared seas.
 
-**Open coasts.** Use a uniform 12-nautical-mile (22.224-km) buffer. Measure the shortest distance along the WGS84 ellipsoid between the center of each water cell and the centers of coastal land cells on the grid. Where buffers overlap, use the nearer coast. Source islands absent from the land grid do not generate buffers. The buffer defines a geographic grouping for this map.
+**Open coasts.** Set the `nearest_coastal_water` limit to 12 nautical miles (22.224 km) worldwide. An island generates a buffer only if it appears on the land grid. The buffer defines a geographic grouping for this map.
 
 **Ocean assignments and connections.** Verify ocean labels and check which cells connect by shared edges, across all oceans and within each one. Include connections where the map’s left and right edges meet. Explain any expected separations.
 
-**Remaining water.** After coastal and named-basin assignments, use the saved ocean reference points to identify connected open water. Apply the ocean polygons within those connected areas. Assign the remaining pockets to the continent with the nearest physical shore, including island shores. Review unexpected assignments against the source geography.
+**Remaining water.** After coastal and named-basin assignments, use the saved ocean reference points to identify connected open water. Apply the ocean polygons within those connected areas. Use `nearest_water` for the remaining pockets, including those near islands. Review unexpected assignments against the source geography.
 
 #### Editable records and published grid
 
@@ -119,6 +119,8 @@ Keep the [viewer’s relief overlay](../web/viewer/README.md#use) independent of
 
 ## 3. History research
 
+This section specifies the planned historical data model. The [current database schema](../database/README.md#schema) covers geography, sources and releases.
+
 ### A. General history research
 
 #### Shared data rules
@@ -127,7 +129,7 @@ Every attribute—location or political entity, time-dependent or time-agnostic�
 
 Use whole years from 3000 BC through the project reference year, 2026. Display BC/AD dates with no year zero. Intervals include both endpoints, so a period ending in 1600 is followed by one beginning in 1601. Represent approximate dates with a best-estimate year and preserve uncertainty in the evidence. Values may be intervals or point estimates; an annual record for every year is not required. For years between researched dates, use the best educated estimate with a method appropriate to the attribute.
 
-Each location attribute declares land, water, or both applicability. Time-dependent location attributes 1–15, including political control, port functions, and production, apply to land. Among time-agnostic attributes, Topography and Climate apply to land; Water type applies to water. The database rejects assignments that conflict with declared applicability. Water locations show Not applicable for land-only attributes. Attributes 3–6 and 8–10 are Not applicable when population is zero, as specified below. The app distinguishes Not applicable from Unknown. Each newly added attribute declares its applicability individually.
+Declare whether each location attribute applies to land, water or both. Time-dependent attributes 1–15, Topography and Climate apply to land. Water type applies to water. The database must reject incompatible assignments and the app must show **Not applicable** for those attributes.
 
 Historical research and published values may share versioned tables. An accepted-record view or pointer selects published values from research history.
 
@@ -149,9 +151,9 @@ Keep source detail in Evidence. Nonsemantic renames retain IDs. Duplicate merges
 
 ### B. Location attributes
 
-All time-dependent location values retain their sources and estimate basis.
-
 #### Time-dependent location attributes
+
+Retain the sources and estimate basis for each value. Use **Unknown** when neither evidence nor a justified estimate establishes the value. At zero population, attributes 3–6 and 8–10 are **Not applicable**.
 
 1. **Population:** Total residents within the fixed location boundary at the selected time, including urban, suburban, and rural residents. Use supported counts or justified educated estimates, including zero, without double-counting residents. Population is researched independently and remains a fixed input to other calculations; it is not inferred from other attributes or adjusted to reconcile them. Use Unknown when no estimate is justified.
 
@@ -159,7 +161,7 @@ All time-dependent location values retain their sources and estimate basis.
 
 ##### Shared rules for attributes 3–5
 
-Record the resident category with the largest population share at the selected time; that share may be below half. Use evidence or a justified estimate. Use Unknown only when no primary category can be justified, and Not applicable when population is zero. Record sources and estimate basis.
+Record the resident category with the largest population share at the selected time, even if that share is below half.
 
 Optional share breakdowns use one structure: **complete** accounts for the population, **partial** records some shares, and **unavailable** means no shares can be justified. A partial breakdown alone need not establish the largest category; a separately justified primary category may still be assigned, including from a defensible estimate when the breakdown is partial or unavailable. Retain supported or estimated shares with their basis.
 
@@ -169,7 +171,7 @@ Optional share breakdowns use one structure: **complete** accounts for the popul
 
 5. **Primary spoken language:** The residents’ main everyday or home language. For multilingual residents, assign each person to the language they use most in everyday/home life when estimating shares.
 
-6. **Adult literacy rate:** Percentage of residents aged 15 or older who can read and write a simple everyday statement with understanding, in any language, at the selected time. Use supported figures or a justified educated estimate, with its basis; use Unknown when no estimate is justified and Not applicable for an uninhabited location.
+6. **Adult literacy rate:** Percentage of residents aged 15 or older who can read and write a simple everyday statement with understanding, in any language, at the selected time.
 
 7. **Political controller:** For each land location and time, record the effective controlling entity by ID. If control is divided, choose the entity controlling the greatest area within the fixed boundary. States and local communities, tribes, or councils may be entities. Use Unknown when no controller is supported by evidence or a justified estimate.
 
@@ -177,23 +179,25 @@ Optional share breakdowns use one structure: **complete** accounts for the popul
 
 ##### Shared rules for attributes 8–9
 
-Research both measures for the same location, year, and fixed boundary. Use the independently researched Population (#1). With compatible definitions and units and a known positive population, calculate Total GDP as GDP per person × Population, or GDP per person as Total GDP ÷ Population. If both measures are supported, use the one with stronger evidence as the basis for the calculation. If only one is supported, use it to calculate the other when possible. Mark a value Unknown when the evidence and calculation cannot establish it. At zero population, both are Not applicable. Retain all source evidence and the reason for the choice.
+Research both measures for the same year and fixed location boundary. Express annual output in constant 2021 international dollars using GDP purchasing-power parity (GDP-PPP). Document any conversion from older measures. Use the independently researched Population (#1). With compatible definitions and units and a known positive population, calculate Total GDP as GDP per person × Population, or GDP per person as Total GDP ÷ Population. If both measures are supported, use the one with stronger evidence as the basis for the calculation. If only one is supported, use it to calculate the other when possible. Record the reason for the choice.
 
-8. **GDP per person:** Annual economic output per resident for the fixed location and selected year, in constant 2021 international dollars using GDP purchasing-power parity (GDP-PPP). Record source and estimate basis; document a compatible conversion when using older source measures.
+8. **GDP per person:** Economic output per resident.
 
-9. **Total GDP:** Annual total economic output for the fixed location and selected year, in constant 2021 international dollars using GDP-PPP.
+9. **Total GDP:** Economic output of the whole location.
 
-10. **Median purchasing power:** Annual person-weighted median disposable household income after taxes and transfers, adjusted for household size and prices. This represents typical resident purchasing power. Express in constant 2021 international dollars using consumption PPP. Record evidence and estimate basis. Use Not applicable when population is zero and Unknown when no estimate is justified.
+10. **Median purchasing power:** Annual person-weighted median disposable household income after taxes and transfers, adjusted for household size and prices. This represents typical resident purchasing power. Express in constant 2021 international dollars using consumption PPP.
 
-11. **Infectious diseases and outbreaks:** Record significant infectious diseases and outbreaks affecting a location and period; several may occur concurrently. Use shared disease and outbreak identities. A disease may be endemic and also have an outbreak. Record presence or absence from evidence or a justified estimate; mortality is researched separately and may be Unknown even when presence is known. Use Unknown when research cannot justify a value.
+11. **Infectious diseases and outbreaks:** Record significant infectious diseases and outbreaks affecting a location and period; several may occur concurrently. Use shared disease and outbreak identities. A disease may be endemic and also have an outbreak. Record presence or absence from evidence or a justified estimate; mortality is researched separately and may be Unknown even when presence is known.
 
 12. **Annual infectious-disease deaths:** For each location and year, record resident deaths from the diseases and outbreaks listed for that location and period in #11, using the same identities. Each disease count may be Unknown. Also record the combined count of unique people who died from those listed diseases, counting each person once after resolving duplicate reports within and across diseases. Use a supported count or justified estimate; if the combined count is Unknown, retain individual estimates. Record sources, coverage, and overlap reasoning. Calculate percentages using Population (#1). Scope is infectious-disease deaths.
 
 13. **Vegetation:** One primary category for the whole land location at the selected time: **Forest** (dense tree cover, including jungle); **Woodland** (open tree cover with grass or shrubs between trees); **Shrubland** (bushes and shrubs dominate); **Grassland** (grasses dominate, including pasture); **Farmland** (cultivated crops, orchards, and plantations); **Sparse vegetation** (scattered plants with mostly exposed ground); **No vegetation** (essentially bare rock, sand, or permanent ice); or **Unknown**.
 
-14. **Port functions:** For each land location and selected time, record the set of active functions: Maritime, River, and Lake; multiple may apply. None means evidence or a justified estimate supports no active port function; Unknown means no defensible conclusion. Base functions on actual operation at that time. A maritime port may lie upriver. Record functions for the whole location.
+14. **Port functions:** Record all active functions (Maritime, River, Lake) across the location at the selected time. Base the choice on actual operation. A maritime port may lie upriver.
 
-15. **Notable production:** List locally significant goods actually produced within the location at the selected time, including raw materials, processed goods, and manufactured goods, using the shared product catalog. Multiple goods may apply; examples include wheat, iron ore, livestock, fish, timber, textiles, porcelain, and steel. Production may use imported inputs; trade alone does not establish local production. Record sources and estimate basis. None means evidence or a justified estimate supports no notable production; Unknown means available research cannot establish it.
+15. **Notable production:** List locally significant goods produced within the location at the selected time, using the shared product catalog. Include raw materials, processed goods and manufactured goods, such as wheat, iron ore, livestock, fish, timber, textiles, porcelain and steel. Production may use imported inputs. Trade alone does not establish local production.
+
+For port functions and notable production, use **None** only for [supported absence](#shared-data-rules).
 
 #### Time-agnostic location attributes
 

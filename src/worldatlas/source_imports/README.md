@@ -43,9 +43,11 @@ Each feature links to its producing recipe by `construction_id`. A build [freeze
 
 ### Argument validation
 
-Raw-source arguments use the `SourceId` type. The generated database code follows those declared fields through typed objects and lists, then synchronizes `atlas.construction_sources` when the method or arguments are saved. These foreign-key links make every feature's dependencies queryable through its construction. Source IDs are ordinary strings passed directly to Python; no wrapper or separate primary source is stored on a feature. Lists preserve calculation order; dependency links are unique. Untyped descriptive JSON is not searched for possible source IDs.
+When a recipe is saved, Neon follows every typed `SourceId` in its arguments, including nested objects and lists. It synchronizes `atlas.construction_sources` and checks each ID against the catalog by foreign key. This covers both calculation inputs and sources cited only as evidence. Argument lists preserve order. Each source links to the construction once. Descriptive JSON has no effect on these links.
 
-Each constructor's typed keyword-only parameters define the keys in `arguments`. A parameter without a default is required. A default makes it optional. `NonEmptyText` rejects empty or whitespace-only text. Nested `TypedDict` definitions describe feature selections. The command supplies `runtime` separately with connections, work paths and the construction ID.
+On replay, constructors receive source IDs as strings. [Shared acquisition](shared/sources.py) looks up only the files needed for the calculation, closes the database connection and fetches those files through the shared cache. Evidence-only citations require no download.
+
+Each constructor's typed keyword-only parameters define the keys in `arguments`. A parameter without a default is required. A default makes it optional. Text fields marked `NonEmptyText` use the [shared nonblank check](../shared/README.md#how-it-works). Nested `TypedDict` definitions describe feature selections. The command supplies `runtime` separately with connections, work paths and the construction ID.
 
 [`shared/contracts.py`](shared/contracts.py) uses Pydantic to turn the signatures into JSON Schema and generates the SQL that calls `pg_jsonschema`. Neon rejects unknown methods and fields, missing required fields, and incorrect types when a recipe is saved. Constructors check source identities, coordinates, joins, and the relationships between geographic choices when the recipe runs.
 
@@ -60,7 +62,7 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 - [`traces/`](traces/README.md) implements `geodesic_trace` for lines from reviewed source-figure points.
 - [`watersheds/`](watersheds/README.md) implements `watershed_boundary` for boundaries assembled from mapped lines, contours, drainage divides and flow paths.
 
-[`shared/sources.py`](shared/sources.py) resolves the method's file and evidence IDs in one catalog query, then acquires the files it reads. [`shared/storage.py`](shared/storage.py) validates the output and saves it in one transaction after checking the recipe snapshot.
+[`shared/storage.py`](shared/storage.py) validates the output and saves it in one transaction after checking the recipe snapshot.
 
 Tests live beside their code. `test_run_import.py` checks dispatch. The tests in `shared/` cover generated SQL and database constraints, mixed file acquisition, and atomic feature saves. `worldatlas.source_assets.test_source_assets` checks the raw-file cache. Package READMEs describe their construction tests.
 

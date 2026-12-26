@@ -25,7 +25,7 @@ Select a closed way or a relation tagged `type=multipolygon` or `type=boundary`.
 
 ### Boundary lines
 
-Use `osm_way_chain` to join individual archived `/api/0.6/way/{id}/full.json` responses. Each file contains one OSM way and its nodes and has its own record in `atlas.source_assets`. Store the explanation in the construction row's `basis` column and list the selected ways in `arguments`.
+Use `osm_way_chain` to join individual archived `/api/0.6/way/{id}/full.json` responses. Each file contains one OSM way and its nodes and has its own record in `atlas.source_assets`. List the way files in `way_source_ids`.
 
 ```json
 {
@@ -36,7 +36,7 @@ Use `osm_way_chain` to join individual archived `/api/0.6/way/{id}/full.json` re
 
 The order of `way_source_ids` has no effect. [`ways.py`](ways.py) checks that joins identify the same OSM nodes, then uses Shapely to merge the ways into one open, continuous, unbranched line. The output starts at the endpoint with the lower OSM node ID. Self-intersections fail validation.
 
-The typed source list generates the database links to each way file. Checked local files are reused. The import result reports the saved feature ID and vertex count.
+The import result reports the saved feature ID and vertex count.
 
 Use `evidence_source_ids` to cite additional sources that explain the selection.
 

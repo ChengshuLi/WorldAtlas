@@ -56,23 +56,23 @@ A standalone build keeps [checkpoints, timing and code snapshots](../execution/R
 
 The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
-R2 uses the normal boto3 credential chain, with credentials outside the code. The physical stage caches the coastline ZIP and extracts its required files before drawing land. It can download the next water file while rasterizing the current file. Verified water files stay in the shared input cache for the next build. The physical report's `downloaded_shard_count` counts the water files downloaded during the attempt that saved the report. The timing report includes both kinds of downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
+The physical stage extracts the coastline files from the ZIP in the [shared input cache](../../source_assets/README.md#how-it-works). It can download the next water file while rasterizing the current file. The physical report’s `downloaded_shard_count` counts water files downloaded during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
 
 ## Code and tests
 
 | File | Responsibility |
 | --- | --- |
-| `sources.py` | Check source files and coordinate references; open selected polygons. |
-| `land.py` | Rasterize global coastline polygons. |
-| `water.py` | Read GeoParquet water records, apply the Overture subtype rules, and record the policy name in each report. |
-| `water_shards.py` | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
-| `water_batch.py` | Validate and rasterize ordinary batches through GDAL's Python API. |
-| `union.py` | Combine all water shards into one water mask. |
-| `land_tiles.py` | Index original records and save local polygon connectivity. |
-| `land_topology.py` | Subtract water and join polygon interiors across tile edges. |
-| `components.py` | Join tile edges, assign connected IDs and check coverage. |
-| `composition.py` | Subtract inland water from land and write the physical grid. |
-| `build.py` | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
+| [`sources.py`](sources.py) | Check source files and coordinate references; open selected polygons. |
+| [`land.py`](land.py) | Rasterize global coastline polygons. |
+| [`water.py`](water.py) | Read GeoParquet water records, apply the Overture subtype rules, and record the policy name in each report. |
+| [`water_shards.py`](water_shards.py) | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
+| [`water_batch.py`](water_batch.py) | Validate and rasterize ordinary batches through GDAL's Python API. |
+| [`union.py`](union.py) | Combine all water shards into one water mask. |
+| [`land_tiles.py`](land_tiles.py) | Index original records and save local polygon connectivity. |
+| [`land_topology.py`](land_topology.py) | Subtract water and join polygon interiors across tile edges. |
+| [`components.py`](components.py) | Join tile edges, assign connected IDs and check coverage. |
+| [`composition.py`](composition.py) | Subtract inland water from land and write the physical grid. |
+| [`build.py`](build.py) | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
 
 Tests beside the code check the raster cells produced from small GeoJSON and Parquet files. They also cover land and water composition, source integrity, checkpoint reuse, interruption and timing.
 

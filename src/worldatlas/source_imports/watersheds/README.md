@@ -19,7 +19,7 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 | `feature_id` | Output ID in `atlas.source_features`. |
 | `sources` | Local aliases mapped to catalog IDs for files the calculation reads. |
 | `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
-| `sections` | Ordered lines, terrain divides, flow paths or justified geodesic connectors. |
+| `sections` | Ordered lines, terrain divides, flow paths or justified geodesic connectors. All named lines use the same section and join settings, including grouped basin edges and contours. |
 | `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
 | `start`, `end` | Select the endpoints by source vertex, OSM node, intersection or divide corner. |
 | `terrains` (optional) | Elevation files, height conversion, crop domains, drainage definition and pairs of groups to separate. |
@@ -32,7 +32,7 @@ A join hint chooses an actual intersection. It cannot bridge a gap. Follow the [
 
 When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
 
-For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. As with [selected vector features](../vector/README.md), use `@fid` for a native feature ID and specify `member` for a dataset inside a ZIP or `layer` for a named layer. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature.
+For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. Follow the [vector selection rules](../vector/README.md#vector-selections) for `id_field`, `member` and `layer`. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature.
 
 Set `exterior: true` to follow the outside ring of the selected polygon. To follow one hole, set `interior_ring` instead. For example, `"interior_ring": 0` selects the first hole in provider order. The exterior is excluded from that count. For a multipolygon, the ring index applies to the polygon selected by `part`.
 
@@ -49,7 +49,7 @@ To follow a published drainage divide across several basins, put the provider ID
             "id_field": "HYBAS_ID", "basin_groups": [[41, 42], [99]]}}
 ```
 
-Each group selects whole polygons from the same vector layer. The importer merges the polygons within each group and takes the line they share. The groups must have no overlapping area and share one continuous, unbranched line. Use that line in `sections` and set its joins the same way as for a line selected by provider ID.
+Each group selects whole polygons from the same vector layer. The importer merges the polygons within each group and takes the line they share. The groups must have no overlapping area and share one continuous, unbranched line.
 
 ### Elevation and depth contours
 
@@ -65,7 +65,7 @@ To trace a DEM contour, add a named selector to `lines`.
 }}}
 ```
 
-List the names of the elevation files from `sources` in `rasters`. The files must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system. Use the named line in `sections` and choose its joins the same way as for a vector line.
+List the names of the elevation files from `sources` in `rasters`. The files must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system.
 
 For an elevation or depth contour across the date line, give the west and east limits in signed degrees, for example `"bounds": [174, -54, -174, -46]`. This selects 174°E through 180° to 174°W. Supply aligned WGS84 raster coverage on both sides. The importer joins the native columns before smoothing and tracing. Keep `near` and join hints in signed WGS84 coordinates. This applies only to contours. Drainage domains still require increasing bounds.
 
