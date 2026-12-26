@@ -262,22 +262,24 @@ class LandTopologyTests(unittest.TestCase):
             self.assertEqual(len(polygons), 0)
             self.assertIsNone(sources.water_index(records[:, :0]))
 
-    def test_out_of_order_tiles_join_across_a_shared_and_local_edge(self):
+    def test_pack_tiles_preserves_map_order_across_a_shared_edge(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         grid = Grid(2 * TILE_SIDE, 1, 180 / TILE_SIDE)
         edge = [(grid.north - grid.step, grid.north, 1)]
         west = np.zeros((1, TILE_SIDE), np.int32)
         west[0, -1] = 1
-        save_tile(root / '0.npz', west, 1, Borders([], [], edge, []))
-        save_tile(root / '1.npz', west[:, ::-1], 1, Borders(edge, [], [], []))
-        with ZipFile(root / 'tiles.zip', 'w') as archive:
-            archive.write(root / '0.npz', '0.npz')
-        with ZipFile(root / 'tiles.zip') as archive:
-            components.write_component_grid(
-                grid, archive, {1: root / '1.npz'}, [1, 0], root / 'local'
+        for name in ('dry-land', 'landmass'):
+            save_tile(root / f'{name}-0.npz', west, 1, Borders([], [], edge, []))
+            save_tile(
+                root / f'{name}-1.npz', west[:, ::-1], 1, Borders(edge, [], [], [])
             )
-        with ComponentGrid(root / 'local', grid) as local:
-            self.assertEqual(local.row(0).tolist(), [[TILE_SIDE - 1, TILE_SIDE + 1, 0]])
+        components.pack_tiles(root, [1, 0], root)
+        for name in ('dry-land', 'landmass'):
+            with ZipFile(root / f'{name}.zip') as archive:
+                self.assertEqual(archive.namelist(), ['0.npz', '1.npz'])
+        components.write_world_grid(grid, root / 'dry-land.zip', root / 'world')
+        with ComponentGrid(root / 'world', grid) as world:
+            self.assertEqual(world.row(0).tolist(), [[TILE_SIDE - 1, TILE_SIDE + 1, 0]])
 
     def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
