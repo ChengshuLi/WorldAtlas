@@ -5,6 +5,7 @@ from contextlib import closing, contextmanager
 from unittest.mock import Mock, patch
 
 import numpy as np
+import shapely as shp
 
 from worldatlas.map_build.core.geometry import sample_polygons
 from worldatlas.map_build.core.rle import open_grid
@@ -13,8 +14,13 @@ from worldatlas.map_build.execution.runtime import (
     open_run_attempt,
     save_attempt_code_snapshot,
 )
+from worldatlas.map_build.physical.land_tiles import (
+    SOURCE_INDEX,
+    LandSources,
+    index_tile_sources,
+)
 from worldatlas.shared import r2
-from worldatlas.shared.files import sha256_file
+from worldatlas.shared.files import pin_file, sha256_file, write_json
 from worldatlas.source_assets.cache import SourceCache
 
 
@@ -24,6 +30,35 @@ def physical_mask(grid, window, land, water=()):
     if len(water):
         mask &= sample_polygons(np.asarray(water), grid, window) == 0
     return mask
+
+
+def write_test_coastline(root, grid, polygons, timing, lock):
+    """Index test polygons and pin the local inputs for a parent division."""
+    source = write_json(
+        root / "land.geojson",
+        dict(
+            type="FeatureCollection",
+            features=[
+                dict(type="Feature", geometry=shp.geometry.mapping(p), properties={})
+                for p in polygons
+            ],
+        ),
+    )
+    layers = [dict(dataset=str(source), files=[pin_file(source)], where=None)]
+    settings = write_json(root / "land.json", dict(land=layers))
+    config = write_json(root / "config.json", dict(source_directory=str(root)))
+    water = write_json(root / "water.json", dict(files=[]))
+    write_json(
+        root / "report.json",
+        dict(
+            land_config=pin_file(settings),
+            configuration=pin_file(config),
+            inland_water=pin_file(water),
+        ),
+    )
+    index = root / "components" / SOURCE_INDEX
+    index_tile_sources(grid, root, index, layers, [], 1, timing, 1, lock)
+    return LandSources(index, layers, None)
 
 
 def r2_file_pin(path, *, key=None):

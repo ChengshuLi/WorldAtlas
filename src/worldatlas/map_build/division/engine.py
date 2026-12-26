@@ -66,6 +66,7 @@ from worldatlas.map_build.physical.land_tiles import (
 from worldatlas.shared.files import FilePin, JSONValue, compact_json_bytes
 
 AREA_OPERATIONS = ("assign_area", "divide_area")
+LAND_COMPONENT_ARCHIVES = {"land": DRY_LAND_ARCHIVE, "landmass": LANDMASS_ARCHIVE}
 
 
 class OwnershipReceipt(TypedDict):
@@ -629,8 +630,7 @@ class ParentDivision:
             inputs = self.file_checksums.row_streams(physical)
         else:
             root = self.full_physical_grid_directory.parent / "components"
-            dry_land = physical_class == "land"
-            archive = root / (DRY_LAND_ARCHIVE if dry_land else LANDMASS_ARCHIVE)
+            archive = root / LAND_COMPONENT_ARCHIVES[physical_class]
             directory = self.temporary_directory / f"{archive.stem}-components"
 
             def build_land_components() -> None:
@@ -638,7 +638,7 @@ class ParentDivision:
                 if self.parent_id == 0:
                     write_world_grid(self.grid, archive, directory)
                 else:
-                    sources = self.land_sources(dry_land=dry_land)
+                    sources = self.land_sources(dry_land=physical_class == "land")
                     scoped_components(
                         self.grid,
                         sources,

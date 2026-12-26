@@ -1,7 +1,7 @@
 """Parent selection, operative reuse identity and exact descendant membership."""
 
 import copy
-import json
+from contextlib import closing
 from itertools import product
 from pathlib import Path
 import tempfile
@@ -11,6 +11,7 @@ from typing import get_args
 import unittest
 from unittest.mock import Mock, patch
 import numpy as np
+import shapely as shp
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer, patch_rows, write_run_rows
@@ -41,8 +42,8 @@ from worldatlas.map_build.execution.runtime import (
     RunLock,
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
-from worldatlas.map_build.test_support import selection
-from worldatlas.shared.files import pin_file, sha256_file
+from worldatlas.map_build.test_support import selection, write_test_coastline
+from worldatlas.shared.files import sha256_file
 
 
 def write_test_land(root: Path, physical: np.ndarray) -> None:
@@ -692,55 +693,11 @@ class HierarchyTests(unittest.TestCase):
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
             write_test_land(root, physical)
-            source = root / 'land.geojson'
-            source.write_text(
-                json.dumps(
-                    dict(
-                        type="Polygon",
-                        coordinates=[
-                            [[-30, 15], [30, 15], [30, 45], [-30, 45], [-30, 15]]
-                        ],
-                    )
-                )
-            )
-            settings = root / 'land.json'
-            settings.write_text(
-                json.dumps(
-                    dict(
-                        land=[
-                            dict(
-                                dataset=str(source),
-                                files=[pin_file(source)],
-                                where=None,
-                            )
-                        ]
-                    )
-                )
-            )
-            from worldatlas.map_build.physical.land_tiles import SOURCE_INDEX, index_tile_sources
-            from contextlib import closing
-
             with (
                 closing(Timing(root / "events")) as timing,
                 closing(RunLock(root / "lock")) as lock,
             ):
-                index_tile_sources(
-                    grid, root, root / 'components' / SOURCE_INDEX,
-                    json.loads(settings.read_text())['land'], [], 1, timing, 1, lock,
-                )
-            config = root / 'config.json'
-            config.write_text(json.dumps(dict(source_directory=str(root))))
-            water = root / 'water.json'
-            water.write_text(json.dumps(dict(files=[])))
-            (root / 'report.json').write_text(
-                json.dumps(
-                    dict(
-                        land_config=pin_file(settings),
-                        configuration=pin_file(config),
-                        inland_water=pin_file(water),
-                    )
-                )
-            )
+                write_test_coastline(root, grid, [shp.box(-30, 15, 30, 45)], timing, lock)
             with self.assertRaisesRegex(
                 ValueError, "requires inherited parent membership"
             ):

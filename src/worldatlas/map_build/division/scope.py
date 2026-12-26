@@ -147,9 +147,11 @@ class Scope:
         landmass = self.physical_component_grid("landmass")
         ids: set[int] = set()
         for feature in points:
-            lon, lat = feature["geometry"]["coordinates"]
-            key = landmass.component_id_at_point(lon, lat)
-            if key is None or dry_land.component_id_at_point(lon, lat) is None:
+            cell = self.grid.cell_at(*feature["geometry"]["coordinates"])
+            if cell is None:
+                raise ValueError("landmass selector is outside the grid")
+            key = landmass.component_id_at_cell(*cell)
+            if key is None or dry_land.component_id_at_cell(*cell) is None:
                 raise ValueError("a landmass selector must identify parent land")
             ids.add(key)
         wanted = np.asarray(sorted(ids), dtype=np.uint32)

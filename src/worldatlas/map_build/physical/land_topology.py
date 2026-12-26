@@ -279,11 +279,7 @@ class LandTile:
             for tile, box, land in self._pieces:
                 surface = land
                 if water is not None:
-                    inland = _coverage(
-                        water,
-                        box,
-                        masked_land=land if cut is None else None,
-                    )
+                    inland = _coverage(water, box, masked_land=land)
                     if not inland.is_empty:
                         surface = land.difference(inland)
                 x, r, y, b = tile

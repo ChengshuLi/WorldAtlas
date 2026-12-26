@@ -42,7 +42,7 @@ from worldatlas.map_build.physical.land_tiles import (
     save_tile,
 )
 from worldatlas.map_build.physical.land_topology import Borders, LandTile
-from worldatlas.map_build.test_support import physical_mask
+from worldatlas.map_build.test_support import physical_mask, write_test_coastline
 from worldatlas.shared.files import pin_file
 
 
@@ -70,59 +70,11 @@ class LandFacesTests(TestCase):
         physical = np.where(labels, 17, 1)
         write_layer(root / 'physical', grid, patch_rows(physical, grid.bounds, grid))
         write_layer(root / 'empty', grid, ())
-        source = root / 'land.geojson'
-        source.write_text(
-            json.dumps(
-                dict(
-                    type='FeatureCollection',
-                    features=[
-                        dict(
-                            type='Feature',
-                            geometry=shp.geometry.mapping(poly),
-                            properties={},
-                        )
-                        for poly in land
-                    ],
-                )
-            )
-        )
-        settings = root / 'settings.json'
-        settings.write_text(
-            json.dumps(
-                dict(
-                    land=[
-                        dict(dataset=str(source), files=[pin_file(source)], where=None)
-                    ]
-                )
-            )
-        )
-        cfg = root / 'config.json'
-        cfg.write_text(json.dumps(dict(source_directory=str(root))))
-        (root / 'report.json').write_text(
-            json.dumps(
-                dict(land_config=pin_file(settings), configuration=pin_file(cfg))
-            )
-        )
-        self.sources = LandSources(
-            root / 'components' / SOURCE_INDEX,
-            json.loads(settings.read_text())['land'],
-            None,
-        )
         self.timing = timing = Timing(root / 'timing.jsonl')
         self.addCleanup(timing.close)
         self.lock = RunLock(root / 'lock')
         self.addCleanup(self.lock.close)
-        index_tile_sources(
-            grid,
-            root,
-            self.sources.source_index,
-            self.sources.coastline,
-            [],
-            1,
-            timing,
-            1,
-            self.lock,
-        )
+        self.sources = write_test_coastline(root, grid, land, timing, self.lock)
         work = root / 'work'
         work.mkdir()
         self.context = ParentDivision(
@@ -588,6 +540,10 @@ class LandFacesTests(TestCase):
             unmodified[0],
         )
 
+    def test_unknown_component_class_cannot_select_a_landmass(self):
+        with self.assertRaisesRegex(KeyError, "mixed"):
+            self.context.physical_component_grid("mixed")
+
     def test_landmass_scope_and_water_rules(self):
         rule = self.rule
         context = self.context
@@ -608,6 +564,8 @@ class LandFacesTests(TestCase):
             self.assertEqual(len(area.landmass_references([self.left])), 2)
             with self.assertRaisesRegex(ValueError, 'identify parent land'):
                 area.landmass_references([feature(shp.Point(-55.5, 0.5))])
+            with self.assertRaisesRegex(ValueError, 'outside the grid'):
+                area.landmass_references([feature(shp.Point(0, -90))])
             bad = dict(rule, physical_class='water')
             with self.assertRaisesRegex(ValueError, 'land rule'):
                 scoped(bad)

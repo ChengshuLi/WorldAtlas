@@ -200,13 +200,9 @@ class LandCut:
         self.areas = shp.STRtree(
             [shp.geometry.shape(dict(f['geometry'])) for f in areas]
         )
-        coords, ids = shp.get_coordinates(lines, return_index=True)
-        keep = ids[1:] == ids[:-1]
-        self.lines = shp.STRtree(
-            np.asarray(
-                shp.linestrings(np.stack((coords[:-1][keep], coords[1:][keep]), axis=1))
-            )
-        )
+        # Pyright ships Shapely 2.1 stubs. get_segments is public in 2.2.
+        segments = shp.get_segments(lines)  # pyright: ignore[reportAttributeAccessIssue]
+        self.lines = shp.STRtree(segments)
 
     def __call__(
         self, land: BaseGeometry, grid: Grid, tile: GridWindow
@@ -292,8 +288,7 @@ def _coastal_terminals(
                 if len(boundaries.query(link, predicate='intersects')) != 1:
                     continue
                 polygons = sources.coastline_polygons(index[key])
-                tree = shp.STRtree(polygons)
-                landmass = shp.union_all(tree.geometries[tree.query(link)])
+                landmass = shp.union_all(polygons[shp.intersects(polygons, link)])
                 if (
                     landmass.contains(shp.Point(xy))
                     and landmass.disjoint(shp.Point(centre))

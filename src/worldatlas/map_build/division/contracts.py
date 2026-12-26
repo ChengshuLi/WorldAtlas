@@ -124,11 +124,10 @@ ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
 }
 
 
-# A geographic selector and its dry-land counterpart meet the same link
-# requirement. The compiler keeps the original role for evaluating the rule.
+# Either kind of shore reference satisfies the same link requirement.
+# Keep the original role for evaluating the rule.
 COUNT_ROLES: dict[RuleFeatureRole, RuleFeatureRole] = {
     "landmass_reference": "distance_reference",
-    "scope_landmass": "scope_component",
 }
 
 

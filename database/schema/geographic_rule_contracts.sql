@@ -16,7 +16,6 @@ CREATE FUNCTION atlas.geographic_feature_count_role(role_name text)
 RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT CASE role_name
     WHEN 'landmass_reference' THEN 'distance_reference'
-    WHEN 'scope_landmass' THEN 'scope_component'
     ELSE role_name
   END;
 $$;
