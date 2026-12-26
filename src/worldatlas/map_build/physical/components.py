@@ -51,10 +51,11 @@ def _strips(
     """
 
     def tile_file(key: int) -> Path | BytesIO:
-        """Locate a tile after clipping.
+        """Use the same tile for edge connections and cell runs.
 
         Returns:
-            A local replacement if present, otherwise the shared physical tile.
+            A parent-clipped or rule-cut file when present, otherwise the
+            original tile from the shared physical archive.
         """
         if key in patches:
             return patches[key]
@@ -116,11 +117,20 @@ def write_component_grid(
     keys: list[int],
     directory: Path,
 ) -> None:
-    """Join a set of tiles into one global component grid in row order."""
+    """Join selected tiles into a component grid in global map coordinates.
+
+    Args:
+        grid: Physical map grid.
+        archive: Shared physical tiles, kept open by the caller.
+        patches: Local files that supersede or supplement the archive by tile ID.
+        keys: Selected tile IDs in any order.
+        directory: New directory for the component runs and row index.
+    """
     directory.mkdir()
     offsets = np.zeros(grid.height + 1, dtype='<u4')
     with (directory / 'runs.u32le').open('wb') as stream:
-        for runs in _strips(grid, archive, patches, keys):
+        # West and north neighbors must precede each tile in both passes.
+        for runs in _strips(grid, archive, patches, sorted(keys)):
             np.add.at(offsets, runs[:, 0] + 1, 1)
             runs[:, 1:].astype('<u4', copy=False).tofile(stream)
     index = RowRunIndex(0, offsets.cumsum()).trimmed()

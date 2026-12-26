@@ -6,6 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 import pyarrow as pa
@@ -19,15 +20,18 @@ from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical import components
 from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
+    TILE_SIDE,
     LandMasks,
     LandSources,
     index_tile_sources,
+    save_tile,
 )
 from worldatlas.map_build.physical.land_topology import (
+    Borders,
+    LandTile,
     _coverage,
     _overlaps,
     label_land,
-    LandTile,
 )
 from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.map_build.test_support import physical_mask
@@ -102,7 +106,10 @@ class LandTopologyTests(unittest.TestCase):
         east = shp.box(0.5, -1, 2, 2)
         mask = physical_mask(self.grid, window, [west, east])
         self.assertTrue(mask[2, 2])
-        for a, b in [(shp.segmentize(west, 0.25), east), (west, shp.segmentize(east, 0.25))]:
+        for a, b in [
+            (shp.segmentize(west, 0.25), east),
+            (west, shp.segmentize(east, 0.25)),
+        ]:
             for parts, expected in [([a, b], 2), ([b, a], 1)]:
                 labels = label_land(np.array(parts), self.grid, window, mask, {})
                 self.assertEqual(labels[2, 2], expected)
@@ -255,12 +262,24 @@ class LandTopologyTests(unittest.TestCase):
             self.assertEqual(len(polygons), 0)
             self.assertIsNone(sources.water_index(records[:, :0]))
 
+    def test_out_of_order_tiles_join_across_a_shared_and_local_edge(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(2 * TILE_SIDE, 1, 180 / TILE_SIDE)
+        edge = [(grid.north - grid.step, grid.north, 1)]
+        west = np.zeros((1, TILE_SIDE), np.int32)
+        west[0, -1] = 1
+        save_tile(root / '0.npz', west, 1, Borders([], [], edge, []))
+        save_tile(root / '1.npz', west[:, ::-1], 1, Borders(edge, [], [], []))
+        with ZipFile(root / 'tiles.zip', 'w') as archive:
+            archive.write(root / '0.npz', '0.npz')
+        with ZipFile(root / 'tiles.zip') as archive:
+            components.write_component_grid(
+                grid, archive, {1: root / '1.npz'}, [1, 0], root / 'local'
+            )
+        with ComponentGrid(root / 'local', grid) as local:
+            self.assertEqual(local.row(0).tolist(), [[TILE_SIDE - 1, TILE_SIDE + 1, 0]])
+
     def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
-        from zipfile import ZipFile
-
-        from worldatlas.map_build.physical.land_tiles import save_tile
-        from worldatlas.map_build.physical.land_topology import Borders
-
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         grid = Grid(4, 1, 90)
         borders = Borders([], [], [], [])
