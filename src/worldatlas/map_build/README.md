@@ -53,7 +53,7 @@ Pass the workspace root to `--work-dir`. The command appends `inputs/` itself. I
 
 The [build configuration](config.json) defines the [world grid](../../../docs/data-strategy.md#map-projection-and-dimensions), physical inputs and processing options.
 
-- Each layer in `sources.land_config.land` lists all required coastline files once in `files`. Set `dataset` to the ZIP member path, R2 key, or Neon source ID of the entry GDAL opens. For a Shapefile, select the `.shp` and include its companion files in the list. Set `where` to a filter expression on the layer’s fields, or use `"where": null` to select every polygon in the layer.
+- Each layer in `sources.land_config.land` lists all required coastline files once in `files`. Set `dataset` to the ZIP member path, R2 key, or Neon source ID of the entry GDAL opens. For a Shapefile, select the `.shp` and pin the `.shp`, `.shx`, `.dbf`, `.prj` and any other files with the same stem in that directory. Set `where` to a filter expression on the layer’s fields, or use `"where": null` to select every polygon in the layer.
 - `sources.inland_water` holds the rasterizer settings and raw water file list.
 
 All physical stages use the same `Grid`. The builder saves its dimensions and source pins in `physical-build-config.json` so the [standalone physical command](physical/README.md#use) can repeat that part of the build. `physical_controls.minimum_free_bytes` sets one disk reserve for the physical stages.

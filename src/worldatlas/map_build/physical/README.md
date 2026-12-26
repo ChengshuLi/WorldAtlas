@@ -36,9 +36,11 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
-The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. A window with one polygon reuses the mask directly. With multiple polygons the builder draws the smaller pieces and tests the remaining cell centres against the most complex polygon. When clipping shifts a shoreline past a land cell’s centre, the builder uses the closest piece with positive area inside that cell. A tie or a missing piece stops the build. Connections between polygons always come from their original geometry.
+The builder indexes source files in parallel and combines the results in source order. In a window with one polygon, it uses the physical mask directly. With multiple polygons, it draws all but the most complex one and tests the remaining cell centres against that polygon.
 
-The physical stage saves three files under `components/` alongside its `report.json`. The index refers to the original files, so keep the shared input cache available for divisions that read source polygons.
+The mask determines which cells need land labels. Clipping a polygon or [cutting a boundary](../division/README.md#how-it-works) can round a shoreline past a cell centre. If a masked land cell is left without a label, the builder chooses the piece closest to its centre among those covering positive area in that cell. A tie or a missing piece stops the build. This step assigns a label without changing the coastline or connecting separate polygons.
+
+The physical stage saves three files under `components/` alongside its `report.json`. When a division needs source polygons, it uses the cache recorded in the original physical build’s `source_directory`. Missing files can require R2 access even with `--reuse-from`.
 
 | File | Contents |
 | --- | --- |
@@ -56,7 +58,7 @@ A standalone build keeps [checkpoints, timing and code snapshots](../execution/R
 
 The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
-The physical stage extracts the coastline files from the ZIP in the [shared input cache](../../source_assets/README.md#how-it-works). It can download the next water file while rasterizing the current file. The physical report’s `downloaded_shard_count` counts water files downloaded during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
+The physical stage reads coastline files and water shards through the [shared input cache](../../source_assets/README.md#how-it-works). The physical report’s `downloaded_shard_count` counts water files downloaded during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
 
 ## Code and tests
 

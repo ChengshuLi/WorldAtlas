@@ -41,7 +41,15 @@ A new branch inherits a snapshot of the dataset registry (`source_datasets`) and
 {"north": "ep-example-north", "south": "ep-example-south"}
 ```
 
-On the configured workstation, run worker commands that need Neon or R2 access through `WorldAtlas-work/analysis/tools/run-worker.py BRANCH COMMAND ...`. The launcher checks the branch endpoint and login, supplies both connections and grants temporary access to the raw source prefix.
+On the configured workstation, Main stores the restricted catalog URL in `~/.config/worldatlas/catalog-connection` and the working URL for each scope in `~/.config/worldatlas/workers/<scope>`. The launcher also uses the [project R2 profile](../README.md#connections-and-storage).
+
+From the repository root, use the project Python environment to list the configured scopes.
+
+```bash
+python ../WorldAtlas-work/analysis/tools/run-worker.py --help
+```
+
+For a worker command, replace `--help` with the scope key from the list (for example, `asia`) followed by the command and its arguments. The launcher checks the endpoint and login, supplies both connections and grants temporary R2 access under `sources/`. It runs the command from the WorldAtlas checkout, so relative paths start there.
 
 Main uses the [dataset command](../src/worldatlas/source_assets/README.md#add-a-dataset) with the direct owner connection on `main`. It connects to each worker endpoint with the same login and host suffix. Workers use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for individual files. Use the shared catalog on `main` as the reference for [handoff checks](../docs/geography.md#report-and-hand-off-the-division).
 
