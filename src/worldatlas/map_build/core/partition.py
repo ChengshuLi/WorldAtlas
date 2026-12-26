@@ -109,19 +109,20 @@ def _crossings(
         yield row, edge, remainder
 
 
-def segment_centres(
-    endpoints: np.ndarray, grid: Grid, tile: GridWindow
-) -> Iterator[tuple[int, int]]:
-    """Find cell centres lying exactly on source segments before clipping.
+def insert_segment_centres(
+    segments: np.ndarray, grid: Grid, tile: GridWindow
+) -> set[tuple[int, int]]:
+    """Preserve exact centre hits as vertices before clipping the segments.
 
     Args:
-        endpoints: Pairs of WGS84 endpoints, shape (N, 2, 2).
+        segments: Tile-local array of two-point WGS84 lines, updated in place.
         grid: Global map grid.
         tile: Half-open column and row ranges (left, right, top, bottom).
 
-    Yields:
-        Global (column, row) pairs. Adjacent segments can share a hit.
+    Returns:
+        Unique global (column, row) pairs on the input lines.
     """
+    endpoints = get_coordinates(segments).reshape(-1, 2, 2)
     # Skip exact arithmetic if the segment's bounding box contains
     # no cell centre. Compare offsets from the grid origin so equal
     # positions round the same way on both sides of each comparison.
@@ -133,7 +134,20 @@ def segment_centres(
         centres = (cells + 0.5) * grid.step
         lo, hi = np.sort(offsets, axis=1).T
         candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
-    yield from _exact_centres(endpoints[candidates], grid, tile)
+    hits: set[tuple[int, int]] = set()
+    for i in np.flatnonzero(candidates):
+        cells = list(_exact_centres(endpoints[i], grid, tile))
+        if not cells:
+            continue
+        hits.update(cells)
+        # Clipping a diagonal may round its intersection with the tile
+        # edge and move the line past a centre. A straight segment can
+        # be ordered by longitude then latitude, in either direction.
+        vertices = set(segments[i].coords)
+        vertices.update((grid.longitude(x), grid.latitude(y)) for x, y in cells)
+        if len(vertices) > 2:
+            segments[i] = LineString(sorted(vertices))
+    return hits
 
 
 def _exact_centres(
@@ -146,25 +160,25 @@ def _exact_centres(
     """
     left, right, top, bottom = bounds
     west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
-    for a, b in endpoints:
-        x0, y0, x1, y1, scale = _scaled_segment(
-            ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
-            ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
-        )
-        half = scale // 2
-        if y0 == y1:
-            row, remainder = divmod(y0 - half, scale)
-            if remainder == 0 and top <= row < bottom:
-                first = max(left, (min(x0, x1) + half - 1) // scale)
-                stop = min(right, (max(x0, x1) + half) // scale)
-                for column in range(first, stop):
-                    yield column, row
-            continue
-        first = max(top, (min(y0, y1) + half - 1) // scale)
-        stop = min(bottom, (max(y0, y1) + half) // scale)
-        for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
-            if remainder == 0 and left <= x < right:
-                yield x, y
+    a, b = endpoints
+    x0, y0, x1, y1, scale = _scaled_segment(
+        ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
+        ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
+    )
+    half = scale // 2
+    if y0 == y1:
+        row, remainder = divmod(y0 - half, scale)
+        if remainder == 0 and top <= row < bottom:
+            first = max(left, (min(x0, x1) + half - 1) // scale)
+            stop = min(right, (max(x0, x1) + half) // scale)
+            for column in range(first, stop):
+                yield column, row
+        return
+    first = max(top, (min(y0, y1) + half - 1) // scale)
+    stop = min(bottom, (max(y0, y1) + half) // scale)
+    for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
+        if remainder == 0 and left <= x < right:
+            yield x, y
 
 
 def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
@@ -187,7 +201,7 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
             # Keep the original endpoint precision in the adjacent grid copy.
             end = (Fraction(b[0]) + shift, b[1])
             hits = _exact_centres(
-                np.asarray([[a, end]]),
+                np.asarray([a, end]),
                 grid,
                 (-grid.width, 2 * grid.width, 0, grid.height),
             )
@@ -259,7 +273,7 @@ def _scan_crossings(
 
 
 def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
-    """Resolve an exact tie when no float fits between neighbouring edges.
+    """Resolve a centre on a boundary using the grid's exact crossing rule.
 
     Returns:
         Index of the polygon containing the centre under the grid's
@@ -270,13 +284,16 @@ def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
     # Move the requested row to row zero for a single exact scanline.
     west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
     north -= y * step
-    # Reject edges away from the row before converting endpoints to fractions.
-    lat = grid.latitude(y)
-    a_lat, b_lat = points[:-1, 1], points[1:, 1]
+    # Exclude edges outside the eastward ray before exact arithmetic.
+    east = points[:, 0] - grid.west
+    south = grid.north - points[:, 1]
+    row = (y + 0.5) * grid.step
     candidates = (
         (ids[:-1] == ids[1:])
-        & (np.minimum(a_lat, b_lat) <= lat)
-        & (np.maximum(a_lat, b_lat) >= lat)
+        & (points[:-1, 1] != points[1:, 1])
+        & (np.maximum(east[:-1], east[1:]) >= (x + 0.5) * grid.step)
+        & (np.minimum(south[:-1], south[1:]) <= row)
+        & (np.maximum(south[:-1], south[1:]) >= row)
     )
     # An odd number of crossings puts the centre inside a face. A hole
     # contributes its own crossings to the same polygon.

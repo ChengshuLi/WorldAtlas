@@ -6,14 +6,15 @@ from pathlib import Path
 import tempfile
 import unittest
 import numpy as np
+from shapely import linestrings
 from shapely.geometry import LineString
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
     divide_regions,
     geographic_cuts,
+    insert_segment_centres,
     rasterize_barriers,
-    segment_centres,
     split_grid_line,
 )
 
@@ -25,19 +26,28 @@ class ExactCrossings(unittest.TestCase):
         # Moving the longitude by one float step can round to the same offset
         # from the western edge. Only the exact centre hit is a tie.
         for x, expected in (
-            (math.nextafter(7.5, -math.inf), []),
-            (7.5, [(12, 4)]),
-            (math.nextafter(7.5, math.inf), []),
+            (math.nextafter(7.5, -math.inf), set()),
+            (7.5, {(12, 4)}),
+            (math.nextafter(7.5, math.inf), set()),
         ):
             y = math.nextafter(22.5, math.inf)
-            segments = np.array([
-                [[x, 22.5], [x, 23]],
-                [[8, 22], [9, 23]],
-                [[0, 23], [8, 24]],
-                [[0, y], [8, y]],
-            ])
-            hits = segment_centres(segments, self.grid, self.grid.bounds)
-            self.assertEqual(list(hits), expected)
+            segments = linestrings(
+                [
+                    [[x, 22.5], [x, 23]],
+                    [[8, 22], [9, 23]],
+                    [[0, 23], [8, 24]],
+                    [[0, y], [8, y]],
+                ]
+            )
+            hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
+            self.assertEqual(hits, expected)
+
+    def test_insert_centres_preserves_the_segment_and_shared_endpoints(self):
+        segments = linestrings([[[30, 30], [7.5, 7.5]], [[7.5, 7.5], [0, 0]]])
+        hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
+        self.assertEqual(hits, {(12, 5), (13, 4)})
+        self.assertEqual(list(segments[0].coords), [(7.5, 7.5), (22.5, 22.5), (30, 30)])
+        self.assertEqual(list(segments[1].coords), [(7.5, 7.5), (0, 0)])
 
     def test_one_float_step_to_each_side_of_a_cell_centre(self):
         for longitude, edge in (

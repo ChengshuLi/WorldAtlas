@@ -17,7 +17,7 @@ from worldatlas.map_build.core.geometry import PolygonRasterizer, sample_polygon
 from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.partition import (
     face_at_centre,
-    segment_centres,
+    insert_segment_centres,
     split_grid_line,
 )
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
@@ -221,49 +221,20 @@ class LandCut:
         lines = self.lines.geometries[self.lines.query(box)]
         if not len(lines):
             return None
+        hits = insert_segment_centres(lines, grid, tile)
         cuts = shp.union_all(lines)
-        outline = land.boundary
-        network = shp.union(outline, cuts)
+        network = shp.union(land.boundary, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
         parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
         labels = sample_polygons(parts, grid, tile)
-        # GDAL can assign an exact centre hit to the last polygon drawn.
-        # Use the original segment and the same south-then-west tie rule
-        # as grid cuts, independently of polygon order and clipping.
-        endpoints = shp.get_coordinates(lines).reshape(-1, 2, 2)
-        hits = set(segment_centres(endpoints, grid, tile))
-        edges = [outline, *lines]
+        # GDAL breaks ties by drawing order. Use the grid's exact rule
+        # even when no floating-point position fits between adjacent cuts.
         for x, y in hits:
-            lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
-            if not shp.contains_xy(land, lon, lat):
-                continue
-            south = _first_interval(edges, (lon, lat), (lon, box.bounds[1]))
-            west = None
-            if south is not None:
-                west = _first_interval(edges, (lon, south), (box.bounds[0], south))
-            if south is not None and west is not None:
-                (face,) = np.flatnonzero(shp.contains_xy(parts, west, south))
-            else:
-                # Adjacent floats leave no interior point to test on this axis.
-                face = face_at_centre(parts, grid, x, y)
-            labels[y - tile.top, x - tile.left] = face + 1
+            if shp.contains_xy(land, grid.longitude(x), grid.latitude(y)):
+                labels[y - tile.top, x - tile.left] = (
+                    face_at_centre(parts, grid, x, y) + 1
+                )
         return parts, _open_edges(parts, box, cuts), labels
-
-
-def _first_interval(
-    edges: list[BaseGeometry], start: tuple[float, float], end: tuple[float, float]
-) -> float | None:
-    """Find an interior coordinate directly south or west without crossing an edge.
-
-    Returns:
-        The midpoint of the first open interval, or None if it rounds onto an edge.
-    """
-    axis = int(start[0] == end[0])
-    ray = shp.LineString([start, end])
-    hits = shp.get_coordinates(shp.intersection(edges, ray))[:, axis]
-    stop = hits[hits < start[axis]].max(initial=end[axis])
-    midpoint = float((stop + start[axis]) / 2)
-    return midpoint if stop < midpoint < start[axis] else None
 
 
 def _coastal_terminals(

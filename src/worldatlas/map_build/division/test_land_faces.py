@@ -631,6 +631,21 @@ class LandFacesTests(TestCase):
                 self.assertEqual(len(parts), 3)
                 self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(interior)))
 
+    def test_a_converging_cut_cannot_hide_the_face_just_south_of_a_centre(self):
+        # The sloping edge approaches the horizontal cut from below. At
+        # (0.5, 0.5) its latitude rounds to 0.5, but it meets the cut only
+        # at x = 1.5. A probe between the two edges would skip this wedge.
+        paths = [
+            [(-10, 0.5), (10, 0.5)],
+            [(-10, -6), (-0.5, np.nextafter(0.5, -np.inf)), (1.5, 0.5)],
+        ]
+        window = GridWindow(170, 190, 80, 100)
+        for lines in (paths, [p[::-1] for p in reversed(paths)]):
+            cut = LandCut(np.array([shp.LineString(p) for p in lines]), [], self.root)
+            _, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
+            self.assertEqual(labels[9, 10], labels[10, 3])
+            self.assertNotEqual(labels[9, 10], labels[10, 10])
+
     def test_centre_tie_at_the_edge_of_a_hole(self):
         window = GridWindow(170, 190, 80, 100)
         # The outer face also surrounds the centre. Its hole must cancel
