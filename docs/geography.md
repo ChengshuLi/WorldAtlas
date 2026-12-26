@@ -43,7 +43,9 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ### Choose the land scope
 
-A boundary can cross inland water. The scope determines which dry land receives the result. Choose the first option that fits each landmass within the parent. A single rule can combine selections for different landmasses.
+The builder determines [connectivity](../src/worldatlas/map_build/physical/README.md#physical-connectivity) from source polygons within the parent. A landmass is a connected area before subtracting inland water. A dry component is a connected piece left after subtraction.
+
+With either `scope_landmass` or `scope_component`, `divide_area` cuts the landmass, so the boundary can cross inland water. The scope determines which dry land receives the result. Choose the first option that fits each landmass. A single rule can combine selections for different landmasses.
 
 1. **Default to `scope_landmass`.** Apply the boundary to all dry land on the selected landmass within the parent, including inland islands.
 2. **Use `scope_component` when islands should follow the nearest shore.** Select each connected piece of dry mainland that should receive the result. Leave intervening islands to `nearest_land`.
@@ -129,10 +131,10 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 5. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Compare complete alternatives before rebuilding. For contours, vary height and smoothing separately and check unstable routes against independent evidence. Correct the source line, scope or reference set. Never patch individual cells. Compare the same views before and after each fix. Fewer warnings or fewer changed cells alone do not establish geographic improvement.
 
-6. **Check for regressions.** Verify exact coverage of the parent, an unchanged physical grid and unchanged ownership outside the parent. Compare with the previous verified pass when available. Confirm the baseline in the viewer or select it with `--compare-to EARLIER_BUILD`.
+6. **Check for regressions.** Verify that the division covers the current parent exactly, leaves ownership outside it unchanged and preserves the physical grid. Compare with the previous verified pass when available. Confirm the baseline in the viewer or select it with `--compare-to EARLIER_BUILD`.
 
    - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the names differ, it shows the maps without change totals. Establish which children correspond before counting changes.
-   - **Changed cells.** Use **Compare** to review each change. Cells entering or leaving the parent show **Outside parent** on one side. Review those separately from changes within the parent. Check new fragments and water affected by changed shores. A recipe-only simplification preserves every assignment. When cells change, justify the geographic result.
+   - **Changed cells.** Use **Compare** to review each change. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. A recipe-only simplification preserves every assignment. When cells change, justify the geographic result.
 
 ## Report and hand off the division
 
