@@ -1,26 +1,30 @@
 # Preview, publish and restore a map
 
-Map building calculates cells. The release command packages a completed build, stages a numbered candidate and publishes that candidate after review. Use the [project environment and credentials](../../../README.md#pipeline-code). Staging and publishing require the direct `NEON_DATABASE_URL` so uploads and publication cannot overlap. Release commands use the project's R2 account and stage website bundles in `worldatlas`, the bucket served by the Worker.
+Stage a [completed build](../map_build/README.md#use), review the numbered candidate and publish those same files after approval. Staging and publishing use a shared session lock and require a direct [Neon connection and R2 access](../../../README.md#connections-and-storage). The Worker serves the `worldatlas` bucket.
+
+A **version** such as `v9.0` identifies the official selection once published. A **candidate ID** such as `v9.0-rc.1` identifies one specific bundle, even after publication. Use a new, unused ID for a new candidate.
 
 ## Use
 
 ### Stage a preview
 
+From the repository root, set `CANDIDATE` to the full candidate ID and use the directory produced by the build.
+
 ```bash
-worldatlas-release stage v9.0-rc.1 \
-  /absolute/path/to/worldatlas-work/runs/preview --viewer web/viewer
+work=/absolute/path/to/WorldAtlas-work
+worldatlas-release stage "$CANDIDATE" "$work/runs/preview" --viewer web/viewer
 ```
 
-The preview is at `/releases/v9.0-rc.1/index.html`. The homepage continues to show the published release. Changed contents require a new candidate number while a version is in review. Once a version is official, stage further changes under a new map version.
+Staging verifies the uploaded files, writes and verifies the manifest, then registers it in Neon. The homepage stays on the published version. Review the exact path printed by the command, such as `/releases/v9.0-rc.1/index.html`. Changed contents require a new candidate number. Once a version is official, stage further changes under a new version.
 
-Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. The viewer uses that coverage with shared world overview, regional, 90 m, and 30 m images at fixed versioned paths.
+Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. Staging includes the coverage file. The overview, regional, 90 m and 30 m images must already be available at the [shared terrain paths](../../../web/README.md#how-it-works).
 
 ### Publish and retire previews
 
-After the user reviews and approves the candidate:
+After approval, confirm that `CANDIDATE` still names the reviewed bundle.
 
 ```bash
-worldatlas-release publish v9.0-rc.1
+worldatlas-release publish "$CANDIDATE"
 ```
 
 Publishing a preview for the first time requires a higher version than the current release recorded in Neon. Publication verifies the files, commits the approved release in Neon and updates the homepage. The command prints `Published` as soon as the homepage update succeeds. It then removes the other candidate folders and rows for that version, including partial uploads that stopped before registration, and reports when cleanup finishes. Candidates of a version still under development stay available. Shared raw sources under `sources/` require a separate dependency check.
@@ -29,7 +33,7 @@ Publishing serves the existing grid and legend. Retry an interrupted publication
 
 ### Restore inputs
 
-**1. Extract the archived inputs.** `restore-inputs` verifies `inputs.json.gz` in R2 and saves the release's settings, geographic selection and captured code in a new local directory. The command finishes once those files are on disk.
+**1. Extract the archived inputs.** Use the exact candidate ID or an official version. This step needs read access to the release catalog and R2. A pooled Neon connection works for restoration. `restore-inputs` verifies the manifest and `inputs.json.gz` and writes `configuration.json`, `selection.json`, `run.json`, `report.json` and the captured code into a new directory.
 
 ```bash
 worldatlas-release restore-inputs v9.0-rc.1 /absolute/path/to/restored-inputs
@@ -37,28 +41,32 @@ worldatlas-release restore-inputs v9.0-rc.1 /absolute/path/to/restored-inputs
 
 **2. Install the captured code and its environment.** `run.json` lists the code ID for each attempt as that attempt's `source_archive.sha256`. Use the snapshot for the attempt you want to replay. Follow its archived map-building README for the recorded native GDAL setup.
 
+Use a separate environment for the replay so installing the captured package leaves the working installation intact.
+
 ```bash
 cd /absolute/path/to/restored-inputs/code/CODE_ID
-micromamba create -f environment.yml
-micromamba activate worldatlas
-python -m pip install --no-deps .
+micromamba create -n worldatlas-replay -f environment.yml
+micromamba run -n worldatlas-replay python -m pip install --no-deps .
+micromamba run -n worldatlas-replay bash
 ```
 
-**3. Run map building to recalculate the cells.** The builder uses the saved selection, including the geographic records and coordinates captured from Neon. It fetches the pinned raw coastline and inland-water inputs from R2 as needed. After the build finishes, check the map streams against the release manifest's `decoded_sha256` values or run [`worldatlas-compare`](../map_build/README.md#compare-a-finished-build) to see which assignments changed.
+**3. Rebuild from the saved selection.** The build reads the archived geographic records and coordinates without querying Neon. It fetches uncached coastline and inland-water inputs from R2.
+
+Check the archived builder’s `--help` and the `divide` field in `run.json` before running the command. For a list of parent IDs, append one `--divide` option per ID. For example, `[0, 12]` requires `--divide 0 --divide 12`. Older releases take `--work-dir "$work"` and append `inputs/` themselves.
 
 ```bash
-mkdir -p /absolute/path/to/worldatlas-work/replay
+work=/absolute/path/to/WorldAtlas-work
+mkdir -p "$work/runs"
 worldatlas-build /absolute/path/to/restored-inputs/configuration.json \
-  /absolute/path/to/worldatlas-work/replay/run \
-  --cache-dir /absolute/path/to/worldatlas-work/replay/inputs \
+  "$work/runs/replay" --cache-dir "$work/inputs" \
   --selection /absolute/path/to/restored-inputs/selection.json
 ```
 
-Check the archived builder’s `--help` for its cache option. Older versions take `--work-dir /absolute/path/to/worldatlas-work/replay` and use the `inputs/` directory under it. Check the `divide` field in the restored `run.json`. If it lists parent IDs, add one `--divide` argument for each ID when you rebuild. For example, `[0, 12]` means add `--divide 0 --divide 12`.
+**4. Check the result.** Compare the SHA-256 values for `final/rows.u32le` and `final/runs.u32le` with `rows` and `runs` in the release manifest’s `decoded_sha256`. Use [`worldatlas-compare`](../map_build/README.md#compare-a-finished-build) to locate changed assignments.
 
-If replay fails because a pinned R2 key is missing, manually look up the source in Neon's `atlas.source_assets` table. Use the current key in the restored inputs only if the byte count and SHA-256 match the archive.
+If a pinned R2 key is missing, look up the source in Neon's `atlas.source_assets` table. Use the current key in a working copy of the restored inputs only if the byte count and SHA-256 match the archive. Preserve the original archive.
 
-Restore copies the saved build records as recorded. Use the release tooling from the corresponding revision for older archives that predate complete build and code snapshots.
+For older archives that predate complete build and code snapshots, use the release tooling from the corresponding revision.
 
 ## How it works
 
@@ -68,9 +76,9 @@ Each release has one R2 folder, `releases/RELEASE_ID/`, containing its viewer, c
 
 Each release serves one grid of the deepest assigned owners. Packaging verifies the completed build's `map-modes.json` and copies its colors, legend counts, and category lookups into the release's `config.json`. The reserved colors for water and unbuilt land come from the same build's saved request. This keeps the displayed colors paired with the boundaries used to generate them. [Build coloring step](../map_build/README.md#coloring-the-finished-map)
 
-The archive holds the saved configuration, geographic selection, construction settings, source catalog references, run identity and build report. The run identity records the inputs and options needed to resume. Each attempt records its own runtime versions, source revision and setup files in `producer.json`. Packaging reads the saved run, never today's editable geography in Neon.
+The archive holds the saved configuration, geographic selection, construction settings, source catalog references, run identity and build report. The run identity records the inputs and options needed to resume. Packaging reads the saved run, never today's editable geography in Neon.
 
-Raw files remain under `sources/`, shared across releases. Staging uses the exact configuration saved in the completed run’s `build-config.json` and checks it against the original request checksum. Its physical settings list the coastline files and all inland-water shards inline. Each entry identifies a source in the frozen catalog or supplies a direct R2 pin with its location, byte size and SHA-256. A fresh machine can then download the same bytes. Keep any raw source needed by working geography or a retained release. Before removing a raw object and its Neon catalog row, check the working inputs and all surviving archives.
+Raw files remain under `sources/`, shared across releases. Staging checks `build-config.json` against the original request checksum. The archive includes [physical input references](../map_build/README.md#physical-grid) so a new machine can fetch the same bytes. Before removing a raw object or catalog entry, check the working inputs and all retained release archives.
 
 Neon's `map_releases` row contains the bundle ID, R2 bucket, manifest checksum and publication-state flags. The release command derives the folder path from the bundle ID. The folder's `manifest.json` lists file locations, sizes, checksums and media types. Neon pins the manifest, and the manifest pins the files.
 
@@ -78,11 +86,7 @@ Neon's `map_releases` row contains the bundle ID, R2 bucket, manifest checksum a
 
 ### Archived code
 
-New build attempts capture the installed WorldAtlas source files and the project `environment.yml`, `pyproject.toml`, schema and README before computation. Staging requires a captured snapshot for every recorded build attempt and includes those bytes in `inputs.json.gz`. The archive contains the code captured by the build, which can be restored independently of Git history.
-
-Each attempt's producer record identifies its source archive. Identical snapshots are stored once per release; resumed attempts using different code retain each snapshot. Keep code unchanged while an attempt runs; edits between attempts are captured on resume. This does not add a restriction on resuming with changed code.
-
-The snapshot includes source and setup definitions. Reproduction uses the recorded Python and native library versions, the native GDAL setup described in the archived map-building guide, and the recorded raw files in R2. The current source snapshot adds approximately 0.5 MB compressed per distinct code version.
+Staging requires the [code snapshot](../map_build/execution/README.md#code-snapshots) for each recorded build attempt. It stores identical snapshots once in `inputs.json.gz`. If a resume used different code, the archive keeps both versions. You can [restore the captured code](#restore-inputs) independently of Git history.
 
 ## Code and tests
 

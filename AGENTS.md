@@ -6,6 +6,7 @@ These rules apply to every agent working in this repository. Keep code, document
 
 - Start with the actual inputs, outputs and callers. Before adding or keeping an option, field, helper, check or compatibility path, identify the supported workflow that needs it. Check real configurations, records or artifacts when usage is unclear.
 - Prefer one way to do a job. Remove obsolete paths across code, tests and docs. Keep decisions and data in one place. Avoid defaults, fallbacks and special cases for hypothetical use. Validate where data enters the code. Keep a second check only when it covers a different failure or the data may have changed.
+- Document each behavior in one place. When it changes, update that explanation in the same PR and check its examples against the implementation. Link other guides to the relevant section instead of copying the procedure.
 - Give each function one responsibility and name it for what it does. Reuse an existing project helper, standard-library function or installed library before writing generic code. Review the setup and CI cost before introducing a new dependency or platform requirement.
 - Keep build stages focused on producing their outputs. Run optional comparisons and one-off investigations separately. Keep reusable review scripts and reports in the local analysis workspace. Use local review pages for this project.
 

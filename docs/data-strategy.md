@@ -1,6 +1,6 @@
 # WorldAtlas Data Strategy
 
-This document describes the design for the full project. The [pipeline guide](../src/worldatlas/map_build/README.md) describes the current build.
+This document describes the full project, including the planned location grid, river overlays and historical attributes. For work on the current map, follow the [geography guide](geography.md), [build instructions](../src/worldatlas/map_build/README.md) and [release workflow](../src/worldatlas/map_releases/README.md).
 
 ## Contents
 
@@ -41,7 +41,7 @@ Geography and historical attributes use three kinds of records.
 2. **Editable data** stores geometry, values, reasoning and provenance in Neon. Construction records describe how to regenerate source-derived geography. Each release preserves the records used for that build.
 3. **Published releases** contain the reviewed map, viewer and metadata for an exact saved input selection.
 
-Workers can edit separate areas in parallel. Those edits do not change the published website, which reads immutable release files from R2. Build a numbered candidate, review its exact files and inputs, then publish those same files. Approval belongs to the candidate; individual editable records do not need a separate draft/accepted workflow.
+Workers can edit separate areas in parallel. Those edits do not change the published website, which reads immutable release files from R2. Build a numbered candidate, review its exact files and inputs, then publish those same files. Approval applies to that candidate. Individual editable records need no separate approval status.
 
 GitHub tracks code, schemas, documentation, and task issues. The user merges pull requests.
 
@@ -61,7 +61,9 @@ Use the same geographic hierarchy throughout history. From smallest to largest, 
 
 #### Classifying and assigning cells
 
-Use each cell’s center to determine whether it is land or water and which location it belongs to. If a cell’s center falls exactly on a boundary shared by two or more locations, assign it to the location with the lowest stable numeric ID. Every cell within the map’s coverage belongs to exactly one land or non-river-water location.
+Use the cell center to classify each map cell as land or water. The [current build](../src/worldatlas/map_build/README.md#inside-one-parent-division) assigns each cell to the deepest owner built for that part of the map. See the [division engine](../src/worldatlas/map_build/division/README.md#how-it-works) for distance ties and boundary cuts.
+
+For the final location grid, every cell must belong to exactly one land or non-river-water location. The planned location-level rule gives a center exactly on a shared location boundary to the location with the lowest stable numeric ID.
 
 Investigate gaps and overlaps in source polygons before using them. Document any approximation and its consequences.
 
@@ -71,11 +73,13 @@ Assign every land cell to an ordinary location. Follow the [geographic boundary 
 
 Research sparse areas in proportion to their significance. Locations have no imposed maximum size. Check how the geography of smaller units fits the proposed parent division. Subdivisions must cover every cell in their parent area exactly once and stay within the parent.
 
-We chose a grid resolution fine enough to give every important inhabited island and every island of historical or geographic significance at least one land cell.
+The goal is to represent every important inhabited island and every island of historical or geographic significance with at least one land cell. Check coverage explicitly. A small or narrow island can fall between cell centers.
 
 #### Water rules
 
 Non-river-water locations are named and selectable. Land-continent groups include nearby seas, island-region waters, and lakes. Ocean groups cover the remaining ocean waters. Broad waters may be grouped with relevant continents. Adjacent groups may share large seas. Some lakes may be too small to appear at this resolution.
+
+The following rules govern World → continents. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
 
 **Bounded and shared seas.** Group these seas separately using documented geographic limits, including their bays, sounds, and passages. List the waters that belong to each sea group. A source dataset may draw the main sea, its bays, and its passages separately. Apply the chosen geographic boundary convention consistently when source conventions differ. For a shared sea, identify the continents whose physical shores border it. Assign each water cell to the continent with the nearest physical shore among those continents.
 
@@ -93,13 +97,11 @@ Store one canonical logical grid. Row runs let the builder write the grid increm
 
 ### Research, cell review, publication, and rivers
 
-Generate candidate cell assignments from polygons and research inputs. For each proposal, record the geographic unit being divided, such as the province when proposing its locations. Store its editable definitions, sources and reasoning in Neon; freeze the exact inputs with each candidate build for review. Use the same approach at every level of the hierarchy. Keep incomplete or invalid work when it can be corrected. Check IDs, hierarchy, and whether the source geometry can be used. Each cell in the approved parent area must belong to exactly one child area, and every child cell must be inside the parent. Investigate source-polygon gaps and overlaps. Check conflicts against the affected records and relevant parent boundaries. Separate areas can proceed in parallel, and work can continue in one area while the same level is still being completed elsewhere.
+Give each geographic scope one owner from research through delivery. Separate areas can proceed in parallel, including at different levels. Record the parent being divided, the proposed definitions, sources and reasoning in Neon. Keep correctable work separate from approved results.
 
-Each geography-research scope has one accountable owner from research through validation and delivery; separate areas can proceed concurrently.
+Follow the [division review and handoff procedure](geography.md#review-the-map-and-the-cells). At each level, the user reviews the rendered map at native resolution. Show the approved parent boundary and labeled, color-coded child cells. Support zoom, pan and inspection of the evidence. Highlight conflicts, gaps, overlaps and missing inhabited islands.
 
-Rasterize each proposal to actual map cells at the chosen resolution, using IDs for that hierarchy level. The previews are temporary. The final location grid is canonical. At each level, the user approves the rendered cell map. Show the approved parent boundary and labeled, color-coded child cells. Let the user zoom, pan, and inspect sources and reasoning. Highlight issues and inhabited-island exceptions. Only valid, user-approved proposals feed the next level or publication. A change to an approved parent requires renewed cell-map approval.
-
-Build one release candidate from the selected geography and viewer code. Review the rendered candidate and record approval for its exact files and inputs. Publish shared-grid updates one at a time. Verify the candidate files, record the release and its grid references in Neon, then switch the homepage to those same files. The working geography remains editable for future releases.
+Only valid, user-approved maps feed the next level or publication. A change to an approved parent requires renewed cell-map approval. Publish shared-grid updates one at a time through the [release workflow](../src/worldatlas/map_releases/README.md#stage-a-preview). Intermediate previews are temporary. The final location grid is canonical.
 
 After all locations are finalized, complete a dedicated river-data and map-review pass before historical attribute research. Rivers are selectable line overlays with names and details, enough tolerance to select a river near its line, and minimum visible width. River overlays preserve underlying cell location IDs. Store river IDs, names, source lines, and geographic access links.
 
@@ -111,7 +113,9 @@ For land locations, derive lake access from neighboring locations classified as 
 
 ### Map rendering
 
-Present one continuous world map with horizontal longitude wrapping and vertically clamped panning. Load and verify the complete native-resolution cell data up front before enabling map interaction, retaining a compact lossless representation rather than expanding the whole world into a dense bitmap. Zooming, panning, and cell picking operate entirely on the loaded data, with viewer-device WebGL/GPU rendering; do not fetch new geographic detail or substitute a different-resolution overview as the user navigates. Show a loading state until the map is ready. Keep rivers, labels, highlights, and details as generic overlays loaded as needed. Use readable geographic names and familiar climate class names. Verify desktop and mobile responsiveness during implementation.
+Present a continuous world map with horizontal wrapping and vertically clamped panning. Load and verify the complete native-resolution ownership grid before enabling interaction. Keep the compact row runs in memory. Zooming, panning and cell picking use the same loaded grid at every scale without fetching more ownership data.
+
+Keep the [viewer’s relief overlay](../web/viewer/README.md#use) independent of ownership and cell selection. Load rivers, labels, highlights and details as overlays when needed. Show a loading state until the map is ready, use readable geographic names and familiar climate class names, and verify desktop and mobile behavior.
 
 ## 3. History research
 
@@ -121,7 +125,7 @@ Present one continuous world map with horizontal longitude wrapping and vertical
 
 Every attribute—location or political entity, time-dependent or time-agnostic—has a shared definition with a stable ID, display name, meaning, value type, applicability, and time behavior. Categorical values reference shared category IDs, names, and definitions. Numeric values include population and disease-death counts, rates, percentages, GDP, and other economic values. Each attribute specifies its own units, time basis, evidence or estimation rules, and any allowed derivations or conversions. Keep numeric zero, **None** (supported absence), **Unknown** (insufficient evidence), and **Not applicable** (the attribute does not apply) distinct.
 
-Use whole years from 3000 BC through the current reference year, 2026. Display BC/AD dates with no year zero; interval start and end years are inclusive, so a period ending in 1600 is followed by one beginning in 1601. Represent approximate dates with a best-estimate year and preserve uncertainty in the evidence. Values may be intervals or point estimates; an annual record for every year is not required. For years between researched dates, use the best educated estimate with a method appropriate to the attribute.
+Use whole years from 3000 BC through the project reference year, 2026. Display BC/AD dates with no year zero. Intervals include both endpoints, so a period ending in 1600 is followed by one beginning in 1601. Represent approximate dates with a best-estimate year and preserve uncertainty in the evidence. Values may be intervals or point estimates; an annual record for every year is not required. For years between researched dates, use the best educated estimate with a method appropriate to the attribute.
 
 Each location attribute declares land, water, or both applicability. Time-dependent location attributes 1–15, including political control, port functions, and production, apply to land. Among time-agnostic attributes, Topography and Climate apply to land; Water type applies to water. The database rejects assignments that conflict with declared applicability. Water locations show Not applicable for land-only attributes. Attributes 3–6 and 8–10 are Not applicable when population is zero, as specified below. The app distinguishes Not applicable from Unknown. Each newly added attribute declares its applicability individually.
 
@@ -179,7 +183,7 @@ Research both measures for the same location, year, and fixed boundary. Use the 
 
 9. **Total GDP:** Annual total economic output for the fixed location and selected year, in constant 2021 international dollars using GDP-PPP.
 
-10. **Median purchasing power:** Annual person-weighted median disposable household income after taxes and transfers, adjusted for household size and prices. This represents typical resident purchasing power. Express in constant 2021 international dollars using consumption PPP; record evidence and estimate basis. Use Unknown when no estimate is justified.
+10. **Median purchasing power:** Annual person-weighted median disposable household income after taxes and transfers, adjusted for household size and prices. This represents typical resident purchasing power. Express in constant 2021 international dollars using consumption PPP. Record evidence and estimate basis. Use Not applicable when population is zero and Unknown when no estimate is justified.
 
 11. **Infectious diseases and outbreaks:** Record significant infectious diseases and outbreaks affecting a location and period; several may occur concurrently. Use shared disease and outbreak identities. A disease may be endemic and also have an outbreak. Record presence or absence from evidence or a justified estimate; mortality is researched separately and may be Unknown even when presence is known. Use Unknown when research cannot justify a value.
 
@@ -231,8 +235,6 @@ Store one primary type per political entity and time; locations receive it throu
 - **Military government:** military authorities directly govern.
 - **One-party state:** one ruling party monopolizes political power.
 - **Personalist dictatorship:** governing power is centered on an individual leader.
-
-When descriptions overlap, select the best-fitting type as primary.
 
 ### D. Trade relationships
 

@@ -1,14 +1,10 @@
 # Interpreted geometry
 
-[`geometry.py`](geometry.py) contains `interpreted_geometry`. It saves the reviewed GeoJSON `Point` and `Polygon` geometries in the recipe. A point can label an area. A polygon can limit where a geographic rule applies.
+[`interpreted_geometry`](geometry.py) reads reviewed GeoJSON points and polygons from a saved recipe and writes them to `atlas.source_features`. A point can label an area. A polygon can limit where a rule applies. For new work, follow the [geography guide](../../../../docs/geography.md#build-with-production-methods) when choosing source geometry.
 
 ## Use
 
-With the [project environment and Neon connection](../README.md#run-one-construction) set up, run the recipe.
-
-```bash
-worldatlas-import --recipe ural-delta-division-context
-```
+Replay `interpreted_geometry` using the [common import command](../README.md#run-one-construction).
 
 ## How it works
 
@@ -16,7 +12,7 @@ Store the explanation in the construction row's `basis` column. In `arguments`, 
 
 ### Example
 
-The `ural-delta-division-context` recipe saves a polygon that includes the Ural River mouth in the Europe–Asia division. Its `arguments` are shown below.
+This historical example shows the `arguments` for a scope around the Ural River mouth. The polygon limits the rule’s extent. The dividing line is a separate feature.
 
 ```json
 {
@@ -43,8 +39,4 @@ The `ural-delta-division-context` recipe saves a polygon that includes the Ural 
 
 [`geometry.py`](geometry.py) defines the typed arguments and saves the selected features through shared storage. [`test_geometry.py`](test_geometry.py) covers exact coordinates, invalid selections, evidence links and imports.
 
-Run from the repository root after the [database test setup](../../../../database/README.md#tests).
-
-```bash
-python .github/scripts/run_tests.py --suite source_imports
-```
+[Run the source-import tests](../README.md#code-and-tests).

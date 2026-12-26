@@ -4,16 +4,21 @@ Rasterize the selected global coastline polygons and inland-water shards on the 
 
 ## Use
 
-The map builder passes its grid and resolved settings directly to the physical stages. It saves those settings in `RUN/physical-build-config.json` so you can run just the physical build. The standalone command reads that file and creates the grid once. Choose an output directory separate from the recorded source directory and supply R2 credentials for uncached remote inputs.
+A full build saves its resolved settings in `RUN/physical-build-config.json`. To build the physical grid separately, keep that file at a stable path outside the new output directory. Its `source_directory` points to the shared cache. Uncached inputs require R2 credentials.
 
 ```bash
-worldatlas-build-physical \
-  RUN/physical-build-config.json /absolute/path/to/new-physical-output
+work=/absolute/path/to/WorldAtlas-work
+base="$work/runs/new-physical-base"
+mkdir "$base" &&
+  cp "$work/runs/preview/physical-build-config.json" "$base/physical-build-config.json" &&
+  worldatlas-build-physical "$base/physical-build-config.json" "$base/physical"
 ```
 
-Press Ctrl+C to stop the standalone build. The coordinator stops parallel shard workers and keeps their completed checkpoints. Use `--resume` after interruption. The builder verifies completed land, water shard, union, composition and component checkpoints. Partial outputs stay in place for inspection until the task is retried. The coordinator removes incomplete parallel downloads after stopping the workers.
+For a later [full build](../README.md#use), pass `--reuse-from "$base"`. The builder looks for `physical/report.json` under that directory and verifies the configuration at its original path.
 
-The standalone command gets coastline and inland-water files through `SourceCache`. The saved configuration contains the R2 references and the cache location. A warm cache lets both builds reuse the files already on disk. With one worker slot or one shard, the builder processes shards in the main process. Otherwise it runs them in separate processes and collects masks in source order.
+Use the [stop and resume instructions](../execution/README.md#use) after an interruption. The coordinator removes incomplete parallel downloads after stopping the workers.
+
+With one worker slot or one shard, the builder processes shards in the main process. Otherwise it runs them in separate processes and collects masks in source order.
 
 ## How it works
 
@@ -33,7 +38,7 @@ The physical build joins the original coastline polygons into landmasses, then s
 
 The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. A window with one polygon reuses the mask directly. With multiple polygons the builder draws the smaller pieces and tests the remaining cell centres against the most complex polygon. When clipping shifts a shoreline past a land cell’s centre, the builder uses the closest piece with positive area inside that cell. A tie or a missing piece stops the build. Connections between polygons always come from their original geometry.
 
-All divisions reuse three files under `components/`.
+The physical stage saves three files under `components/` alongside its `report.json`. The index refers to the original files, so keep the shared input cache available for divisions that read source polygons.
 
 | File | Contents |
 | --- | --- |
@@ -47,13 +52,11 @@ The builder joins tiles wherever interior paths cross a shared edge, including a
 
 ### Checkpoints and outputs
 
-Each completed task has a receipt in the shared `checkpoints/` directory. Its receipt pins the task's inputs and outputs. The shared `timing-events.jsonl` records work and downloads. In a full build, both live at the run root alongside the receipts and timings for the other stages. In a standalone build, they live in its output directory. The standalone command prints timing with the grid report.
-
-Both commands save the project code and setup files for each attempt in `attempts/{ATTEMPT_ID}/source-code.json.gz`. The matching `producer.json` records the archive checksum.
+A standalone build keeps [checkpoints, timing and code snapshots](../execution/README.md#checkpoints-and-attempts) in its output directory and prints timing with the grid report. In a full build these records live at the run root.
 
 The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
-R2 uses the normal boto3 credential chain, with credentials outside the code. The physical stage caches the coastline ZIP and extracts its required files before drawing land. It can download the next water file while rasterizing the current file. Verified water files stay in the shared input cache for the next build. The current 32 files take about 29 GB. The physical report's `downloaded_shard_count` counts the water files downloaded during the attempt that saved the report. The timing report includes both kinds of downloads and counts overlapping rasterization as processing. A build that reuses a completed physical grid skips both downloads.
+R2 uses the normal boto3 credential chain, with credentials outside the code. The physical stage caches the coastline ZIP and extracts its required files before drawing land. It can download the next water file while rasterizing the current file. Verified water files stay in the shared input cache for the next build. The physical report's `downloaded_shard_count` counts the water files downloaded during the attempt that saved the report. The timing report includes both kinds of downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
 
 ## Code and tests
 

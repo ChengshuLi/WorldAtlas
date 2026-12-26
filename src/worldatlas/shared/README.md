@@ -4,11 +4,11 @@ Source imports, builds, and releases share these helpers for opening connections
 
 ## Use
 
-Import the helper from its defining module. Use the project helpers for Neon and R2 connections. The caller owns the database queries and transactions, and closes the connection or client when its work finishes. [Environment and credentials](../../../README.md#pipeline-code)
+Import the helper from its defining module. Use the project helpers for Neon and R2 connections. The caller owns the database queries and transactions, and closes the connection or client when its work finishes. [Connections and storage](../../../README.md#connections-and-storage)
 
 ## How it works
 
-A map build can read geographic records from Neon and save them as JSON. For raw inputs like coastline files, it uses `SourceCache` to find or download verified local copies from R2. As build tasks finish, the builder records their output paths and checksums so it can verify those files before reusing them on resume. [Map build](../map_build/README.md) · [Source cache](../source_assets/README.md)
+A [cataloged source](../source_assets/README.md#how-it-works) identifies remote bytes by bucket, key, size and SHA-256. `SourceCache` verifies those bytes and returns a local path. A build checkpoint records a local `FilePin` with the path and SHA-256. [Resume](../map_build/execution/README.md#checkpoints-and-attempts) verifies the saved files before reusing completed work.
 
 ## Code and tests
 

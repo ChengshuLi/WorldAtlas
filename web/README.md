@@ -4,18 +4,22 @@ The Cloudflare Worker serves the published map and numbered previews from R2. Th
 
 ## Use
 
-Use the release command to stage or publish map files. Deploy Worker code or configuration changes with `npx wrangler deploy` from the repository root. The Worker uses the `ATLAS` binding in the deployment configuration to read the `worldatlas` bucket. [Release workflow](../src/worldatlas/map_releases/README.md#use) · [Worker configuration](../wrangler.jsonc)
+| What changed | How to deliver it |
+| --- | --- |
+| Map, viewer JavaScript, styles or HTML | [Stage a new candidate](../src/worldatlas/map_releases/README.md#stage-a-preview) including `web/viewer`. |
+| [Worker routes](worker.js) or [configuration](../wrangler.jsonc) | Run `npx wrangler deploy` from the repository root with deployment credentials. The `ATLAS` binding reads the `worldatlas` R2 bucket. |
 
 ## How it works
 
 | Path | Response |
 | --- | --- |
 | `/` or `/index.html` | The published homepage. The browser revalidates it before using a cached copy. |
-| `/releases/RELEASE_ID/…` | The files for a numbered preview or official release, including its viewer, configuration, and map streams. These files can be cached for five minutes. |
-| `/latest-rc` | Redirects to the highest numbered release candidate with a staged manifest and viewer. |
+| `/releases/RELEASE_ID/…` | Public release files, including the viewer, map streams, manifest and input archive. Cache lifetime is five minutes. |
+| `/latest-rc` | Redirects to the highest version and candidate number with both `manifest.json` and `index.html` in R2. This can be an official release. Returns 404 if none qualify. |
+| `/terrain/copernicus-glo30-vN/…` and `/terrain/copernicus-glo90-vN/…` | Shared WebP overview, regional and detail images. Cached as immutable for one year. |
 | `/health` | A JSON response indicating that the Worker is running. |
 
-Publishing copies the selected release's homepage to the bucket's `index.html`. That page's base URL points the browser to the release's files. The Worker accepts `GET` and `HEAD` and serves the homepage and release paths. Raw source files stay private. [Worker routes](worker.js)
+The [published homepage](../src/worldatlas/map_releases/README.md#publish-and-retire-previews) uses a base URL pointing to the selected release. The Worker accepts `GET` and `HEAD`. It does not serve raw files under `sources/`. The [release archive](../src/worldatlas/map_releases/README.md#release-files-and-input-archive) includes source references and captured build code.
 
 ## Code and tests
 

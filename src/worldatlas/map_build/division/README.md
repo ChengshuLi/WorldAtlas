@@ -10,7 +10,7 @@ Follow the [geographic boundary policy](../../../../docs/geography.md#plan-the-d
 
 ### Review a division
 
-Follow the [reporting and handoff instructions](../../../../docs/geography.md#report-and-hand-off-the-division).
+For `divide_area` with `unit=component`, check islands crossed by the boundary. If no child has a strict majority on a selected component, the build stops. For a completed division, follow the [review and handoff instructions](../../../../docs/geography.md#review-the-map-and-the-cells).
 
 #### Pacific Ocean worked example (v8.6)
 
@@ -27,14 +27,7 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 
 ## How it works
 
-| Operation | Calculation |
-| --- | --- |
-| `assign_area` | Give eligible scope cells or components to one child. |
-| `divide_area` | Split along the imported `boundary_line` features; imported label points identify child owners. |
-| `nearest_land` | Assign each remaining whole component by its minimum WGS84 distance to selected reference shores. |
-| `nearest_coastal_water` | Assign water within the rule's `coastal_band_metres` distance to its nearest eligible physical shore. With no eligible shores, leave all water available to subsequent rules. |
-| `nearest_basin_water` | Discover bordering owners from the full basin, then assign its water by their nearest shores. |
-| `nearest_water` | Assign eligible water using all assigned physical shores. |
+The [execution order](../README.md#inside-one-parent-division) determines when each rule sees previous assignments. The [land](../land/README.md#how-it-works) and [water](../water/README.md#which-cells-and-shores-each-rule-uses) guides explain which shores compete for a claim.
 
 A rule selects the union of its `scope_area` polygons and point selections within the parent. Without selectors, it uses the entire parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
 
@@ -92,6 +85,7 @@ Each division checks that only its direct children claim cells and that they cov
 | File | Responsibility |
 | --- | --- |
 | `contracts.py` | Resolve frozen rule, feature and target links. |
+| [`database_contracts.py`](database_contracts.py) | Generate [database checks](../../../../database/README.md#editing-and-replay) from the same rule requirements. |
 | `scope.py` | Use the parent, rule selectors and starting assignments to find eligible cells or components. |
 | `claim_merge.py` | Merge claims from a rule group and reject conflicting or ineligible owners. |
 | `connectivity.py` | Build shared connected-component domains for reference-point scopes. |
@@ -103,7 +97,5 @@ Each division checks that only its direct children claim cells and that they cov
 | `engine.py` | Parent execution, checkpoints, stage dependencies and coverage. |
 | `hierarchy.py` | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
 | `encoding.py` | Convert ownership and physical class to published map codes. |
-
-Keep geographic choices in Neon and algorithms here. Generality and efficiency are equally required: reuse immutable geometry/indexes and vectorized intervals, measure substantial costs, and retain complete input coverage.
 
 Tests beside the code cover rule contracts, area selection, connectivity, nearest assignments, merging claims and hierarchical reuse. Run the [map-building suite](../README.md#code-and-tests).

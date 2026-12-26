@@ -10,7 +10,9 @@ Call these operations through the map builder. For example, a division rule can 
 
 ### Grid coordinates and saved rows
 
-A grid defines the map dimensions and the location of each cell centre. A layer stores values on that grid. It saves a stretch of identical cells as one run. For example, `(3, 17), (5, 1)` describes a five-cell row with land in columns 0 through 2 and water in columns 3 and 4. A separate index tells the reader where each row starts in the run file. [Grid coordinates](grid.py) · [Layer format](layers.py)
+Map cells use zero-based `(column, row)` coordinates from the northwest corner. Columns increase eastward and wrap at the longitude seam. Rows increase southward. A `GridWindow` stores `(left, right, top, bottom)` with exclusive right and bottom limits.
+
+A layer stores consecutive cells of equal value as a run. Each entry in `runs.u32le` pairs the first column **after** the run with its value. For a physical row of three land cells and two water cells, `(3, 17), (5, 1)` puts land in columns 0–2 and water in columns 3–4. `rows.u32le` indexes the runs so readers can jump to a row. [Grid coordinates](grid.py) · [Layer format](layers.py)
 
 ### Connected components
 

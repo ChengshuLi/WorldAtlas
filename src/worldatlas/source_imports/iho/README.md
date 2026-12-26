@@ -4,12 +4,7 @@
 
 ## Use
 
-Run the [common import command](../README.md#run-one-construction) with `s130-selected-basins-construction` for named basins or `s130-ocean-features-construction` for ocean areas.
-
-```bash
-worldatlas-import --recipe CONSTRUCTION_ID \
-  --cache-dir /absolute/path/to/worldatlas-work/inputs
-```
+Find and run the `s130_areas` recipe for the intended sea areas using the [common import command](../README.md#run-one-construction).
 
 ## How it works
 
@@ -23,6 +18,4 @@ Shared acquisition checks the archive's size and checksum, which also fixes the 
 
 [`test_areas.py`](test_areas.py) checks the import command, member selection, XML IDs and links, holes, polar coverage, and both directions of dateline crossing. The command test uses a disposable PostgreSQL database and a small local ZIP in place of an R2 download.
 
-```bash
-python .github/scripts/run_tests.py --suite source_imports
-```
+[Run the source-import tests](../README.md#code-and-tests).

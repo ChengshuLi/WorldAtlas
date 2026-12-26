@@ -1,15 +1,6 @@
 # Selected vector features
 
-Import geometries from Shapefile, GeoJSON, GeoPackage, or GeoParquet, or derive a point inside a source polygon. The importer saves each feature in `atlas.source_features` with its `id`, `geometry`, and `construction_id`. Geometry uses WGS84 `[longitude, latitude]` in degrees. Map building reads the stored geometry to check spatial relationships against the current grid.
-
-## Use
-
-Run the `selected_vector_features` method with the common import command.
-
-```bash
-worldatlas-import --recipe CONSTRUCTION_ID \
-  --cache-dir /absolute/path/to/worldatlas-work/inputs
-```
+Use [`selected_vector_features`](../README.md#run-one-construction) to import geometries from Shapefile, GeoJSON, GeoPackage or GeoParquet, or to derive a point inside a source polygon. The importer saves each result as a [source feature](../../../../database/README.md#schema).
 
 ## How it works
 
@@ -24,7 +15,7 @@ The construction arguments contain `source_id`, `id_field`, and `selections`. Se
 - PyArrow opens `.parquet` files and GDAL opens the other vector formats. A read error stops the import before any features are saved.
 - GDAL converts coordinates from the source's declared coordinate system to WGS84. For GeoJSON already in WGS84, the importer reads the original coordinate values. PostgreSQL normalizes `-0.0` to `0.0` when saving.
 - Each provider ID must match exactly one record in the selected layer.
-- Set `polygon_containing: [longitude, latitude]` to select one part using a point in the stored coordinate system. The point must be strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
+- Set `polygon_containing: [longitude, latitude]` to select one part using a WGS84 point in longitude, latitude order after coordinate conversion. The point must be strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
 
 Polygons retain holes by default (`fill_holes: false`). Set `fill_holes: true` to keep only the exterior rings. If the selection also uses `polygon_containing`, the importer picks the part first. For a [land scope](../../../../docs/geography.md#choose-the-land-scope) covering a lake and its islands, check that every hole belongs inside the intended extent before filling them. Several imported polygons can form one scope.
 
@@ -38,12 +29,8 @@ Verify the point on the physical grid. A source shoreline can be more detailed t
 
 ## Code and tests
 
-[`features.py`](features.py) contains the typed constructor and vector reader. The shared source workflow verifies inputs and saves the results in one transaction.
+[`features.py`](features.py) defines the selections, reads GDAL layers and derives labels. [`geoparquet.py`](geoparquet.py) checks spatial metadata and reads geometries only from row groups containing requested IDs. The shared source workflow verifies inputs and saves the results in one transaction.
 
 [`test_features.py`](test_features.py) checks selection, archive handling, coordinate conversion, and malformed geometry. The [shared storage tests](../shared/test_storage.py) check transactional saves and preserved relationships in disposable PostgreSQL.
 
-Run from the repository root after the [database test setup](../../../../database/README.md#tests).
-
-```bash
-python .github/scripts/run_tests.py --suite source_imports
-```
+[Run the source-import tests](../README.md#code-and-tests).

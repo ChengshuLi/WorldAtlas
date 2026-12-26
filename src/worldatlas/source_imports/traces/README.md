@@ -4,13 +4,9 @@
 
 ## Use
 
-Use the shared [project environment](../../../../environment.yml) and set `NEON_DATABASE_URL` to the working database. The working recipes are `lydekker-boundary-construction` for Lydekker’s line and `aegean-boundary-construction` for the Aegean boundary. The command reads the recipe’s `method` and calls `geodesic_trace`.
+Replay `geodesic_trace` using the [common import command](../README.md#run-one-construction).
 
-```bash
-worldatlas-import --recipe lydekker-boundary-construction
-```
-
-The command saves the geometry and its construction ID. Source links connect the construction to its raw files. Regional assignment rules reference the saved feature separately.
+A standalone trace reconstructs a reviewed interpretation of a source figure. A [connector](../watersheds/README.md#boundary-assembly) joins sections of a constructed boundary. Count them separately in [division review](../../../../docs/geography.md#what-the-division-viewer-should-show). For new boundaries, use [source-derived coordinates](../../../../docs/geography.md#build-with-production-methods).
 
 ## How it works
 
@@ -35,6 +31,4 @@ The original figure stays in R2. To revise its interpretation, update the contro
 
 [`test_geodesic.py`](test_geodesic.py) checks the sampled paths and rejects invalid geometry. [`test_trace_import.py`](test_trace_import.py) uses disposable PostgreSQL to check repeat imports, preserved links, and rejected edits.
 
-```bash
-python .github/scripts/run_tests.py --suite source_imports
-```
+[Run the source-import tests](../README.md#code-and-tests).

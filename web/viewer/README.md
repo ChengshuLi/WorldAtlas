@@ -6,17 +6,17 @@ The WorldAtlas viewer draws an official map or numbered preview and shows the se
 
 Open the [published map](https://worldatlas.chengshu-li-web.workers.dev/) or a numbered preview. Follow the [release workflow](../../src/worldatlas/map_releases/README.md#stage-a-preview) to package the viewer with a completed build.
 
-Selecting entries keeps their fills at full brightness and dims the other colors. A white outline surrounds the combined selected land and water, with no line between adjacent selected entities. Hovering another legend entry temporarily brightens it while preserving the selection outline.
+The legend lists entities alphabetically by display name. Selecting entries keeps their fills at full brightness and dims the other colors. A white outline surrounds the combined selected land and water, with no line between adjacent selected entities. Hovering another legend entry temporarily brightens it while preserving the selection outline.
 
-Click a map cell and press **Ctrl+C** or **Command+C** to copy its full readout from the bottom of the viewer.
+Click a map cell and press **Ctrl+C** or **Command+C** while the map has focus to copy the bottom readout. If you have selected text on the page, the browser copies that text instead.
 
 On a touchscreen, tap to inspect a cell, drag with one finger to pan, and pinch with two fingers to zoom around their midpoint.
 
-Some numbered previews offer an on/off **Terrain** toggle. The viewer loads the Copernicus world overview when you turn terrain on. Highlights and shadows show relief while flat areas keep their map colors. As you zoom, the viewer loads regional images, native 90 m tiles, and native 30 m tiles for the visible area. Cell selection and assignment counts use the same map grid.
+The **Terrain** toggle appears on release pages under `/releases/` when the bundle includes a terrain manifest. The viewer loads the Copernicus world overview when you turn terrain on. Highlights and shadows show relief while flat areas keep their map colors. As you zoom, the viewer loads regional images, native 90 m tiles, and native 30 m tiles for the visible area. Cell selection and assignment counts use the same map grid.
 
 ## How it works
 
-Release packaging generates one `config.json` with the map version, grid dimensions, file paths, checksums, category bindings, and all geographic modes. It gets the legend colors from the completed map build and the water and unbuilt land colors from that build's saved configuration.
+The viewer reads grid dimensions, file paths, checksums and geographic modes from the [release configuration](../../src/worldatlas/map_releases/README.md#release-files-and-input-archive).
 
 The displayed combined SHA-256 is calculated over the decompressed little-endian u32 row-offset bytes followed immediately by the decompressed little-endian u32 run bytes. The client verifies the row and run hashes before use.
 
@@ -28,10 +28,8 @@ The config lists modes in hierarchy order. Each mode supplies names, colors, and
 
 The legend counts land and water once per entity. Land without an assignment at the selected level uses a neutral fill and contributes to the unbuilt count. Water stays blue and can still be selected and outlined by its owner. The switcher appears only when the release has more than one geographic level with assignments.
 
-The same legend panel can later show themes such as religion. Geographic modes count map cells. Counting locations will depend on the completed location boundaries.
-
 ## Code and tests
 
-[`app.js`](app.js) connects the interface to the grid and legend. [`grid-data.js`](grid-data.js) loads and verifies streams. [`grid-renderer.js`](grid-renderer.js) draws the map. [`legend-model.js`](legend-model.js) reads and checks the legend.
+[`app.js`](app.js) connects the interface to the grid and legend. [`grid-data.js`](grid-data.js) loads and verifies streams. [`grid-renderer.js`](grid-renderer.js) draws the map. [`legend-model.js`](legend-model.js) reads and sorts the legend. [`terrain.js`](terrain.js) loads and draws the optional relief overlay.
 
 The browser suite checks desktop WebGL, mobile touch and the Canvas fallback, separate homepage and preview files, the sources dialog, keyboard navigation, legend totals, and changing modes without reloading the map. It also checks errors for missing configuration or map data and corrupted grid checksums. [Run the website tests](../README.md#code-and-tests)

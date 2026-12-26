@@ -4,15 +4,15 @@ Neon stores editable geography and construction settings, raw-file identities, a
 
 ## Use
 
-Apply [`schema.sql`](schema.sql) with `psql` to a new PostgreSQL database that has `pg_jsonschema` available. Use the editing workflow below for the existing working database.
+Initialize an empty PostgreSQL database with `psql -X "$NEW_DATABASE_URL" -f database/schema.sql` from the repository root. The script creates the `atlas` schema and installs the available `pg_jsonschema` extension. For an existing database, follow the [upgrade instructions](#editing-and-replay).
 
 ### Editing and replay
 
-Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for raw files. Main maintains the dataset registry. Each file references an approved dataset by ID. PostgreSQL generates its R2 key from that ID, the SHA-256 and the filename.
+Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to add or reuse files.
 
 Raw identity, storage location, size, checksum and capture time are immutable; correctable descriptive metadata remains editable. Changed source bytes require a new source ID. Construction settings, geometry and geographic rules are editable. Released input archives retain their exact earlier values and code.
 
-`construction_records.method` selects the importer, `basis` stores the required explanation, and `arguments` stores the method's named inputs as JSONB. Each construction must cite at least one raw source through those arguments. The database maintains `construction_sources` from them. The importer registry and typed Python signatures define the argument and source-reference checks. Regenerate those checks after changing a constructor:
+Each construction must cite at least one raw source. The [import contracts](../src/worldatlas/source_imports/README.md#argument-validation) define how Neon validates the arguments and maintains source links. Regenerate the SQL after changing a constructor.
 
 ```bash
 python -m worldatlas.source_imports.shared.contracts database/schema/construction_contracts.sql
@@ -35,28 +35,28 @@ Main sets up two restricted logins and assigns each a unique password over a ver
 | `NEON_CATALOG_URL` | Run [`catalog.sql`](schema/catalog.sql) once on Neon `main` for `worldatlas_catalog`. | Read the dataset registry and file catalog. Register new files. |
 | `NEON_DATABASE_URL` | Run [`worker.sql`](schema/worker.sql) on each new isolated branch for `worldatlas_worker`. | Read the branch registry, copy file records and edit geography. |
 
-A new branch starts with a snapshot of both tables. Main keeps the active worker list in `~/.config/worldatlas/worker-endpoints.json`. The worker launcher and dataset command share this list. Add a scope and its direct Neon endpoint ID when activating a worker, remove it when retiring the worker and use `{}` when none are active.
+A new branch inherits a snapshot of the dataset registry (`source_datasets`) and file catalog (`source_assets`). Main keeps the active worker list in `~/.config/worldatlas/worker-endpoints.json`. The worker launcher and dataset command share this list. Add a scope and its direct Neon endpoint ID when activating a worker, remove it when retiring the worker and use `{}` when none are active.
 
 ```json
 {"north": "ep-example-north", "south": "ep-example-south"}
 ```
 
-Only Main runs [`worldatlas-register-dataset`](../src/worldatlas/source_assets/README.md#add-a-dataset) with `NEON_DATABASE_URL` set to the direct owner connection on `main`. The command uses that login and host suffix with each worker endpoint ID to synchronize `source_datasets`. Workers retain read-only access to the registry.
+On the configured workstation, run worker commands that need Neon or R2 access through `WorldAtlas-work/analysis/tools/run-worker.py BRANCH COMMAND ...`. The launcher checks the branch endpoint and login, supplies both connections and grants temporary access to the raw source prefix.
 
-Workers use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) to copy individual `source_assets` records as needed. During integration, compare the selected file records against `main` before combining geography.
+Main uses the [dataset command](../src/worldatlas/source_assets/README.md#add-a-dataset) with the direct owner connection on `main`. It connects to each worker endpoint with the same login and host suffix. Workers use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for individual files. During integration, compare the selected file records against `main` before combining geography.
 
 ## How it works
 
 ### Schema
 
-[`schema.sql`](schema.sql) creates an empty database in dependency order:
+[`schema.sql`](schema.sql) loads these definitions into the connected database in dependency order.
 
 | File | Tables and responsibilities |
 | --- | --- |
 | [`construction_contracts.sql`](schema/construction_contracts.sql) | Generated nonblank check, construction argument validation, and source-reference extraction. |
 | [`sources.sql`](schema/sources.sql) | `source_datasets`: approved provider and dataset prefixes. `source_assets`: one immutable raw-file capture per SHA-256. `construction_records`: typed editable import settings; `construction_sources`: generated raw-source links. |
+| [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities and entity/physical-class map codes. |
 | [`source_features.sql`](schema/source_features.sql) | Imported geometry and its producing construction. |
-| [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities, and entity/physical-class map codes. |
 | [`geographic_rule_contracts.sql`](schema/geographic_rule_contracts.sql) | Generated geometry types by feature role, and settings and link limits by operation. |
 | [`geographic_rules.sql`](schema/geographic_rules.sql) | Parent-division rules and their feature, child-target and supporting-source links. |
 | [`releases.sql`](schema/releases.sql) | Immutable R2 bundle identity and publication-state flags. |
@@ -77,13 +77,13 @@ Edit the entity to change the land or water classes it supports. The database ma
 
 Add a rule citation when it helps a reviewer understand a current decision beyond what the feature's construction already documents. Keep the decision in `rationale` and use each citation's `interpretation` to state what that source establishes. Review the citations alongside the rule when changing its scope.
 
-`map_releases` records a bundle's R2 bucket and pins `manifest.json` by SHA-256. The folder path comes from the bundle ID, and the manifest pins each release file. Each version can have one permanent official bundle, and at most one official bundle is current. Publication changes flags and the fixed R2 homepage separately from map calculation. See [release commands](../src/worldatlas/map_releases/README.md).
+`map_releases` allows one permanent official bundle per version and at most one current bundle overall. See [release storage and publication state](../src/worldatlas/map_releases/README.md#release-files-and-input-archive) for the relationship between Neon and R2.
 
 ## Code and tests
 
 ### Tests
 
-Put PostgreSQL 17 or 18 tools on your path. Install `pg_jsonschema` once for that PostgreSQL installation. On macOS, the install command builds the native extension using the Xcode command-line tools and Rust's `cargo`. On Debian and Ubuntu, it extracts the matching upstream package using `dpkg-deb`. You can also pass the path to a different installation's `pg_config`. If that installation already has a different `pg_jsonschema` version, use the project PostgreSQL environment.
+Put the PostgreSQL 17 or 18 installation you intend to test first on `PATH`. Check that `pg_config --bindir` points to the directory containing the `initdb`, `pg_ctl` and `psql` commands you will run. Install `pg_jsonschema` once for that installation. On macOS, the install command builds the native extension using the Xcode command-line tools and Rust's `cargo`. On Debian and Ubuntu, it extracts the matching upstream package using `dpkg-deb`. You can also pass the path to a different installation's `pg_config`. If that installation already has a different `pg_jsonschema` version, use the project PostgreSQL environment.
 
 ```bash
 bash database/tests/install_pg_jsonschema.sh

@@ -10,7 +10,7 @@ Run the map builder with a parent whose rules assign water. The physical grid al
 
 ### Which cells and shores each rule uses
 
-The division engine finds the physical shores once and labels them using the land ownership grid. Only entities allowed to own water can have their shores considered for a water assignment.
+The division engine uses land cells that share an edge with water as shore cells. It measures from the water cell center to shore cell centers on WGS84. Each water rule uses the owners assigned to those shores at the start of its step. Only entities allowed to own water can have their shores considered for a water assignment.
 
 | Rule | Water cells it can claim | Shores it searches | Distance limit |
 | --- | --- | --- | --- |
@@ -20,13 +20,13 @@ The division engine finds the physical shores once and labels them using the lan
 
 For a named basin, `Scope` supplies both the physical water inside the polygon and the subset the rule can claim. The basin helper counts the edges that the physical water shares with owned land. That identifies which owners can participate, even where some basin cells already have an owner. Coastal and basin rules read the same land assignments and must agree wherever both claim the same cell. [Basin rule](../division/nearest_rules.py)
 
-Between the shore rules and the remaining-water rule, the division engine can fill water using ocean polygons and connectivity. The World ocean rules use reference points to select connected water inside their polygons. The final World `nearest_water` rule claims unassigned water, including any enclosed pockets left over. [Ocean assignments](../division/README.md#how-it-works)
+The [parent division order](../README.md#inside-one-parent-division) determines when explicit water assignments run.
 
 ### How one check can assign many cells
 
 The distance search tries to prove that one owner wins throughout a rectangle of cells. Suppose every cell is within 100 m of the rectangle's centre. If owner A's shore is at most 400 m from the centre and every competing shore is at least 800 m away, then A's shore is at most 500 m from any cell in the rectangle and the others are at least 700 m away. A wins for every eligible water cell there.
 
-The rectangle search uses the complete shore indexes for the participating owners. It applies the coastal distance limit when the rule has one. If it cannot settle a rectangle, it splits it into smaller rectangles and can fall back to measuring individual cells. The shorter WGS84 distance wins, and an exact tie goes to the lower entity ID.
+The rectangle search uses the complete shore indexes for the participating owners. It applies the coastal distance limit when the rule has one. If it cannot settle a rectangle, it splits it into smaller rectangles and can fall back to measuring individual cells. The same [distance and tie rules](../division/README.md#how-it-works) apply in both cases.
 
 ## Code and tests
 

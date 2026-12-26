@@ -4,9 +4,17 @@ This package records what the builder ran, checks whether completed work can be 
 
 ## Use
 
-Press Ctrl+C to stop a build. To continue in the same run directory, use `--resume` with the original configuration and workspace. If a fresh build fails before saving its run inputs, use a new output directory for the corrected build. For a run written in an older checkpoint format, resume with its original code.
+Press Ctrl+C to stop a build. Choose the command based on what you want to preserve.
 
-In a full map build, `--reuse-from` starts a separate run using an earlier physical grid. The build stops if the grid or physical input settings differ. Changed division inputs trigger recalculation of the affected work. If a saved file selected for reuse is missing or fails its checksum check, the build stops with an error. [Build options](../README.md#use)
+| Goal | Command |
+| --- | --- |
+| Continue a full build | `worldatlas-build CONFIG RUN --cache-dir CACHE --resume` |
+| Continue a standalone physical build | `worldatlas-build-physical PHYSICAL_CONFIG OUTPUT --resume` |
+| Apply edited rules or a new selection | Start a fresh run. Use [`--reuse-from`](../README.md#use) to reuse compatible outputs. |
+
+Keep the original configuration path and contents, output path and input cache. A full build needs `run-identity.json` and `input-selection.json` to resume. A standalone physical build needs `run-request.json`. If setup stopped before saving these inputs, start in a new output directory. Use the original code for older checkpoint formats.
+
+If a file selected for [reuse](../README.md#use) is missing or fails verification, the builder stops with an error.
 
 ## How it works
 
@@ -14,7 +22,7 @@ In a full map build, `--reuse-from` starts a separate run using an earlier physi
 
 A run lock lets one build at a time use the run directory. That build's workers can write their own task outputs. Starting a build or resuming an interrupted one creates a build attempt. Within that attempt it can run many tasks, such as rasterizing a water shard or encoding the final grid.
 
-- `attempts/{BUILD_ATTEMPT_ID}/producer.json` records the code and runtime for one invocation of the builder.
+- `attempts/{BUILD_ATTEMPT_ID}/producer.json` records the code and runtime for one invocation. For a full map build, a failure or interruption caught during setup or a later stage also writes progress and timing to `failure.json` in that directory.
 - `checkpoints/encode/attempt-{TASK_ATTEMPT_ID}/admitted.json` records the inputs and expected output paths for one try at encoding the map. If the task fails, this file stays beside the traceback in `error.log`.
 - `checkpoints/encode/complete.json` records the encoding result and file checksums after the task succeeds and its outputs have been checked. The builder then removes that try's `admitted.json`.
 
@@ -30,11 +38,9 @@ Ctrl+C and SIGTERM request cancellation and interrupt the main thread so it can 
 
 Both build commands write live progress to stderr. Each stage announces when it starts and when it succeeds. Workers can also report progress during a stage, such as the number of rows rasterized. On success, stdout contains the final JSON report.
 
-Both commands check that the input cache and output directories are separate before preparing the output and taking its lock. The full build gets the cache path from `--cache-dir`. The standalone physical command reads its local configuration first to find that path.
+Both commands check that the input cache and output directories are separate before preparing the output and taking its lock. The full build takes `--cache-dir`. The standalone physical command reads `source_directory` from its configuration.
 
 Before opening a resume attempt, both commands check that the configuration matches the original request and verify the portions of the timing log recorded by task checkpoints. In the timed `setup` stage, both commands save a source snapshot and verify the files from completed checkpoints. The full build saves its snapshot before reading the geographic selection, which can require a Neon query.
-
-Timing summaries list the stages recorded in the log. If a fresh full build fails during setup, its failure report lists `setup`. The `physical` stage appears once it starts.
 
 `timing-events.jsonl` records events as work runs. If two tasks in a stage overlap for ten seconds, those ten seconds count once. The report counts time spent only downloading separately and excludes time between attempts. `recorded_processing_elapsed_seconds` includes the time spent on work that had to be redone. If `timing_complete` is false, that total is a lower bound and the stage lists the tasks whose end times are missing. `outputs_complete` records whether the stage finished producing its files.
 
@@ -42,7 +48,7 @@ When resume uses a completed checkpoint, the log adds a `checkpoint-reused` even
 
 ### Code snapshots
 
-Before the first build task, setup saves the attempt's WorldAtlas code and setup files in `source-code.json.gz`. Its `producer.json` records the archive's checksum and runtime versions. After a code edit, a resume can reuse verified outputs produced by an earlier attempt and run unfinished tasks with the code available to the new attempt. Release staging keeps the snapshots for replay. [Archived release code](../../map_releases/README.md#archived-code)
+Before the first build task, setup saves the installed WorldAtlas code, `environment.yml`, `pyproject.toml`, schema and README in `source-code.json.gz`. Keep code unchanged during the attempt. Its `producer.json` records the archive's checksum and runtime versions. After a code edit, a resume can reuse verified outputs produced by an earlier attempt and run unfinished tasks with the code available to the new attempt. Release staging keeps the snapshots for replay. [Archived release code](../../map_releases/README.md#archived-code)
 
 ## Code and tests
 

@@ -1,22 +1,12 @@
 # Watershed boundaries
 
-The watershed importer uses elevation maps and rivers to find where water drains in different directions. For example, where one cell drains to group 3 and the cell next to it drains to group 7, the edge between them can become part of the boundary. The construction record in Neon names the files, groups, and places to join. The importer reads the verified files from R2 and saves the finished line in Neon.
+Use `watershed_boundary` to construct one boundary from published lines, contours, terrain divides, flow paths or a combination. A source line can also locate an endpoint without contributing a section. A vector-only route needs no elevation or drainage inputs.
 
 ## Use
 
-Use the shared [project environment](../../../../environment.yml) for Python, GDAL and PostgreSQL. Set `NEON_DATABASE_URL` and configure R2 credentials as described in the [source-import instructions](../README.md). Then run:
+Find and run the `watershed_boundary` recipe using the [common import command](../README.md#run-one-construction).
 
-```bash
-worldatlas-import \
-  --recipe CONSTRUCTION_ID \
-  --cache-dir /absolute/path/to/worldatlas-work/inputs
-```
-
-The command reads `atlas.construction_records` and looks up each source ID in `atlas.source_assets`. It verifies each input file against the cataloged size and SHA-256.
-
-The importer checks the joins and river crossings before saving the finished line to `atlas.source_features` in one transaction. The construction links to the raw inputs through `atlas.construction_sources`. A failed calculation or invalid geometry leaves the existing boundary unchanged. Map building uses the saved line when it divides the rule's scope. The JSON result reports catalog lookup, source verification, construction phases and database-write times. R2 transfer time is reported separately from local file verification.
-
-The current construction IDs are `caucasus-boundary-construction` and `ural-boundary-construction`. Their editable geographic choices and exact source selections are in `atlas.construction_records`.
+The importer checks joins and applicable river crossings before saving the line. The result reports source verification, calculation and database-write times, with R2 transfer time separate from local verification.
 
 ## How it works
 
@@ -24,14 +14,21 @@ The current construction IDs are `caucasus-boundary-construction` and `ural-boun
 
 Set the record's method to `watershed_boundary`. Put the geographic reasoning and supporting measurements in its `basis` column. The construction arguments specify inputs to the calculation and catalog links for supporting evidence.
 
-- `feature_id`: the ID of the editable boundary.
-- `sources`: file names used in the recipe, mapped to catalog source IDs.
-- `lines`: one selector per named line. Select a vector feature by provider ID, the shared edge of two basin groups, a GeoJSON feature by position, an OSM way or river relation, an elevation contour or a World Ocean Atlas contour.
-- `terrains`: primary and secondary elevation sources, height conversion, analysis domains, the name of a drainage definition and the group pairs whose divides are needed.
-- `drainage`: named definitions of basin sources, the provider field that identifies each basin, and how to group basins by destination. Each definition can also select waterways, correct their directions, supply known stream destinations and select lakes with verified outlets.
-- `sections`: the final ordered source lines, calculated divides, drainage paths or explicit geodesic connectors.
-- `joins`: geographic anchors for choosing actual intersections between sections.
-- `start` and `end`: the geographic points where the boundary begins and ends. Select coordinates, an OSM node, a named line vertex, an intersection, or a divide corner.
+| Argument | What to supply |
+| --- | --- |
+| `feature_id` | Output ID in `atlas.source_features`. |
+| `sources` | Local aliases mapped to catalog IDs for files the calculation reads. |
+| `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
+| `sections` | Ordered lines, terrain divides, flow paths or justified geodesic connectors. |
+| `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
+| `start`, `end` | Select the endpoints by source vertex, OSM node, intersection or divide corner. |
+| `terrains` (optional) | Elevation files, height conversion, crop domains, drainage definition and pairs of groups to separate. |
+| `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
+| `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
+
+A join hint chooses an actual intersection. It cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
+
+### Source lines and vertices
 
 When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
 
@@ -54,6 +51,8 @@ To follow a published drainage divide across several basins, put the provider ID
 
 Each group selects whole polygons from the same vector layer. The importer merges the polygons within each group and takes the line they share. The groups must have no overlapping area and share one continuous, unbranched line. Use that line in `sections` and set its joins the same way as for a line selected by provider ID.
 
+### Elevation and depth contours
+
 To trace a DEM contour, add a named selector to `lines`.
 
 ```json
@@ -72,6 +71,8 @@ For an elevation or depth contour across the date line, give the west and east l
 
 For WGS84 area rasters with a global grid declared in NetCDF metadata, the reader uses that origin and spacing even for a single tile. It checks both edges of each axis before accepting a rounding difference. Tiles without a declaration must align exactly.
 
+### Ocean climate contours
+
 To trace an ocean contour, point a source alias at an original [World Ocean Atlas 2023](https://www.ncei.noaa.gov/access/world-ocean-atlas-2023/) one-degree or quarter-degree profile CSV.gz. This example selects the 8 °C line at 100 m depth from a temperature file.
 
 ```json
@@ -89,9 +90,9 @@ To trace an ocean contour, point a source alias at an original [World Ocean Atla
 
 Set `longitude_origin` to `-180` for a standard world grid or `0` to trace an ocean contour continuously across the date line. This setting controls the source raster. Keep coordinate hints in standard WGS84. Recheck vertex indices if the grid, depth, level or smoothing changes.
 
-Optional `evidence_sources` is a list of catalog source-ID strings supporting geographic review. They are linked to the boundary but are not downloaded during construction. Files read by the calculation belong in `sources`.
+### Drainage groups and waterways
 
-Each terrain selects one definition by name. For example, the Ural recipe's `arctic`, `copernicus`, and `spring` terrains all set `"drainage": "ural"`. They use different elevation settings and share the basin and stream choices stored once under `drainage.ural`. A terrain that needs different basin or stream data can select a different definition in the same recipe.
+Each terrain selects a named `drainage` definition. Terrains can use different elevation sources while sharing one set of basin and stream choices.
 
 The drainage definition groups source basin values by where they drain. For example, `groups = {"3": [41, 42], "100": [99]}` puts basins 41 and 42 in group 3 and basin 99 in group 100. A terrain using that definition can set `interfaces = [[3, 100]]` to draw the divide between the two groups. The divide between basins 41 and 42 contributes no edges because they are in the same group. When HydroBASINS is selected, `MAIN_BAS` identifies the main basin containing the source polygon, so several polygons can have the same value.
 
@@ -101,7 +102,7 @@ When `basins` selects a Shapefile in a ZIP, GDAL opens the selected `.shp` membe
 
 Terrain readers also open selected ZIP members through GDAL. GeoJSON readers stream selected members through Python's ZIP library.
 
-Before processing terrain, the constructor checks rivers that intersect the analysis areas and follows their downstream connections. Missing coordinates or an unresolved route stop the run with the relevant way and node IDs. This includes a fork with one known branch and one unresolved branch. Correct the raw data or the source-backed destination references and rerun. Unrelated waterways outside the analysis do not block construction.
+Before processing terrain, the constructor checks rivers that intersect the analysis areas and follows their downstream connections. Missing coordinates or an unresolved route stop the run with the relevant way and node IDs. This includes a fork with one known branch and one unresolved branch. Check source coverage, supply any missing published reaches or correct the source-backed destination references, then rerun. Unrelated waterways outside the analysis do not block construction.
 
 If source evidence establishes that a mapped way points upstream, list its ID in the drainage definition's `reverse_waterways` and record the supporting measurements and reason in the construction record. The constructor reverses the direction for tracing while preserving the way's coordinates and source ID.
 
@@ -129,7 +130,7 @@ Terrain flow stops when it reaches the lake and inherits the outlet’s drainage
 
 ### Terrain and flow
 
-Use the provider's 10 m ArcticDEM mosaics where available and Copernicus GLO-30 elsewhere. Copernicus also fills missing ArcticDEM heights after height conversion. Construction records select exact catalog assets and coverage.
+Choose the [default terrain source](../../../../docs/geography.md#default-sources) for the latitude and job. Record the exact catalog files and coverage in the construction.
 
 Keep the primary grid's native cell alignment and valid heights. Fill missing cells only from the selected secondary source, bilinearly aligned to that grid. Add the cataloged height-reference offset before combining different height systems. Reject any remaining missing or non-finite elevations.
 
@@ -139,7 +140,7 @@ Flow looks at the eight neighboring cells and chooses the steepest drop per metr
 
 If the floor of a pit is at 3 m and water can first spill out at 5 m, the code uses 5 m for that cell in a working copy. On flat ground it follows the route it found out of the pit. Use `closed_sinks` to name places where water really stops inland, with a point and group ID for each. The builder applies a sink to the crops covering it and raises an error if none do. Canals and drains are available as explicit source lines for a boundary. Flow tracing uses ways tagged as rivers or streams.
 
-For coastal terrain, `coastal_land` selects the land polygon layer, optionally by ZIP member. Use coastline-based coverage that includes islands and leaves inland water on the land side. The Ural recipe uses the same OpenStreetMap land polygons as the physical map. The importer tests native terrain cell centers against those polygons and stops drainage at ocean cells and adjoining land outlets. A center on the coastline belongs to land. Mapped river destinations take precedence over basin identities at land outlets. If the basin coverage ends inland, follow the outlet's incoming flow back to the first mapped river or source-covered cells. Use their destination only when the references agree.
+For coastal terrain, `coastal_land` selects the land polygon layer, optionally by ZIP member. Use coastline-based coverage that includes islands and leaves inland water on the land side. The importer tests native terrain cell centers against those polygons and stops drainage at ocean cells and adjoining land outlets. A center on the coastline belongs to land. Mapped river destinations take precedence over basin identities at land outlets. If the basin coverage ends inland, follow the outlet's incoming flow back to the first mapped river or source-covered cells. Use their destination only when the references agree.
 
 Check the chosen boundary against larger terrain domains when sources or construction settings change. Once that comparison passes, reuse the validated domains. An ordinary run does not perform an automatic crop-expansion search.
 
@@ -157,7 +158,7 @@ Where source grids have different native resolutions, a connector endpoint can s
 
 To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. The names can refer to source lines or calculated terrain divides. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
 
-An explicit point endpoint cuts its source line at the nearest position and retains the exact chosen endpoint coordinate. Use a geodesic section for a deliberate connection between separated source sections.
+When replaying an explicit `point` endpoint, the assembler trims the source line at its nearest position and retains the supplied coordinate. For new work, select the endpoint from the source. If a gap requires a geodesic section, [justify the connector](../../../../docs/geography.md#choose-and-document-sources).
 
 ### Crossing the date line
 
@@ -200,10 +201,6 @@ Each test file covers a distinct responsibility:
 | `test_boundary.py` | Connected routes, joins, geographic connections and final geometry. |
 | `test_build_boundary.py` | The steps working together, shared and distinct drainage definitions, early failures, database writes and rollback. |
 
-Follow the [database test setup](../../../../database/README.md#tests) to make PostgreSQL and `pg_jsonschema` available. Then run all source-import tests:
-
-```bash
-python .github/scripts/run_tests.py --suite source_imports
-```
+[Run the source-import tests](../README.md#code-and-tests).
 
 The runner creates a disposable database for the SQL, source-link and rollback tests.
