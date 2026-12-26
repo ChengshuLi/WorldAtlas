@@ -13,7 +13,7 @@ import shapely as shp
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.geometry import PolygonRasterizer, sample_polygons
+from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.partition import (
     face_at_centre,
@@ -193,6 +193,33 @@ def _open_edges(parts: np.ndarray, box: shp.Polygon, cuts: BaseGeometry) -> Bord
     return edges
 
 
+def _face_labels(parts: np.ndarray, grid: Grid, tile: GridWindow) -> np.ndarray:
+    """Test cell centres against the cut faces in geographic coordinates.
+
+    Converting a cut to pixel coordinates can round it onto a nearby
+    centre. Restrict each Shapely query to the face's bounding box.
+
+    Returns:
+        One-based polygon IDs by row and column, with zero outside land.
+        The caller resolves centres shared by multiple faces.
+    """
+    x = np.asarray(grid.longitude(np.arange(tile.left, tile.right)))
+    y = np.asarray(grid.latitude(np.arange(tile.top, tile.bottom)))
+    labels = np.zeros((len(y), len(x)), dtype=np.int32)
+    west, south, east, north = shp.bounds(parts).T
+    left = x.searchsorted(west)
+    right = x.searchsorted(east, side="right")
+    # Latitudes decrease as row numbers increase.
+    top = (-y).searchsorted(-north)
+    bottom = (-y).searchsorted(-south, side="right")
+    for i in np.flatnonzero((left < right) & (top < bottom)):
+        rows = slice(top[i], bottom[i])
+        cols = slice(left[i], right[i])
+        inside = shp.intersects_xy(parts[i], x[cols], y[rows, None])
+        labels[rows, cols][inside] = i + 1
+    return labels
+
+
 class LandCut:
     """Index the linework once and cut each small overlay window independently."""
 
@@ -226,9 +253,9 @@ class LandCut:
         network = shp.union(land.boundary, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
         parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
-        labels = sample_polygons(parts, grid, tile)
-        # GDAL breaks ties by drawing order. Use the grid's exact rule
-        # even when no floating-point position fits between adjacent cuts.
+        labels = _face_labels(parts, grid, tile)
+        # Both faces cover a shared edge. Break ties independently of
+        # polygon order, even when no float fits between adjacent cuts.
         for x, y in hits:
             if shp.contains_xy(land, grid.longitude(x), grid.latitude(y)):
                 labels[y - tile.top, x - tile.left] = (

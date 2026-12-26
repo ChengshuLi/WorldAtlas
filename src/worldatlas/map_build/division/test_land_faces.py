@@ -590,6 +590,25 @@ class LandFacesTests(TestCase):
                 self.assertEqual(labels[3, 8], labels[same])
                 self.assertNotEqual(labels[3, 8], labels[other])
 
+    def test_a_cut_one_float_either_side_of_a_centre_is_not_a_tie(self):
+        window = GridWindow(170, 190, 80, 100)
+        land = shp.box(-9, -9, 9, 9)
+        centre = shp.Point(0.5, 0.5)
+        for direction in (-np.inf, np.inf):
+            p = np.nextafter(0.5, direction)
+            for path in (
+                [(-10, p), (10, p)],
+                [(p, -10), (p, 10)],
+                [(-10, -10), (p, 0.5), (10, 10)],
+            ):
+                for points in (path, path[::-1]):
+                    with self.subTest(points=points):
+                        cut = LandCut(shp.linestrings([points]), [], self.root)
+                        parts, _, labels = cut(land, self.grid, window)
+                        label = labels[9, 10]
+                        self.assertGreater(label, 0)
+                        self.assertTrue(parts[label - 1].contains(centre))
+
     def test_diagonal_ties_do_not_depend_on_window_edges_or_direction(self):
         land = shp.box(-179, -83, 75, 89)
         for start, end in [(-53, -28), (-32, -147), (-2, -177)]:
