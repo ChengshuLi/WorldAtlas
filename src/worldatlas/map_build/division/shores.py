@@ -137,8 +137,9 @@ def _label_shore_spans(
     owner_run_ends: np.ndarray,
     owner_entity_ids: np.ndarray,
     excluded_owner_ids: np.ndarray,
+    references: tuple[np.ndarray, np.ndarray] | None,
 ) -> np.ndarray:
-    """Split the shore spans at owner changes and keep the allowed owners.
+    """Split shores at owner and reference-component boundaries.
 
     Args:
         shore_starts: Inclusive starts of the row's shore spans, in order.
@@ -146,14 +147,20 @@ def _label_shore_spans(
         owner_run_ends: Exclusive ends of the runs covering the ownership row.
         owner_entity_ids: Entity ID for each ownership run. Zero is unassigned.
         excluded_owner_ids: Sorted IDs of owners whose shore spans are skipped.
+        references: Optional component runs and their selection flags.
 
     Returns:
         An (N, 3) uint32 array of (start column, exclusive end, owner ID) rows.
         For example, shore [2, 6) crossing an owner change at 4 yields two spans.
+
+    Raises:
+        ValueError: An owned shore lacks a physical land component.
     """
-    # Each ownership boundary can add at most one piece to the shore spans.
-    labelled = np.empty((len(shore_starts) + len(owner_run_ends), 3), dtype=np.uint32)
-    owner_run = count = 0
+    capacity = len(shore_starts) + len(owner_run_ends)
+    if references is not None:
+        capacity += len(references[0])
+    labelled = np.empty((capacity, 3), dtype=np.uint32)
+    owner_run = component = count = 0
     for shore_start, shore_end in zip(shore_starts, shore_ends):
         first_column = shore_start
         while first_column < shore_end:
@@ -162,10 +169,21 @@ def _label_shore_spans(
             end_column = min(shore_end, owner_run_ends[owner_run])
             owner_id = owner_entity_ids[owner_run]
             excluded_index = np.searchsorted(excluded_owner_ids, owner_id)
-            if owner_id and (
+            keep = owner_id != 0 and (
                 excluded_index == len(excluded_owner_ids)
                 or excluded_owner_ids[excluded_index] != owner_id
-            ):
+            )
+            if keep and references is not None:
+                # A narrow channel can split one owner's shore between two
+                # land components. Only selected banks supply references.
+                runs, included = references
+                while component < len(runs) and runs[component, 1] <= first_column:
+                    component += 1
+                if component == len(runs) or runs[component, 0] > first_column:
+                    raise ValueError("owned shore is outside parent land components")
+                end_column = min(end_column, runs[component, 1])
+                keep = included[component]
+            if keep:
                 labelled[count, 0] = first_column
                 labelled[count, 1] = end_column
                 labelled[count, 2] = owner_id
@@ -239,30 +257,19 @@ class ShoreGeometry:
             shore_starts = self.physical_shore_runs.start_columns[shore_runs]
             shore_ends = self.physical_shore_runs.end_columns[shore_runs]
             owner_run_ends, row_owner_entity_ids = ownership.row(row)
+            references = None
+            if component_filter is not None:
+                component_grid, selected_component_ids = component_filter
+                runs = component_grid.row(row)
+                references = runs, selected(runs[:, 2], selected_component_ids)
             labelled_runs = _label_shore_spans(
                 shore_starts,
                 shore_ends,
                 owner_run_ends,
                 row_owner_entity_ids,
                 excluded_owner_ids,
+                references,
             )
-            if component_filter is not None and len(labelled_runs):
-                # Nearest-land uses the shores of components chosen by reference points.
-                # In the World division, those points select four connected mainlands.
-                component_grid, selected_component_ids = component_filter
-                component_runs = component_grid.row(row)
-                owned_shore_starts = labelled_runs[:, 0]
-                component_run_indices = np.searchsorted(
-                    component_runs[:, 1], owned_shore_starts, side="right"
-                )
-                if np.any(component_run_indices == len(component_runs)) or np.any(
-                    component_runs[component_run_indices, 0] > owned_shore_starts
-                ):
-                    raise ValueError("owned shore is outside parent land components")
-                keep = selected(
-                    component_runs[component_run_indices, 2], selected_component_ids
-                )
-                labelled_runs = labelled_runs[keep]
             starts.append(labelled_runs[:, 0])
             ends.append(labelled_runs[:, 1])
             owner_entity_id_parts.append(labelled_runs[:, 2])

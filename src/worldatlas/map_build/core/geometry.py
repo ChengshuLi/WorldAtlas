@@ -4,12 +4,15 @@ import math
 from functools import cached_property
 
 import numpy as np
+import pyarrow as pa
+import shapely as shp
 from osgeo import gdal, ogr, osr
 from shapely import bounds, get_parts
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.map_build.core.grid import Grid, column_windows
+from worldatlas.geodesy.ogr import geometry_layer
+from worldatlas.map_build.core.grid import Grid, GridWindow, column_windows
 
 
 def polygon_grid_bounds(
@@ -72,6 +75,53 @@ def polygon_grid_bounds(
     return first_column, end_column, first_row, end_row
 
 
+def _crs84() -> osr.SpatialReference:
+    """Create the grid reference used by both masks and polygon labels.
+
+    Returns:
+        WGS84 with longitude first.
+    """
+    reference = osr.SpatialReference()
+    reference.SetFromUserInput("OGC:CRS84")
+    return reference
+
+
+def _rasterize(
+    layer: ogr.Layer, grid: Grid, window: GridWindow, *, labelled: bool
+) -> np.ndarray:
+    """Draw one nonwrapping window with GDAL's cell-centre convention.
+
+    Returns:
+        A two-dimensional array of feature IDs or a byte mask.
+    """
+    x, right, y, bottom = window
+    dtype = gdal.GDT_Int32 if labelled else gdal.GDT_Byte
+    raster = gdal.GetDriverByName("MEM").Create("", right - x, bottom - y, 1, dtype)
+    raster.SetGeoTransform(grid.geotransform(x, y))
+    raster.SetSpatialRef(layer.GetSpatialRef())
+    if labelled:
+        error = gdal.RasterizeLayer(raster, [1], layer, options=["ATTRIBUTE=id"])
+    else:
+        error = gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
+    if error:
+        raise ValueError("polygon rasterization failed")
+    return raster.ReadAsArray()
+
+
+def sample_polygons(parts: np.ndarray, grid: Grid, tile: GridWindow) -> np.ndarray:
+    """Rasterize polygon IDs in one nonwrapping grid window.
+
+    Returns:
+        A row by column array of one-based IDs, with zero outside.
+    """
+    ids = pa.array(np.arange(1, len(parts) + 1, dtype=np.int32))
+    source, layer = geometry_layer(
+        pa.array(shp.to_wkb(parts), type=pa.binary()), _crs84(), ids=ids
+    )
+    with source:
+        return _rasterize(layer, grid, tile, labelled=True)
+
+
 class PolygonRasterizer:
     """Prepare one validated source geometry for repeated native-grid windows."""
 
@@ -85,16 +135,7 @@ class PolygonRasterizer:
         self.grid = grid
         self.geometry = geometry
         with ogr.ExceptionMgr():
-            self.source = ogr.GetDriverByName("Memory").CreateDataSource("")
-            spatial_reference = osr.SpatialReference()
-            spatial_reference.SetFromUserInput("OGC:CRS84")
-            self.layer = self.source.CreateLayer(
-                "area", spatial_reference, geom_type=ogr.wkbUnknown
-            )
-            feature = ogr.Feature(self.layer.GetLayerDefn())
-            feature.SetGeometry(ogr.CreateGeometryFromWkb(geometry.wkb))
-            self.layer.CreateFeature(feature)
-            self.projection = spatial_reference.ExportToWkt()
+            self.source, self.layer = geometry_layer(pa.array([geometry.wkb]), _crs84())
 
     @cached_property
     def bounds(self) -> tuple[int, int, int, int]:
@@ -133,22 +174,9 @@ class PolygonRasterizer:
         windows = column_windows(x0, x1, grid.width)
         with ogr.ExceptionMgr(), gdal.ExceptionMgr():
             for first, last in windows:
-                raster = gdal.GetDriverByName("MEM").Create(
-                    "", last - first, y1 - y0, 1, gdal.GDT_Byte
+                values = _rasterize(
+                    self.layer, grid, GridWindow(first, last, y0, y1), labelled=False
                 )
-                raster.SetGeoTransform(
-                    (
-                        grid.west + first * grid.step,
-                        grid.step,
-                        0,
-                        grid.north - y0 * grid.step,
-                        0,
-                        -grid.step,
-                    )
-                )
-                raster.SetProjection(self.projection)
-                if gdal.RasterizeLayer(raster, [1], self.layer, burn_values=[1]) != 0:
-                    raise ValueError("polygon rasterization failed")
                 offset = (first - x0) % grid.width
-                mask[:, offset : offset + last - first] = raster.ReadAsArray() != 0
+                mask[:, offset : offset + last - first] = values
         return bounds, mask

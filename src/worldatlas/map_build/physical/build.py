@@ -30,8 +30,14 @@ from worldatlas.map_build.inputs.configuration import (
     PhysicalConfiguration,
     land_dataset_index,
 )
-from worldatlas.map_build.physical import composition, land
+from worldatlas.map_build.physical import components, composition, land
 from worldatlas.map_build.physical import union as water_union
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+    LandMasks,
+)
 from worldatlas.map_build.physical.sources import ShardMask
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
@@ -47,6 +53,8 @@ from worldatlas.shared.files import (
 )
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin, RemoteFile
+
+COMPONENT_FILES = (DRY_LAND_ARCHIVE, LANDMASS_ARCHIVE, SOURCE_INDEX)
 
 
 class PhysicalReport(TypedDict):
@@ -65,6 +73,7 @@ class PhysicalReport(TypedDict):
     max_parallel_shards: int
     stage_reports: dict[str, FilePin]
     physical_output_sha256: dict[str, str]
+    component_files: list[FilePin]
     downloaded_shard_count: int
 
 
@@ -236,16 +245,54 @@ class PhysicalBuild:
                 ),
             )
 
-            land_mask = self._rasterize_land(
+            land_mask, landmass_cells = self._rasterize_land(
                 land_settings, coastline_sources, land_config, cache=cache
             )
             shards, downloaded_shard_count = self._rasterize_water_shards(
                 water_config, water_sources, cache=cache
             )
 
-        union_config, water_mask = self._merge_water(water_config, shards)
-        compose_config, output_checksums = self._compose_grid(land_mask, water_mask)
+            union_config, water_mask = self._merge_water(water_config, shards)
+            compose_config, composed = self._compose_grid(land_mask, water_mask)
+            output_checksums = composed['output_sha256']
+            component_directory = self.output / 'components'
+            masks = LandMasks(
+                FilePin(
+                    path=str(self.output / 'physical' / 'physical-dry.tif'),
+                    sha256=output_checksums['physical-dry.tif'],
+                ),
+                land_mask,
+            )
 
+            def build_components() -> None:
+                """Resolve the raw files even when raster checkpoints were reused."""
+                for source in coastline_sources:
+                    cache.acquire(source)
+                paths = [cache.acquire(source) for source in water_sources]
+                components.build(
+                    self.grid,
+                    component_directory,
+                    land_settings['land'],
+                    paths,
+                    masks,
+                    self.water_batch_size,
+                    self.water_workers,
+                    self.timing,
+                    self.run_lock,
+                    landmass_cells=landmass_cells,
+                )
+
+            self._run_task(
+                'components',
+                build_components,
+                component_directory,
+                inputs=[
+                    land_config,
+                    water_config,
+                    *masks,
+                ],
+                includes_downloads=True,
+            )
         self.files.verify(
             [self.request, land_config, water_config, union_config, compose_config]
         )
@@ -294,7 +341,7 @@ class PhysicalBuild:
         land_config: FilePin,
         *,
         cache: SourceCache,
-    ) -> FilePin:
+    ) -> tuple[FilePin, int]:
         """Acquire the coastline inputs and build the land mask.
 
         Args:
@@ -304,7 +351,7 @@ class PhysicalBuild:
             cache: Shared cache for coastline and inland-water inputs.
 
         Returns:
-            Path and SHA-256 of the completed land mask.
+            Pinned land mask and its cell count before removing inland water.
         """
         land_directory = self.output / 'land'
 
@@ -333,9 +380,10 @@ class PhysicalBuild:
             inputs=[land_config],
             includes_downloads=True,
         )
-        return FilePin(
+        mask = FilePin(
             path=str(land_directory / 'land.tif'), sha256=report['land_sha256']
         )
+        return mask, report['land_cells']
 
     def _rasterize_water_shards(
         self,
@@ -461,7 +509,7 @@ class PhysicalBuild:
 
     def _compose_grid(
         self, land_mask: FilePin, water_mask: FilePin
-    ) -> tuple[FilePin, dict[str, str]]:
+    ) -> tuple[FilePin, composition.CompositionReport]:
         """Subtract the inland-water mask from the land mask.
 
         Args:
@@ -469,7 +517,7 @@ class PhysicalBuild:
             water_mask: Path and SHA-256 of the combined inland-water raster.
 
         Returns:
-            The composition settings pin and the grid checksums by filename.
+            The settings pin and the report with grid checksums and dry cell count.
         """
         compose_config = save_or_verify_settings(
             self.config_directory / 'compose.json',
@@ -500,7 +548,7 @@ class PhysicalBuild:
             physical_directory,
             inputs=[compose_config, land_mask, water_mask],
         )
-        return compose_config, report['output_sha256']
+        return compose_config, report
 
     def _write_report(
         self,
@@ -526,6 +574,10 @@ class PhysicalBuild:
             stage: self.files.pin(self.output / stage / 'report.json')
             for stage in ('land', 'union', 'physical')
         }
+        component_files = [
+            self.files.pin(self.output / 'components' / name)
+            for name in COMPONENT_FILES
+        ]
         report_path = self.output / 'report.json'
 
         def save_report() -> PhysicalReport:
@@ -548,6 +600,7 @@ class PhysicalBuild:
                 'max_parallel_shards': self.water_workers,
                 'stage_reports': stage_reports,
                 'physical_output_sha256': output_checksums,
+                'component_files': component_files,
                 'downloaded_shard_count': downloaded_shard_count,
             }
             write_json(report_path, report)
@@ -562,6 +615,7 @@ class PhysicalBuild:
                 water_config,
                 *stage_reports.values(),
                 *self.files.row_streams(physical_directory),
+                *component_files,
             ],
         )
 

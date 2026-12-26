@@ -268,7 +268,7 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(
                     {path.parent.name for path in physical_receipts},
                     {"physical-land", "physical-shard-00000", "physical-union",
-                     "physical-compose", "physical-report"},
+                     "physical-compose", "physical-components", "physical-report"},
                 )
                 errors = list((root / "run/checkpoints").glob("*/attempt-*/error.log"))
                 self.assertTrue(

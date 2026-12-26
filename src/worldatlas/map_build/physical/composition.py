@@ -13,6 +13,7 @@ from osgeo import gdal
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE, WATER_CELL_CODE
+from worldatlas.map_build.core.rle import dense_run_ends
 from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.inputs.configuration import GridSettings
@@ -37,24 +38,15 @@ def write_run_block(
     Raises:
         ValueError: The final run offset is too large for uint32.
     """
-    row_count, width = dry_land.shape
-    row_index, left_column = np.nonzero(dry_land[:, 1:] != dry_land[:, :-1])
-    run_ends = np.cumsum(
-        np.bincount(row_index, minlength=row_count) + 1, dtype=np.int64
-    )
-    total_runs = int(run_ends[-1])
+    rows, ends = dense_run_ends(dry_land)
     previous_end = offsets[-1]
-    if previous_end + total_runs > np.iinfo(np.uint32).max:
+    if previous_end + len(ends) > np.iinfo(np.uint32).max:
         raise ValueError('too many runs for u32 offsets')
 
-    pairs = np.empty((total_runs, 2), dtype='<u4')
-    # Each earlier row adds one final run. Transition 7 in row 2 goes in slot 9.
-    transition_slots = np.arange(len(row_index), dtype=np.int64) + row_index
-    pairs[transition_slots, 0] = left_column + 1
-    pairs[transition_slots, 1] = dry_land[row_index, left_column]
-    terminal_slots = run_ends - 1
-    pairs[terminal_slots, 0] = width
-    pairs[terminal_slots, 1] = dry_land[:, -1]
+    run_ends = np.bincount(rows).cumsum()
+    pairs = np.empty((len(ends), 2), dtype='<u4')
+    pairs[:, 0] = ends
+    pairs[:, 1] = dry_land[rows, ends - 1]
     # Convert the binary mask values to physical grid codes in place.
     pairs[:, 1] *= LAND_CELL_CODE - WATER_CELL_CODE
     pairs[:, 1] += WATER_CELL_CODE

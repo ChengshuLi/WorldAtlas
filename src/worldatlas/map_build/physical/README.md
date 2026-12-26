@@ -11,7 +11,7 @@ worldatlas-build-physical \
   RUN/physical-build-config.json /absolute/path/to/new-physical-output
 ```
 
-Press Ctrl+C to stop the standalone build. The coordinator stops parallel shard workers and keeps their completed checkpoints. Use `--resume` after interruption. The builder verifies completed land, water shard, union and composition checkpoints. Partial outputs stay in place for inspection until the task is retried. The coordinator removes incomplete parallel downloads after stopping the workers.
+Press Ctrl+C to stop the standalone build. The coordinator stops parallel shard workers and keeps their completed checkpoints. Use `--resume` after interruption. The builder verifies completed land, water shard, union, composition and component checkpoints. Partial outputs stay in place for inspection until the task is retried. The coordinator removes incomplete parallel downloads after stopping the workers.
 
 The standalone command gets coastline and inland-water files through `SourceCache`. The saved configuration contains the R2 references and the cache location. A warm cache lets both builds reuse the files already on disk. With one worker slot or one shard, the builder processes shards in the main process. Otherwise it runs them in separate processes and collects masks in source order.
 
@@ -26,6 +26,26 @@ Both rasterizers use GDAL's default polygon fill, which selects cells by their c
 For each water batch, the rasterizer reads and checks the selected shapes before drawing. It lists which shapes can reach each tile and keeps the original edges needed to draw that tile. It then updates the water mask one tile at a time.
 
 The physical build saves one settings file per step under `configs/`. The coastline, water-shard, union and composition reports record the checksum of the settings they used. Each water task checks that it processed all rows. It identifies geometry problems by their zero-based row numbers in the original Parquet file. Invalid polygon rows are saved to `invalid-feature-rows.json` beside the shard report. Before merging the masks, the builder checks that every shard used the same rasterizer. After the merge, it verifies that the input files still match their checksums.
+
+### Physical connectivity
+
+The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
+
+The builder indexes source files in parallel and combines the results in source order. It uses the existing masks to identify land cells. A window with one polygon reuses the mask directly. With multiple polygons the builder draws the smaller pieces and tests the remaining cell centres against the most complex polygon. When clipping shifts a shoreline past a land cell’s centre, the builder uses the closest piece with positive area inside that cell. A tie or a missing piece stops the build. Connections between polygons always come from their original geometry.
+
+All divisions reuse three files under `components/`.
+
+| File | Contents |
+| --- | --- |
+| `landmass.zip` | Connected landmasses before subtracting inland water. |
+| `dry-land.zip` | Connected pieces of dry land after subtracting inland water. |
+| `source-index.npz` | Locations of the original coastline features and inland-water Parquet rows for each tile in the shared source cache. |
+
+Both archives store local component IDs as runs of map cells and record where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
+
+The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The builder checks the total against the coastline mask before subtracting inland water. This catches omitted tiles even when water covers every landmass cell in the tile. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
+
+### Checkpoints and outputs
 
 Each completed task has a receipt in the shared `checkpoints/` directory. Its receipt pins the task's inputs and outputs. The shared `timing-events.jsonl` records work and downloads. In a full build, both live at the run root alongside the receipts and timings for the other stages. In a standalone build, they live in its output directory. The standalone command prints timing with the grid report.
 
@@ -45,6 +65,9 @@ R2 uses the normal boto3 credential chain, with credentials outside the code. Th
 | `water_shards.py` | Download and rasterize one shard, or verify and reuse its completed checkpoint. |
 | `water_batch.py` | Validate and rasterize ordinary batches through GDAL's Python API. |
 | `union.py` | Combine all water shards into one water mask. |
+| `land_tiles.py` | Index original records and save local polygon connectivity. |
+| `land_topology.py` | Subtract water and join polygon interiors across tile edges. |
+| `components.py` | Join tile edges, assign connected IDs and check coverage. |
 | `composition.py` | Subtract inland water from land and write the physical grid. |
 | `build.py` | `PhysicalBuild.run()` shows the order of the raster tasks. Each task uses the shared cache, checkpoints and timing tools. |
 

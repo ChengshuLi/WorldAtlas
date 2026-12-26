@@ -121,7 +121,7 @@ def create_mask(path: Path, grid: Grid) -> gdal.Dataset:
             'BIGTIFF=YES',
         ],
     )
-    dataset.SetGeoTransform((grid.west, grid.step, 0, grid.north, 0, -grid.step))
+    dataset.SetGeoTransform(grid.geotransform(0, 0))
     spatial_reference = osr.SpatialReference()
     spatial_reference.ImportFromEPSG(4326)
     dataset.SetSpatialRef(spatial_reference)
@@ -150,7 +150,7 @@ def open_mask(entry: FilePin, grid: Grid, files: RunFilePins) -> gdal.Dataset:
         ds is None
         or ds.RasterXSize != grid.width
         or ds.RasterYSize != grid.height
-        or ds.GetGeoTransform() != (grid.west, grid.step, 0, grid.north, 0, -grid.step)
+        or ds.GetGeoTransform() != grid.geotransform(0, 0)
     ):
         raise ValueError(f'grid mismatch: {path}')
     if ds.RasterCount != 1 or ds.GetRasterBand(1).DataType != gdal.GDT_Byte:

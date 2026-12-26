@@ -4,8 +4,9 @@ import math
 from unittest.mock import patch
 import unittest
 import numpy as np
-from osgeo import gdal, ogr
+from osgeo import gdal
 from shapely.geometry import Point, Polygon, box, shape
+from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.map_build.core.geometry import (
     PolygonRasterizer,
     polygon_grid_bounds,
@@ -36,8 +37,8 @@ class PreparedRasterization(unittest.TestCase):
             ],
         )
         with patch(
-            "worldatlas.map_build.core.geometry.ogr.CreateGeometryFromWkb",
-            wraps=ogr.CreateGeometryFromWkb,
+            "worldatlas.map_build.core.geometry.geometry_layer",
+            wraps=geometry_layer,
         ) as parse:
             prepared = PolygonRasterizer(shape(geometry), grid)
             expected = np.zeros((18, 36), dtype=bool)
@@ -91,8 +92,9 @@ class PolygonBounds(unittest.TestCase):
     def test_requires_a_nonempty_polygon_with_a_longitude_span(self):
         grid = Grid(24, 12, 15)
         for geometry in (Point(0, 0), Polygon()):
-            with self.subTest(geometry=geometry), self.assertRaisesRegex(
-                ValueError, "nonempty Polygon"
+            with (
+                self.subTest(geometry=geometry),
+                self.assertRaisesRegex(ValueError, "nonempty Polygon"),
             ):
                 polygon_grid_bounds(geometry, grid)
         # The shape has area, but its tiny longitude span collapses when
