@@ -609,6 +609,39 @@ class LandFacesTests(TestCase):
                         self.assertGreater(label, 0)
                         self.assertTrue(parts[label - 1].contains(centre))
 
+    def test_clipping_keeps_a_diagonal_near_miss_on_its_original_side(self):
+        grid = Grid(131072, 54613, 360 / 131072)
+        x, y = grid.longitude(75600), grid.latitude(22000)
+        window = GridWindow(75595, 75606, 21995, 22006)
+        land = window.polygon(grid)
+        for dx, dy in [(8, 127), (127, 8)]:
+            for direction in (-np.inf, np.inf):
+                # The midpoint is just above or below the centre. Clipping
+                # both ends to the window can erase that difference.
+                a = (x - dx * grid.step, np.nextafter(y - dy * grid.step, direction))
+                b = (x + dx * grid.step, y + dy * grid.step)
+                for path in ([a, b], [b, a]):
+                    cut = LandCut(shp.linestrings([path]), [], self.root)
+                    parts, _, labels = cut(land, grid, window)
+                    self.assertEqual(len(parts), 2)
+                    self.assertNotEqual(labels[4, 5], labels[6, 5])
+                    self.assertEqual(labels[5, 5], labels[6 if direction > 0 else 4, 5])
+
+    def test_thin_face_touching_the_coast_keeps_its_full_extent(self):
+        window = GridWindow(170, 190, 80, 100)
+        land = shp.Polygon(
+            shp.box(-9, -9, 9, 9).exterior, [shp.box(-3, -4, 3, -2).exterior]
+        )
+        # No float fits between these cuts. They touch only at the east end.
+        y = np.nextafter(0.5, np.inf)
+        paths = [[(-9, y), (9, y)], [(-9, 0.5), (9, y)]]
+        for lines in (paths, paths[::-1]):
+            cut = LandCut(shp.linestrings(lines), [], self.root)
+            parts, _, labels = cut(land, self.grid, window)
+            self.assertEqual(len(parts), 3)
+            self.assertEqual(min(shp.area(parts)), 9 * (y - 0.5))
+            self.assertEqual(labels[12, 10], 0)
+
     def test_diagonal_ties_do_not_depend_on_window_edges_or_direction(self):
         land = shp.box(-179, -83, 75, 89)
         for start, end in [(-53, -28), (-32, -147), (-2, -177)]:

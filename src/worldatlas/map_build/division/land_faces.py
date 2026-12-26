@@ -252,7 +252,14 @@ class LandCut:
         cuts = shp.union_all(lines)
         network = shp.union(land.boundary, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
-        parts = polygons[shp.contains(land, shp.point_on_surface(polygons))]
+        # A face can be too narrow for a representable interior point.
+        # If its sample lands on the coast, check the whole face so we
+        # keep narrow land connections and exclude adjacent holes.
+        samples = shp.point_on_surface(polygons)
+        inside = shp.contains(land, samples)
+        on_coast = ~inside & shp.intersects(land, samples)
+        inside[on_coast] = shp.covers(land, polygons[on_coast])
+        parts = polygons[inside]
         labels = _face_labels(parts, grid, tile)
         # Both faces cover a shared edge. Break ties independently of
         # polygon order, even when no float fits between adjacent cuts.

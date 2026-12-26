@@ -37,6 +37,7 @@ class ExactCrossings(unittest.TestCase):
                     [[8, 22], [9, 23]],
                     [[0, 23], [8, 24]],
                     [[0, y], [8, y]],
+                    [[7.5, 22.5], [7.5, 22.5]],
                 ]
             )
             hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
@@ -46,7 +47,7 @@ class ExactCrossings(unittest.TestCase):
         segments = linestrings([[[30, 30], [7.5, 7.5]], [[7.5, 7.5], [0, 0]]])
         hits = insert_segment_centres(segments, self.grid, self.grid.bounds)
         self.assertEqual(hits, {(12, 5), (13, 4)})
-        self.assertEqual(list(segments[0].coords), [(7.5, 7.5), (22.5, 22.5), (30, 30)])
+        self.assertEqual(list(segments[0].coords), [(30, 30), (22.5, 22.5), (7.5, 7.5)])
         self.assertEqual(list(segments[1].coords), [(7.5, 7.5), (0, 0)])
 
     def test_one_float_step_to_each_side_of_a_cell_centre(self):

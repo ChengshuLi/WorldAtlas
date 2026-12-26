@@ -14,6 +14,7 @@ from shapely import (
     get_coordinates,
     get_parts,
     get_rings,
+    intersects_xy,
     line_merge,
     polygonize,
     remove_repeated_points,
@@ -112,7 +113,7 @@ def _crossings(
 def insert_segment_centres(
     segments: np.ndarray, grid: Grid, tile: GridWindow
 ) -> set[tuple[int, int]]:
-    """Preserve exact centre hits as vertices before clipping the segments.
+    """Preserve hits and near misses before clipping the segments.
 
     Args:
         segments: Tile-local array of two-point WGS84 lines, updated in place.
@@ -120,7 +121,7 @@ def insert_segment_centres(
         tile: Half-open column and row ranges (left, right, top, bottom).
 
     Returns:
-        Unique global (column, row) pairs on the input lines.
+        Unique global (column, row) pairs exactly on the input lines.
     """
     endpoints = get_coordinates(segments).reshape(-1, 2, 2)
     # Skip exact arithmetic if the segment's bounding box contains
@@ -136,27 +137,33 @@ def insert_segment_centres(
         candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
     hits: set[tuple[int, int]] = set()
     for i in np.flatnonzero(candidates):
-        cells = list(_exact_centres(endpoints[i], grid, tile))
-        if not cells:
-            continue
-        hits.update(cells)
-        # Clipping a diagonal may round its intersection with the tile
-        # edge and move the line past a centre. A straight segment can
-        # be ordered by longitude then latitude, in either direction.
-        vertices = set(segments[i].coords)
-        vertices.update((grid.longitude(x), grid.latitude(y)) for x, y in cells)
-        if len(vertices) > 2:
-            segments[i] = LineString(sorted(vertices))
+        a, b = map(tuple, endpoints[i])
+        interior = []
+        for point, cell in _centre_vertices(endpoints[i], grid, tile):
+            if cell is not None:
+                hits.add(cell)
+            if point == a or point == b:
+                continue
+            # A rounded vertex must not close a narrow gap to another cut.
+            if cell is None:
+                contacts = intersects_xy(segments, *point)
+                contacts[i] = False
+                if contacts.any():
+                    continue
+            interior.append(point)
+        if interior:
+            segments[i] = LineString([a, *interior, b])
     return hits
 
 
-def _exact_centres(
+def _centre_vertices(
     endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
-) -> Iterator[tuple[int, int]]:
-    """Check possible hits, including segments in an adjacent longitude copy.
+) -> Iterator[tuple[tuple[float, float], tuple[int, int] | None]]:
+    """Keep the side of a centre stable when an overlay clips the segment.
 
     Yields:
-        Column and row when a segment passes exactly through the centre.
+        Geographic vertex and, only for an exact hit, its column and row.
+        Columns can extend into the adjacent copy across the date line.
     """
     left, right, top, bottom = bounds
     west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
@@ -165,28 +172,51 @@ def _exact_centres(
         ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
         ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
     )
-    half = scale // 2
+    # Scan columns on shallow lines so interpolation always uses the
+    # longer axis. This also handles horizontal lines without a separate scan.
+    columns = abs(x1 - x0) > abs(y1 - y0)
+    if columns:
+        x0, y0, x1, y1 = y0, x0, y1, x1
+        left, right, top, bottom = top, bottom, left, right
     if y0 == y1:
-        row, remainder = divmod(y0 - half, scale)
-        if remainder == 0 and top <= row < bottom:
-            first = max(left, (min(x0, x1) + half - 1) // scale)
-            stop = min(right, (max(x0, x1) + half) // scale)
-            for column in range(first, stop):
-                yield column, row
-        return
-    first = max(top, (min(y0, y1) + half - 1) // scale)
-    stop = min(bottom, (max(y0, y1) + half) // scale)
-    for y, x, remainder in _crossings(x0, y0, x1, y1, scale, range(first, stop)):
-        if remainder == 0 and left <= x < right:
-            yield x, y
+        return  # Repeated source vertex.
+    reverse = y0 > y1
+    if reverse:
+        x0, y0, x1, y1 = x1, y1, x0, y0
+    half = scale // 2
+    first = max(top, (y0 + half - 1) // scale)
+    stop = min(bottom, (y1 + half) // scale)
+    rows = range(first, stop)
+    if reverse:
+        rows = rows[::-1]
+    denominator = (y1 - y0) * scale
+    # One float step at a full turn bounds rounding on either geographic
+    # axis. Only the integer remainder decides which side a centre is on.
+    limit = math.ulp(360.0) / grid.step
+    for row, col, remainder in _crossings(x0, y0, x1, y1, scale, rows):
+        # Measure from the nearer centre, keeping the sign of the offset.
+        if 2 * remainder > denominator:
+            col += 1
+            remainder -= denominator
+        if not left <= col < right or abs(remainder) / denominator > limit:
+            continue
+        x, y = (row, col) if columns else (col, row)
+        lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
+        if remainder == 0:
+            yield (lon, lat), (x, y)
+        else:
+            # Round a near miss to the closest representable coordinate
+            # on its true side, never onto the centre.
+            origin = lat if columns else lon
+            delta = -remainder if columns else remainder
+            value = float(Fraction(origin) + step * delta / denominator)
+            if value == origin:
+                value = math.nextafter(origin, math.inf if delta > 0 else -math.inf)
+            yield ((lon, value) if columns else (value, lat)), None
 
 
 def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
-    """Preserve exact centre hits before splitting a line at the date line.
-
-    The interpolated latitude at 180° may round to either side of the
-    original segment. Keep centres on that segment as explicit vertices
-    so both sides of the seam use the same tie rule as an ordinary cut.
+    """Preserve the side of nearby centres before splitting at the date line.
 
     Returns:
         Ordered line parts within the signed longitude range.
@@ -200,15 +230,14 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
         if shift and a[1] != b[1]:
             # Keep the original endpoint precision in the adjacent grid copy.
             end = (Fraction(b[0]) + shift, b[1])
-            hits = _exact_centres(
+            vertices = _centre_vertices(
                 np.asarray([a, end]),
                 grid,
                 (-grid.width, 2 * grid.width, 0, grid.height),
             )
-            for x, y in sorted(hits, reverse=shift < 0):
-                centre = (float(grid.longitude(x)), float(grid.latitude(y)))
-                if centre != a and centre != b:
-                    points.append(centre)
+            for point, _ in vertices:
+                if point != a and point != b:
+                    points.append(point)
         points.append(b)
     return [LineString(part) for part in split_dateline(points)]
 
