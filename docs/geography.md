@@ -27,9 +27,10 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 For a parent with land, use these four [assignment stages](../src/worldatlas/map_build/division/README.md#how-it-works) in order. Skip stages with no eligible cells.
 
-1. **Establish regions and anchor islands.** [Choose the scope](#choose-the-land-scope) for each land point. Keep only the anchors needed to assign islands and their satellites correctly.
-   - **Splitting at least one landmass.** Use `divide_area` with `unit=cell`. Boundaries cut the landmass across inland water. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). Include whole coastal anchor islands in the same rule, with one label point per island.
-   - **Assigning whole islands only.** Use `assign_area` to assign anchors directly to their regions, with one rule per region and `unit=component`.
+1. **Establish regions and anchor islands.** [Choose the scope](#choose-the-land-scope) for each land point. Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+   - **Divide a landmass.** Use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). Include whole coastal anchors in the same rule, with one label per island. A boundary can cross inland water, so a label on a lake or river island may also label the adjoining mainland.
+   - **Anchor an inland island independently.** If the cut splits an island or puts it on the wrong side, first look for a better boundary. If the boundary fits the mainland and geographic evidence supports a separate assignment, use `assign_area` first with `scope_component`, `unit=component` and `unassigned_only=false`. Group anchors by child. Set `unassigned_only=true` on the mainland `divide_area` to preserve those assignments.
+   - **Assign whole islands without a mainland cut.** Use one `assign_area` rule per child with `unit=component`.
 
 2. **Assign remaining islands with `nearest_land`.** Reuse each mainland and anchor point with its [matching reference role](../src/worldatlas/map_build/division/README.md#how-it-works). Pair `scope_landmass` with `reference_landmass` and `scope_component` with `reference_component`. Assigning an island does not automatically make its shore a reference. Exclude an anchor only if the resulting satellite assignments are geographically better. Each remaining island goes to the child with the nearest eligible shore.
 
@@ -113,7 +114,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
-   - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For scoped rules, replay each scope separately. After changing an anchor point, verify that it still selects the intended island, assigns it to the right region and uses its shore where intended.
+   - **Island anchors.** Check which region would receive each anchor automatically and which satellites depend on its shore. For an independent inland anchor, compare three outcomes for the island and its satellites — the mainland cut, `nearest_land` alone and the proposed anchor. For scoped rules, replay each scope separately. After changing an anchor point, verify that it still selects the intended island, assigns it to the right region and uses its shore where intended.
    - **Island groups.** Check membership and competing shore distances independently. A narrow land bridge can connect parts of the same island even when they look separate on the grid. Keep it whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
