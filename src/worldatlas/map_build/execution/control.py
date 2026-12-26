@@ -4,7 +4,7 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Generator, Sequence
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from types import FrameType
@@ -118,15 +118,35 @@ def run_threaded[Item, Result](
         # Mark only those copies so later groups can use the full budget.
         context = copy_context()
         context.run(_in_worker.set, True)
-        futures = [pool.submit(context.copy().run, run, item) for item in items]
+        failure: BaseException | None = None
+        failure_lock = threading.Lock()
+
+        def worker(item: Item) -> Result:
+            """Signal peers before a failed thread can take another job.
+
+            Returns:
+                The job result in its own copy of the caller's context.
+            """
+            nonlocal failure
+            try:
+                return context.copy().run(run, item)
+            except BaseException as error:
+                with failure_lock:
+                    if failure is None:
+                        failure = error
+                        cancelled.set()
+                raise
+
         try:
-            # Observe failures immediately, even if the first job is still
-            # running. Merge results in input order regardless of scheduling.
-            for future in as_completed(futures):
-                future.result()
-        except BaseException:
+            # Workers handle cancellation, so results can stay in input order.
+            return list(pool.map(worker, items))
+        except BaseException as error:
             cancelled.set()
-            for future in futures:
-                future.cancel()
+            # An earlier input may have stopped because a later one failed.
+            if (
+                isinstance(error, Exception)
+                and failure is not None
+                and failure is not error
+            ):
+                raise failure from None
             raise
-        return [future.result() for future in futures]

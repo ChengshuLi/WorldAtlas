@@ -15,7 +15,11 @@ from shapely.geometry.base import BaseGeometry
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer, sample_polygons
 from worldatlas.map_build.core.grid import Grid, GridWindow
-from worldatlas.map_build.core.partition import segment_centres, split_grid_line
+from worldatlas.map_build.core.partition import (
+    face_at_centre,
+    segment_centres,
+    split_grid_line,
+)
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
 from worldatlas.map_build.core.tiles import split_runs_into_tile_columns
 from worldatlas.map_build.division.contracts import CompiledFeature
@@ -234,25 +238,32 @@ class LandCut:
             if not shp.contains_xy(land, lon, lat):
                 continue
             south = _first_interval(edges, (lon, lat), (lon, box.bounds[1]))
-            west = _first_interval(edges, (lon, south), (box.bounds[0], south))
-            (face,) = np.flatnonzero(shp.contains_xy(parts, west, south))
+            west = None
+            if south is not None:
+                west = _first_interval(edges, (lon, south), (box.bounds[0], south))
+            if south is not None and west is not None:
+                (face,) = np.flatnonzero(shp.contains_xy(parts, west, south))
+            else:
+                # Adjacent floats leave no interior point to test on this axis.
+                face = face_at_centre(parts, grid, x, y)
             labels[y - tile.top, x - tile.left] = face + 1
         return parts, _open_edges(parts, box, cuts), labels
 
 
 def _first_interval(
     edges: list[BaseGeometry], start: tuple[float, float], end: tuple[float, float]
-) -> float:
+) -> float | None:
     """Find an interior coordinate directly south or west without crossing an edge.
 
     Returns:
-        The midpoint of the first open interval along the decreasing axis.
+        The midpoint of the first open interval, or None if it rounds onto an edge.
     """
     axis = int(start[0] == end[0])
     ray = shp.LineString([start, end])
     hits = shp.get_coordinates(shp.intersection(edges, ray))[:, axis]
     stop = hits[hits < start[axis]].max(initial=end[axis])
-    return float((stop + start[axis]) / 2)
+    midpoint = float((stop + start[axis]) / 2)
+    return midpoint if stop < midpoint < start[axis] else None
 
 
 def _coastal_terminals(

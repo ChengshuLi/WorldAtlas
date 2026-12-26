@@ -614,6 +614,34 @@ class LandFacesTests(TestCase):
                     west = (a < b) | ((a == b) & (end > start))
                     np.testing.assert_array_equal(labels[y, x] == labels[1, 1], west)
 
+    def test_centre_ties_when_no_float_fits_between_two_cuts(self):
+        window = GridWindow(170, 190, 80, 100)
+        land = shp.box(-9, -9, 9, 9)
+        below = np.nextafter(0.5, -np.inf)
+        # The gap widens away from the centre. Each test point is well
+        # inside the middle face, even at the narrowest spacing.
+        paths = np.array([
+            [(-10, 0.5), (0.5, 0.5), (10, 0.5)],
+            [(-10, -5), (0.5, below), (10, -5)],
+        ])
+        for lines, interior in ((paths, (4, 0)), (paths[:, :, ::-1], (0, 4))):
+            for ordered in (lines, lines[::-1, ::-1]):
+                cut = LandCut(shp.linestrings(ordered), [], self.root)
+                parts, _, labels = cut(land, self.grid, window)
+                self.assertEqual(len(parts), 3)
+                self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(interior)))
+
+    def test_centre_tie_at_the_edge_of_a_hole(self):
+        window = GridWindow(170, 190, 80, 100)
+        # The outer face also surrounds the centre. Its hole must cancel
+        # that crossing so only the narrow band between the rings wins.
+        outer = shp.box(-5, -5, 5, 0.5).exterior
+        inner = shp.box(-2, -2, 2, np.nextafter(0.5, -np.inf)).exterior
+        cut = LandCut(np.array([outer, inner]), [], self.root)
+        parts, _, labels = cut(shp.box(-9, -9, 9, 9), self.grid, window)
+        self.assertEqual(len(parts), 3)
+        self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(3, 0)))
+
     def test_centre_at_junction_stays_within_the_nearest_faces(self):
         window = GridWindow(170, 190, 80, 100)
         # The diagonal meets a vertical boundary at (0.5, 0.5). Nearby

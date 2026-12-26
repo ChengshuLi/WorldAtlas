@@ -11,7 +11,9 @@ from pathlib import Path
 import numpy as np
 from shapely import (
     contains_xy,
+    get_coordinates,
     get_parts,
+    get_rings,
     line_merge,
     polygonize,
     remove_repeated_points,
@@ -254,6 +256,42 @@ def _scan_crossings(
             edge -= 1
         if first_edge <= edge <= last_edge:
             yield row, edge
+
+
+def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
+    """Resolve an exact tie when no float fits between neighbouring edges.
+
+    Returns:
+        Index of the polygon containing the centre under the grid's
+        south-then-west rule, counting crossings eastward through all rings.
+    """
+    rings, faces = get_rings(parts, return_index=True)
+    points, ids = get_coordinates(rings, return_index=True)
+    # Move the requested row to row zero for a single exact scanline.
+    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
+    north -= y * step
+    # Reject edges away from the row before converting endpoints to fractions.
+    lat = grid.latitude(y)
+    a_lat, b_lat = points[:-1, 1], points[1:, 1]
+    candidates = (
+        (ids[:-1] == ids[1:])
+        & (np.minimum(a_lat, b_lat) <= lat)
+        & (np.maximum(a_lat, b_lat) >= lat)
+    )
+    # An odd number of crossings puts the centre inside a face. A hole
+    # contributes its own crossings to the same polygon.
+    inside = np.zeros(len(parts), dtype=bool)
+    for i in np.flatnonzero(candidates):
+        a, b = [
+            ((Fraction(lon) - west) / step, (north - Fraction(lat)) / step)
+            for lon, lat in points[i : i + 2]
+        ]
+        for _ in _scan_crossings(
+            *_scaled_segment(a, b), 1, x, grid.width - 1, scan_rows=True
+        ):
+            inside[faces[ids[i]]] ^= True
+    (face,) = np.flatnonzero(inside)
+    return int(face)
 
 
 def rasterize_barriers(

@@ -45,6 +45,35 @@ class StageControlTests(unittest.TestCase):
             self.assertEqual([name for name, _ in results], ["west", "east"])
             self.assertEqual(len({thread for _, thread in results} | {caller}), 3)
 
+    def test_worker_stops_queue_and_preserves_first_failure_during_submission(self):
+        busy = threading.Event()
+        started = []
+        failure = ValueError("invalid cut")
+        with cancellation_context() as cancelled:
+            def work(item):
+                started.append(item)
+                if item == 0:
+                    busy.set()
+                    self.assertTrue(cancelled.wait(timeout=5))
+                    raise RuntimeError("secondary failure")
+                self.assertTrue(busy.wait(timeout=5))
+                raise failure
+
+            class Jobs(list):
+                def __iter__(self):
+                    yield 0
+                    yield 1
+                    # The coordinator is still submitting. Only the failed
+                    # worker can wake its peer and stop the remaining job.
+                    if not cancelled.wait(timeout=5):
+                        raise AssertionError("worker did not cancel its peers")
+                    yield 2
+
+            with self.assertRaises(ValueError) as raised:
+                run_threaded(work, Jobs([0, 1, 2]), 2)
+            self.assertIs(raised.exception, failure)
+            self.assertCountEqual(started, [0, 1])
+
     def test_cancelled_serial_job_never_starts(self):
         with cancellation_context() as cancelled:
             cancelled.set()
