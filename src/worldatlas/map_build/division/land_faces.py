@@ -101,12 +101,17 @@ def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:
         The union of the parent's row spans, including water cells.
     """
     y, x0, x1 = spans
+    # Collapse runs with the same endpoints on consecutive rows into
+    # rectangles before asking GEOS to dissolve their shared boundaries.
+    split = (np.diff(y) != 1) | (np.diff(x0) != 0) | (np.diff(x1) != 0)
+    first = np.r_[True, split]
+    last = np.r_[split, True]
     return shp.union_all(
         shp.box(
-            grid.west + x0 * grid.step,
-            grid.north - (y + 1) * grid.step,
-            grid.west + x1 * grid.step,
-            grid.north - y * grid.step,
+            grid.west + x0[first] * grid.step,
+            grid.north - (y[last] + 1) * grid.step,
+            grid.west + x1[first] * grid.step,
+            grid.north - y[first] * grid.step,
         )
     )
 
@@ -286,7 +291,7 @@ def _coastal_terminals(
                 # A T junction can meet the middle of another boundary.
                 if len(boundaries.query(link, predicate='intersects')) != 1:
                     continue
-                polygons, _ = sources.polygons(index[key])
+                polygons = sources.coastline_polygons(index[key])
                 tree = shp.STRtree(polygons)
                 landmass = shp.union_all(tree.geometries[tree.query(link)])
                 if (
@@ -435,17 +440,16 @@ def _render_faces(
                 continue
             pending.append((k, spans))
 
-        def render(job: tuple[int, np.ndarray | None]) -> tuple[int, Path]:
+        def render(job: tuple[int, np.ndarray | None]) -> tuple[int, Path] | None:
             """Rebuild only the tiles touched by the parent edge or this rule.
 
             Returns:
-                Index and path of the replacement tile.
+                Replacement tile and path, or None to reuse the physical tile.
             """
             k, spans = job
             tile = windows[k]
-            shapes, holes = sources.polygons(
-                index.get(str(k), np.empty((3, 0), dtype=np.int64))
-            )
+            rows = index.get(str(k), np.empty((3, 0), dtype=np.int64))
+            shapes = sources.coastline_polygons(rows)
             expansion = None
             if k in additions:
                 areas = additions[k]
@@ -453,7 +457,18 @@ def _render_faces(
                 rasterizer = PolygonRasterizer(shp.union_all(areas), grid)
                 expansion = rasterizer.rasterize(tile)[1]
             if spans is not None:
-                shapes = shp.intersection(shapes, _parent_area(grid, spans))
+                area = _parent_area(grid, spans)
+                # If only open water lies outside the parent, the physical
+                # tile still has exactly the right cells and connections.
+                # Test the polygons so even a subcell bridge counts as land.
+                if (
+                    cut is None
+                    and not shp.intersects(
+                        shapes, tile.polygon(grid).difference(area)
+                    ).any()
+                ):
+                    return None
+                shapes = shp.intersection(shapes, area)
                 shapes = shp.get_parts(shapes)
                 shapes = shapes[shp.area(shapes) > 0]
             # A scope polygon can extend into a tile with no physical land.
@@ -461,6 +476,7 @@ def _render_faces(
             land = _parent_land_mask(
                 archive, k if str(k) in index else None, tile, spans, expansion
             )
+            holes = sources.water_index(rows) if len(shapes) else None
             result = LandTile(grid, tile, shp.STRtree(shapes)).components(
                 holes, mask=land, cut=cut
             )
@@ -468,7 +484,11 @@ def _render_faces(
             save_tile(path, *result)
             return k, path
 
-        patches.update(run_threaded(render, pending, workers))
+        patches.update(
+            patch
+            for patch in run_threaded(render, pending, workers)
+            if patch is not None
+        )
         write_component_grid(grid, archive, patches, selected, directory)
         if cut is None:
             # The parent owns these files until its temporary checkpoints

@@ -221,17 +221,18 @@ class LandTopologyTests(unittest.TestCase):
         sources = LandSources(root / SOURCE_INDEX, coastline, get_file)
         with np.load(root / SOURCE_INDEX) as tiles:
             records = tiles['0']
-            coast, water = sources.polygons(records)
+            coast = sources.coastline_polygons(records)
+            water = sources.water_index(records)
             self.assertEqual(list(water.geometries), [a, b])
             land_only = sources._replace(water=None)
             for rows in (records, records[:, :1]):
-                polygons, empty = land_only.polygons(rows)
+                polygons = land_only.coastline_polygons(rows)
                 np.testing.assert_array_equal(polygons, coast)
-                self.assertIsNone(empty)
+                self.assertIsNone(land_only.water_index(rows))
             # An extra scope polygon can extend into a tile without coastal land.
-            polygons, empty = sources.polygons(records[:, :0])
+            polygons = sources.coastline_polygons(records[:, :0])
             self.assertEqual(len(polygons), 0)
-            self.assertIsNone(empty)
+            self.assertIsNone(sources.water_index(records[:, :0]))
 
     def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
         from zipfile import ZipFile

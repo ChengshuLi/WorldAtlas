@@ -313,6 +313,94 @@ class LandFacesTests(TestCase):
         for key in (1, 3, 14):
             self.assertIsNone(tiles[key])
 
+    def test_parent_rectangles_never_fill_a_gap_or_join_separate_spans(self):
+        spans = np.array([[86, 87, 89, 89], [120, 120, 120, 124], [123, 123, 123, 126]])
+        expected = shp.union_all(
+            [shp.box(-60, 2, -57, 4), shp.box(-60, 0, -57, 1), shp.box(-56, 0, -54, 1)]
+        )
+        self.assertTrue(_parent_area(self.grid, spans).equals(expected))
+
+    def test_offshore_parent_edge_reuses_river_banks_but_still_cuts_land(self):
+        mask = np.zeros((180, 360), np.uint32)
+        mask[80:100, 110:150] = 1
+        write_layer(
+            self.root / 'parent',
+            self.grid,
+            patch_rows(mask, self.grid.bounds, self.grid),
+        )
+        dry = self.root / 'dry'
+        coast = self.root / 'coast'
+        with open_grid(self.root / 'parent', self.grid) as parent:
+            with patch.object(LandSources, 'water_index', side_effect=AssertionError):
+                scoped_components(
+                    self.grid, self.sources._replace(water=self.fail), parent, dry
+                )
+                scoped_components(self.grid, self.sources, parent, coast)
+            self.assertEqual(list((dry / 'clipped').iterdir()), [])
+            with ComponentGrid(dry, self.grid) as components:
+                self.assertEqual(
+                    sorted(components.cell_counts_by_component.values()), [1, 40, 110]
+                )
+                self.assertIsNone(components.component_id_at_cell(124, 86))
+            cut_landmasses(
+                self.grid,
+                self.sources,
+                parent,
+                [feature(shp.LineString([(-52, -5), (-52, 7)]))],
+                [],
+                self.root / 'inland',
+                components=coast,
+            )
+        with ComponentGrid(self.root / 'inland', self.grid) as faces:
+            self.assertEqual(
+                sorted(faces.cell_counts_by_component.values()), [1, 80, 80]
+            )
+
+    def test_parent_edge_can_cut_a_bridge_without_excluding_any_land_centre(self):
+        # The bridge in row 89 is north of the row's cell centres.
+        bridge = shp.union_all(
+            [
+                shp.box(-60, 0, -57, 3),
+                shp.box(-57, 0.7, -54, 0.8),
+                shp.box(-54, 0, -51, 3),
+            ]
+        )
+        mask = np.ones((180, 360), np.uint32)
+        mask[89, 124] = 0
+        write_layer(
+            self.root / 'gap', self.grid, patch_rows(mask, self.tile, self.grid)
+        )
+        labels, count, borders = LandTile(
+            self.grid, self.tile, shp.STRtree([bridge])
+        ).components(None, mask=physical_mask(self.grid, self.tile, [bridge]))
+        self.assertEqual(count, 1)
+        self.assertEqual(labels[89, 124], 0)
+        save_tile(self.root / 'bridge.npz', labels, count, borders)
+        with ZipFile(self.root / 'components' / 'landmass.zip', 'w') as archive:
+            archive.write(self.root / 'bridge.npz', '0.npz')
+        with (
+            open_grid(self.root / 'gap', self.grid) as parent,
+            patch.object(
+                LandSources, 'coastline_polygons', return_value=np.array([bridge])
+            ),
+        ):
+            scoped_components(self.grid, self.sources, parent, self.root / 'banks')
+        with ComponentGrid(self.root / 'banks', self.grid) as components:
+            self.assertEqual(
+                sorted(components.cell_counts_by_component.values()), [9, 9]
+            )
+
+    def test_water_only_part_of_a_coastal_tile_drops_all_land(self):
+        mask = np.zeros((180, 360), np.uint32)
+        mask[10:20, 10:20] = 1
+        write_layer(
+            self.root / 'sea', self.grid, patch_rows(mask, self.grid.bounds, self.grid)
+        )
+        with open_grid(self.root / 'sea', self.grid) as parent:
+            scoped_components(self.grid, self.sources, parent, self.root / 'offshore')
+        with ComponentGrid(self.root / 'offshore', self.grid) as components:
+            self.assertEqual(components.cell_counts_by_component, {})
+
     def test_parent_mask_keeps_both_banks_only_inside_parent(self):
         tile = GridWindow(120, 126, 85, 87)
         # A narrow river separates components 1 and 2 without a water cell.
