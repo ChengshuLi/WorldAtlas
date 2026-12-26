@@ -55,21 +55,17 @@ Selectors add to the scope, so a smaller polygon cannot narrow a `scope_landmass
 
 ## Choose and document sources
 
-A **dataset** is a published product. A **source** is one exact file from that product. For example, the Africa level 4 and level 5 ZIPs are [two sources from the same HydroBASINS dataset](../src/worldatlas/source_assets/README.md#datasets-and-sources).
+1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Follow [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to find or add the exact file. Cite the returned source ID.
 
-1. **Choose the dataset.** Start with the [default source and edition](#default-sources) for the job. Read [the dataset IDs and names](../src/worldatlas/source_assets/README.md#register-a-raw-source) once per division task, then search as needed. Check your branch for an existing feature or recipe. If no registered dataset fits, [ask Main to add one](../src/worldatlas/source_assets/README.md#add-a-dataset) and sync the registry across active branches.
+2. **Compare complete routes.** Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain where you draw the line through a gradual transition.
 
-2. **Reuse or register each file.** Before downloading from the publisher, [search the file catalog on Neon `main`](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Use `worldatlas-register-source --reuse SOURCE_ID` for a matching file. Otherwise, [register the original file](../src/worldatlas/source_assets/README.md#register-a-new-file) before a saved import. Both commands copy the record to your branch. Cite the returned source ID.
+3. **Prove each source exception.** Name the default and show why the alternative fits the same feature substantially better. For a boundary, compare the strongest available default route on the same stretch. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
 
-3. **Compare complete routes.** Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain where you draw the line through a gradual transition.
-
-4. **Prove each source exception.** Name the default and show why the alternative fits the same feature substantially better. For a boundary, compare the strongest available default route on the same stretch. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
-
-5. **Justify each calculated connector.** Look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. Explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
+4. **Justify each calculated connector.** Look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. Explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
 
 ### Default sources
 
-Search Neon by `dataset_id`, then match the source ID and, when specified, the filename inside the archive. In R2, each dataset lives under `sources/<dataset_id>/`. For example, `osm/nominatim` maps to `sources/osm/nominatim/`. Use the cataloged `r2_key` for the exact file. Keep pass numbers and temporary labels out of IDs and filenames.
+Match the [dataset and source IDs](../src/worldatlas/source_assets/README.md#datasets-and-sources) and, when specified, the filename inside the archive.
 
 For a [vector selection](../src/worldatlas/source_imports/vector/README.md#vector-selections), verify that the chosen ID matches exactly one feature in the layer. If a Shapefile lacks a unique attribute, use `@fid` for the native feature ID and recheck it when the file changes.
 
