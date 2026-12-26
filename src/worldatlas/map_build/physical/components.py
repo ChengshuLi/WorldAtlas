@@ -41,20 +41,31 @@ def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
                 path.unlink()
 
 
-def _strips(grid: Grid, archive: ZipFile) -> Iterator[np.ndarray]:
+def _strips(
+    grid: Grid, archive: ZipFile, patches: dict[int, Path], keys: list[int]
+) -> Iterator[np.ndarray]:
     """Join across tile boundaries before discarding unsampled polygons.
 
     Yields:
         A strip's runs in row-major order, with no breaks at tile borders.
     """
 
-    keys = [int(Path(name).stem) for name in archive.namelist()]
+    def tile_file(key: int) -> Path | BytesIO:
+        """Locate a tile after clipping.
+
+        Returns:
+            A local replacement if present, otherwise the shared physical tile.
+        """
+        if key in patches:
+            return patches[key]
+        return BytesIO(archive.read(f'{key}.npz'))
+
     world = grid.bounds
     tiles = list(world.tiles(TILE_SIDE))
     graph = TileGraph(world, wrap=True)
     for k in keys:
         check_cancelled()
-        with np.load(BytesIO(archive.read(f'{k}.npz'))) as saved:
+        with np.load(tile_file(k)) as saved:
             edges = Borders(
                 *[
                     [(a, b, int(i)) for a, b, i in saved[key].tolist()]
@@ -71,7 +82,7 @@ def _strips(grid: Grid, archive: ZipFile) -> Iterator[np.ndarray]:
         check_cancelled()
         arrays = []
         for k in row:
-            with np.load(BytesIO(archive.read(f'{k}.npz'))) as saved:
+            with np.load(tile_file(k)) as saved:
                 tile = tiles[k]
                 runs = saved['runs']
                 runs[0] += tile.top
@@ -98,12 +109,18 @@ def _strips(grid: Grid, archive: ZipFile) -> Iterator[np.ndarray]:
         yield runs
 
 
-def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
-    """Join the physical tiles into a component grid without reading raw sources."""
+def write_component_grid(
+    grid: Grid,
+    archive: ZipFile,
+    patches: dict[int, Path],
+    keys: list[int],
+    directory: Path,
+) -> None:
+    """Join a set of tiles into one global component grid in row order."""
     directory.mkdir()
     offsets = np.zeros(grid.height + 1, dtype='<u4')
-    with ZipFile(source) as archive, (directory / 'runs.u32le').open('wb') as stream:
-        for runs in _strips(grid, archive):
+    with (directory / 'runs.u32le').open('wb') as stream:
+        for runs in _strips(grid, archive, patches, keys):
             np.add.at(offsets, runs[:, 0] + 1, 1)
             runs[:, 1:].astype('<u4', copy=False).tofile(stream)
     index = RowRunIndex(0, offsets.cumsum()).trimmed()
@@ -167,3 +184,10 @@ def build(
         if sum(totals) != landmass_cells:
             raise ValueError("component tiles do not cover all landmass cells")
         pack_tiles(scratch, keys, destination)
+
+
+def write_world_grid(grid: Grid, source: Path, directory: Path) -> None:
+    """Join unmodified tiles without opening any raw files."""
+    with ZipFile(source) as archive:
+        keys = [int(Path(name).stem) for name in archive.namelist()]
+        write_component_grid(grid, archive, {}, keys, directory)

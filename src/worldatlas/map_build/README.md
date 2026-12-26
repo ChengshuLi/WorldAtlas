@@ -55,7 +55,7 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads in `--cache-dir` for future builds.
 
-`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent at a level, it limits independent rules inside that parent.
+`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
 
 #### Geographic assignments
 
@@ -79,7 +79,7 @@ The builder processes parents before their children. It starts with the whole gr
 
 Each parent supplies its own rules. The builder uses the same step order for every parent and skips steps with no applicable rules.
 
-- **Choose where the rule applies.** A `scope_area` polygon defines an area. A `scope_component` point selects the connected land or water component that contains it. The rule combines all its selectors. With no selectors, it uses the whole parent.
+- **Choose where the rule applies.** A `scope_area` polygon defines an area. A `scope_component` point selects one connected piece of dry land or water. A `scope_landmass` point includes every dry piece on the same landmass within the parent. The rule combines all its selectors. With no selectors, it uses the whole parent.
 - **Choose how to assign the territory.** `assign_area` gives the selected territory to one child. `divide_area` cuts the scope into pieces using boundary lines. A label point in each piece identifies the child that owns it.
 - **Choose the unit.** A cell-based rule can split an island. A component-based area rule selects an entire island when the polygon covers more than half its cells. A component-based division counts cells by child across all labelled pieces and gives the whole island to the child with more than half its cells. The build raises an error if an eligible component has no majority.
 - **Filter the cells the rule can claim.** `physical_class` limits claims to land, water or both. `unassigned_only` limits claims to cells still without an owner when that step begins.
@@ -95,7 +95,7 @@ Each parent supplies its own rules. The builder uses the same step order for eve
 
 Rules within a step can run in parallel because they all read the same starting assignments. The builder merges their claims before the next step. If two rules claim the same cell, they must agree on its owner. The builder also checks that the owner can contain that cell’s physical class.
 
-A shore cell is a land cell that shares an edge with a water cell. The builder measures WGS84 distances between cell centres. The smaller distance wins. In an exact tie, the lower entity ID wins. [Division guide](division/README.md) · [Water guide](water/README.md)
+Water rules use land cells that share an edge with water. For `nearest_land`, adjacent dry cells on separate components also count as banks of a narrow channel. The builder measures WGS84 distances between cell centres. The smaller distance wins. In an exact tie, the lower entity ID wins. [Division guide](division/README.md) · [Water guide](water/README.md)
 
 #### Which steps carry over to finer divisions?
 

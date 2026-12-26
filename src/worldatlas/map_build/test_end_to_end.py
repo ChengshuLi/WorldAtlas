@@ -173,8 +173,8 @@ class EndToEndTests(unittest.TestCase):
                     )
                     db.execute(
                         "INSERT INTO atlas.geographic_rule_features VALUES "
-                        "('__e2e_island','__e2e_first','distance_reference'),"
-                        "('__e2e_island','__e2e_second','distance_reference')"
+                        "('__e2e_island','__e2e_first','reference_component'),"
+                        "('__e2e_island','__e2e_second','reference_component')"
                     )
                 with psycopg.connect(url) as db:
                     frozen = read_selection(db)

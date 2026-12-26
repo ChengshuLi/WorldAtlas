@@ -63,48 +63,49 @@ class LandSources(NamedTuple):
     coastline: list[LandLayer[FilePin]]
     water: Callable[[int], Path] | None
 
-    def polygons(self, rows: np.ndarray) -> tuple[np.ndarray, shp.STRtree | None]:
-        """Load a tile from the original sources, skipping water for landmasses.
+    def coastline_polygons(self, rows: np.ndarray) -> np.ndarray:
+        """Read coastal land before deciding whether inland water is needed.
 
         Args:
-            rows: Changes in (file, layer or row group, feature ID or row)
-                between successive records. File zero denotes coastline.
+            rows: Tile index deltas for file, layer or row group, and feature ID.
+                File zero denotes coastline and precedes all water records.
 
         Returns:
-            Coastal polygons and a water index, or None when no water is read.
+            Coastal polygons in source order.
         """
+        water_files = np.flatnonzero(rows[0])
+        if water_files.size:
+            rows = rows[:, : water_files[0]]
         coastline = [np.empty(0, dtype=object)]
-        water: list[np.ndarray] = []
+        for _, group, ids in _source_groups(rows):
+            dataset, layer = open_coastline_layer(self.coastline[group])
+            with dataset:
+                coastline.append(_coastline(map(layer.GetFeature, ids.tolist())))
+        return np.concatenate(coastline)
+
+    def water_index(self, rows: np.ndarray) -> shp.STRtree | None:
+        """Read only the inland-water polygons addressed by a tile index.
+
+        Returns:
+            Water index, or None for a landmass request or a tile without water.
+        """
         if self.water is None:
-            # Coastline records come first. Skip all water addresses before
-            # expanding the delta-encoded index for a landmass-only request.
-            water_files = np.flatnonzero(rows[0])
-            if water_files.size:
-                rows = rows[:, : water_files[0]]
+            return None
+        water: list[np.ndarray] = []
         for file, records in groupby(_source_groups(rows), key=itemgetter(0)):
             if file == 0:
+                continue
+            with pq.ParquetFile(self.water(file - 1)) as shard:
                 for _, group, ids in records:
-                    dataset, layer = open_coastline_layer(self.coastline[group])
-                    with dataset:
-                        coastline.append(
-                            _coastline(map(layer.GetFeature, ids.tolist()))
+                    selected = (
+                        shard.read_row_group(
+                            group, columns=['geometry'], use_threads=False
                         )
-            else:
-                assert self.water is not None
-                with pq.ParquetFile(self.water(file - 1)) as shard:
-                    for _, group, ids in records:
-                        selected = (
-                            shard.read_row_group(
-                                group, columns=['geometry'], use_threads=False
-                            )
-                            .column(0)
-                            .take(pa.array(ids))
-                        )
-                        water.append(
-                            shp.from_wkb(selected.to_numpy(zero_copy_only=False))
-                        )
-        water_index = shp.STRtree(np.concatenate(water)) if water else None
-        return np.concatenate(coastline), water_index
+                        .column(0)
+                        .take(pa.array(ids))
+                    )
+                    water.append(shp.from_wkb(selected.to_numpy(zero_copy_only=False)))
+        return shp.STRtree(np.concatenate(water)) if water else None
 
 
 def _records(
@@ -265,7 +266,9 @@ def render_tiles(
     ):
         for key in keys:
             check_cancelled()
-            polygons, water = sources.polygons(index[str(key)])
+            rows = index[str(key)]
+            polygons = sources.coastline_polygons(rows)
+            water = sources.water_index(rows)
             tile = LandTile(grid, tiles[key], shp.STRtree(polygons))
             x, r, y, b = tiles[key]
             for archive, holes, raster in [

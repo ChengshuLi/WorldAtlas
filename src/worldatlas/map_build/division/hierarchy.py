@@ -26,6 +26,7 @@ from worldatlas.map_build.division.contracts import (
     DivisionChild,
     DivisionReuseInputs,
     ParentDivisionDefinition,
+    cuts_landmass,
 )
 from worldatlas.map_build.division.engine import (
     OwnershipReceipt,
@@ -38,6 +39,11 @@ from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+)
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -113,6 +119,31 @@ def parent_division_reuse_inputs(
         DivisionChild(id=child_id, physical_class=child["physical_class"])
         for child_id, child in sorted(compiled.children_by_id.items())
     ]
+    physical_inputs = {
+        Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
+    }
+    roles = {role for rule in compiled.rules for role in rule["features"]}
+    uses_landmass = bool({"scope_landmass", "reference_landmass"} & roles) or any(
+        cuts_landmass(rule) for rule in compiled.rules
+    )
+    if uses_landmass or any(
+        rule["physical_class"] != "water"
+        and (rule["unit"] == "component" or "scope_component" in rule["features"])
+        for rule in compiled.rules
+    ):
+        archives = [SOURCE_INDEX, DRY_LAND_ARCHIVE]
+        if uses_landmass:
+            archives.append(LANDMASS_ARCHIVE)
+        for name in archives:
+            physical_inputs[name] = files.pin(
+                Path(physical).parent / "components" / name
+            )["sha256"]
+        # Polygon outlines can change without moving any map cell centre.
+        # A local clip or landmass cut depends on the original source pins too.
+        if parent or uses_landmass:
+            report = read_json(Path(physical).parent / "report.json")
+            physical_inputs["coastline"] = report["land_config"]["sha256"]
+            physical_inputs["inland_water"] = report["inland_water"]["sha256"]
     shared_reuse_inputs = DivisionReuseInputs(
         parent_id=parent,
         grid=vars(grid),
@@ -122,9 +153,7 @@ def parent_division_reuse_inputs(
         land_owner_order=[
             child["id"] for child in children if child["physical_class"] != "water"
         ],
-        physical={
-            Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
-        },
+        physical=physical_inputs,
         membership=None
         if membership is None
         else {
@@ -404,7 +433,7 @@ def divide_parent(
         job: Inputs and output paths for one parent.
         checkpoints: Checkpoint store for this build attempt.
         timing: Recorder for checkpoint events.
-        division_workers: Maximum parallel rules inside this parent.
+        division_workers: Maximum concurrent rules or tiles inside this parent.
         empty_ownership: Supplies the empty starting ownership grid.
         physical_shores: Supplies the physical shore geometry on first use.
 
@@ -569,7 +598,7 @@ class HierarchyDivision:
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
-            division_workers: Limit on concurrent parents or rules within one parent.
+            division_workers: Limit on concurrent parents, rules or tiles.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.

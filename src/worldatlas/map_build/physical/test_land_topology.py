@@ -221,17 +221,45 @@ class LandTopologyTests(unittest.TestCase):
         sources = LandSources(root / SOURCE_INDEX, coastline, get_file)
         with np.load(root / SOURCE_INDEX) as tiles:
             records = tiles['0']
-            coast, water = sources.polygons(records)
+            coast = sources.coastline_polygons(records)
+            water = sources.water_index(records)
             self.assertEqual(list(water.geometries), [a, b])
             land_only = sources._replace(water=None)
             for rows in (records, records[:, :1]):
-                polygons, empty = land_only.polygons(rows)
+                polygons = land_only.coastline_polygons(rows)
                 np.testing.assert_array_equal(polygons, coast)
-                self.assertIsNone(empty)
+                self.assertIsNone(land_only.water_index(rows))
             # An extra scope polygon can extend into a tile without coastal land.
-            polygons, empty = sources.polygons(records[:, :0])
+            polygons = sources.coastline_polygons(records[:, :0])
             self.assertEqual(len(polygons), 0)
-            self.assertIsNone(empty)
+            self.assertIsNone(sources.water_index(records[:, :0]))
+
+    def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
+        from zipfile import ZipFile
+
+        from worldatlas.map_build.physical.land_tiles import save_tile
+        from worldatlas.map_build.physical.land_topology import Borders
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(4, 1, 90)
+        borders = Borders([], [], [], [])
+        for name in ('dry-land', 'landmass'):
+            save_tile(root / f'{name}-0.npz', np.ones((1, 4), np.int32), 1, borders)
+        components.pack_tiles(root, [0], root)
+        patches = root / 'changed'
+        patches.mkdir()
+        save_tile(patches / '0.npz', np.array([[1, 1, 2, 2]]), 2, borders)
+        with ZipFile(root / 'dry-land.zip') as archive:
+            components.write_component_grid(
+                grid, archive, {0: patches / '0.npz'}, [0], root / 'local'
+            )
+        components.write_world_grid(grid, root / 'dry-land.zip', root / 'world')
+        with (
+            ComponentGrid(root / 'local', grid) as local,
+            ComponentGrid(root / 'world', grid) as world,
+        ):
+            self.assertEqual(local.cell_counts_by_component, {0: 2, 1: 2})
+            self.assertEqual(world.cell_counts_by_component, {0: 4})
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

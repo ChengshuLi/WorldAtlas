@@ -6,6 +6,7 @@ from pathlib import Path
 from psycopg.sql import quote
 
 from worldatlas.map_build.division.contracts import (
+    COUNT_ROLES,
     OPERATION_REQUIREMENTS,
     ROLE_TYPES,
     LinkCount,
@@ -50,6 +51,10 @@ def database_checks() -> str:
         )
     operation_values = ",\n    ".join(operation_rows)
     feature_values = ",\n    ".join(feature_rows)
+    count_roles = "\n    ".join(
+        f"WHEN {quote(role)} THEN {quote(group)}"
+        for role, group in sorted(COUNT_ROLES.items())
+    )
     role_choices = "\n    ".join(
         f"WHEN {quote(role)} THEN ARRAY[{', '.join(map(quote, sorted(geometry_types)))}]"
         for role, geometry_types in sorted(ROLE_TYPES.items())
@@ -59,6 +64,14 @@ CREATE FUNCTION atlas.geographic_feature_role_geometry_types(role_name text)
 RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT CASE role_name
     {role_choices}
+  END;
+$$;
+
+CREATE FUNCTION atlas.geographic_feature_count_role(role_name text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT CASE role_name
+    {count_roles}
+    ELSE role_name
   END;
 $$;
 

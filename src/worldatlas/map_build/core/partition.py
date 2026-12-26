@@ -11,7 +11,10 @@ from pathlib import Path
 import numpy as np
 from shapely import (
     contains_xy,
+    get_coordinates,
     get_parts,
+    get_rings,
+    intersects_xy,
     line_merge,
     polygonize,
     remove_repeated_points,
@@ -20,6 +23,7 @@ from shapely import (
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
@@ -87,6 +91,154 @@ def _scaled_segment(
     return x0, y0, x1, y1, scale
 
 
+def _crossings(
+    x0: int, y0: int, x1: int, y1: int, scale: int, rows: range
+) -> Iterator[tuple[int, int, int]]:
+    """Intersect a nonhorizontal segment with a range of row centres.
+
+    Yields:
+        Row, column immediately west of the crossing, and division remainder.
+        A zero remainder means the crossing is exactly at that column's centre.
+    """
+    dx, dy = x1 - x0, y1 - y0
+    half = scale // 2
+    denominator = scale * dy
+    for row in rows:
+        # Subtract half a cell before division to index centre-to-centre edges.
+        offset = row * scale + half - y0
+        edge, remainder = divmod((x0 - half) * dy + offset * dx, denominator)
+        yield row, edge, remainder
+
+
+def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, int]]:
+    """Preserve hits and near misses before clipping the segments.
+
+    Args:
+        segments: Array of two-point WGS84 lines, updated in place.
+        grid: Global map grid.
+
+    Returns:
+        Unique global (column, row) pairs exactly on the input lines.
+    """
+    endpoints = get_coordinates(segments).reshape(-1, 2, 2)
+    # Skip exact arithmetic if the segment's bounding box contains
+    # no cell centre. Compare offsets from the grid origin so equal
+    # positions round the same way on both sides of each comparison.
+    candidates = np.ones(len(endpoints), dtype=bool)
+    for offsets, cells in (
+        (endpoints[:, :, 0] - grid.west, np.arange(grid.width)),
+        (grid.north - endpoints[:, :, 1], np.arange(grid.height)),
+    ):
+        centres = (cells + 0.5) * grid.step
+        lo, hi = np.sort(offsets, axis=1).T
+        candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
+    hits: set[tuple[int, int]] = set()
+    for i in np.flatnonzero(candidates):
+        a, b = map(tuple, endpoints[i])
+        interior = []
+        for point, cell in _centre_vertices(endpoints[i], grid, grid.bounds):
+            if cell is not None:
+                hits.add(cell)
+            if point == a or point == b:
+                continue
+            # A rounded vertex must not close a narrow gap to another cut.
+            if cell is None:
+                contacts = intersects_xy(segments, *point)
+                contacts[i] = False
+                if contacts.any():
+                    continue
+            interior.append(point)
+        if interior:
+            segments[i] = LineString([a, *interior, b])
+    return hits
+
+
+def _centre_vertices(
+    endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
+) -> Iterator[tuple[tuple[float, float], tuple[int, int] | None]]:
+    """Keep the side of a centre stable when an overlay clips the segment.
+
+    Yields:
+        Geographic vertex and, only for an exact hit, its column and row.
+        Columns can extend into the adjacent copy across the date line.
+    """
+    left, right, top, bottom = bounds
+    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
+    a, b = endpoints
+    x0, y0, x1, y1, scale = _scaled_segment(
+        ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
+        ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
+    )
+    # Scan columns on shallow lines so interpolation always uses the
+    # longer axis. This also handles horizontal lines without a separate scan.
+    columns = abs(x1 - x0) > abs(y1 - y0)
+    if columns:
+        x0, y0, x1, y1 = y0, x0, y1, x1
+        left, right, top, bottom = top, bottom, left, right
+    if y0 == y1:
+        return  # Repeated source vertex.
+    reverse = y0 > y1
+    if reverse:
+        x0, y0, x1, y1 = x1, y1, x0, y0
+    half = scale // 2
+    first = max(top, (y0 + half - 1) // scale)
+    stop = min(bottom, (y1 + half) // scale)
+    rows = range(first, stop)
+    if reverse:
+        rows = rows[::-1]
+    denominator = (y1 - y0) * scale
+    # One float step at a full turn bounds rounding on either geographic
+    # axis. Only the integer remainder decides which side a centre is on.
+    limit = math.ulp(360.0) / grid.step
+    for row, col, remainder in _crossings(x0, y0, x1, y1, scale, rows):
+        # Measure from the nearer centre, keeping the sign of the offset.
+        if 2 * remainder > denominator:
+            col += 1
+            remainder -= denominator
+        if not left <= col < right or abs(remainder) / denominator > limit:
+            continue
+        x, y = (row, col) if columns else (col, row)
+        lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
+        if remainder == 0:
+            yield (lon, lat), (x, y)
+        else:
+            # Round a near miss to the closest representable coordinate
+            # on its true side, never onto the centre.
+            origin = lat if columns else lon
+            delta = -remainder if columns else remainder
+            value = float(Fraction(origin) + step * delta / denominator)
+            if value == origin:
+                value = math.nextafter(origin, math.inf if delta > 0 else -math.inf)
+            yield ((lon, value) if columns else (value, lat)), None
+
+
+def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
+    """Preserve the side of nearby centres before splitting at the date line.
+
+    Returns:
+        Ordered line parts within the signed longitude range.
+    """
+    west, _, east, _ = line.bounds
+    if not longitude_shift(west, east):
+        return [line]
+    points = [line.coords[0]]
+    for a, b in pairwise(line.coords):
+        shift = longitude_shift(a[0], b[0])
+        if shift and a[1] != b[1]:
+            # Keep the original endpoint precision in the adjacent grid copy.
+            end = (Fraction(b[0]) + shift, b[1])
+            vertices = _centre_vertices(
+                np.asarray([a, end]),
+                grid,
+                (-grid.width, 2 * grid.width, 0, grid.height),
+            )
+            for point, _ in vertices:
+                if point != a and point != b:
+                    points.append(point)
+        points.append(b)
+    return [LineString(part) for part in split_dateline(points)]
+
+
 def _scan_crossings(
     x0: int,
     y0: int,
@@ -133,22 +285,56 @@ def _scan_crossings(
     endpoint_adjustment = int(scan_rows)
     first_row = max(0, (y0 + half - endpoint_adjustment) // scale)
     last_row = min(row_count - 1, (y1 - half - endpoint_adjustment) // scale)
-    dx, dy = x1 - x0, y1 - y0
-    denominator = scale * dy
     # When the crossing is exactly at a centre, the south step dominates.
     # On a row scan the crossing moves west only if the line slopes west as
     # it goes south. On a column scan the shifted centre is always farther
     # south than an exact centre crossing.
-    use_previous_edge = not scan_rows or dx < 0
-    for row in range(first_row, last_row + 1):
-        # x at the crossing is (x0 * dy + offset * dx) / dy.
-        # Subtract half a cell before division to index centre-to-centre edges.
-        offset = row * scale + half - y0
-        edge, remainder = divmod((x0 - half) * dy + offset * dx, denominator)
+    use_previous_edge = not scan_rows or x1 < x0
+    rows = range(first_row, last_row + 1)
+    for row, edge, remainder in _crossings(x0, y0, x1, y1, scale, rows):
         if remainder == 0 and use_previous_edge:
             edge -= 1
         if first_edge <= edge <= last_edge:
             yield row, edge
+
+
+def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
+    """Resolve a centre on a boundary using the grid's exact crossing rule.
+
+    Returns:
+        Index of the polygon containing the centre under the grid's
+        south-then-west rule, counting crossings eastward through all rings.
+    """
+    rings, faces = get_rings(parts, return_index=True)
+    points, ids = get_coordinates(rings, return_index=True)
+    # Move the requested row to row zero for a single exact scanline.
+    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
+    north -= y * step
+    # Exclude edges outside the eastward ray before exact arithmetic.
+    east = points[:, 0] - grid.west
+    south = grid.north - points[:, 1]
+    row = (y + 0.5) * grid.step
+    candidates = (
+        (ids[:-1] == ids[1:])
+        & (points[:-1, 1] != points[1:, 1])
+        & (np.maximum(east[:-1], east[1:]) >= (x + 0.5) * grid.step)
+        & (np.minimum(south[:-1], south[1:]) <= row)
+        & (np.maximum(south[:-1], south[1:]) >= row)
+    )
+    # An odd number of crossings puts the centre inside a face. A hole
+    # contributes its own crossings to the same polygon.
+    inside = np.zeros(len(parts), dtype=bool)
+    for i in np.flatnonzero(candidates):
+        a, b = [
+            ((Fraction(lon) - west) / step, (north - Fraction(lat)) / step)
+            for lon, lat in points[i : i + 2]
+        ]
+        for _ in _scan_crossings(
+            *_scaled_segment(a, b), 1, x, grid.width - 1, scan_rows=True
+        ):
+            inside[faces[ids[i]]] ^= True
+    (face,) = np.flatnonzero(inside)
+    return int(face)
 
 
 def rasterize_barriers(
@@ -262,20 +448,15 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         previous = None
         offset = 0
         for lon, lat in coordinates:
-            longitude = Fraction(lon)
             if previous is not None:
-                difference = longitude - previous
-                if difference > 180:
-                    offset -= 360
-                elif difference < -180:
-                    offset += 360
+                offset += longitude_shift(previous, lon)
             path.append(
                 (
-                    (longitude + offset - west) / step,
+                    (Fraction(lon) + offset - west) / step,
                     (north - Fraction(lat)) / step,
                 )
             )
-            previous = longitude
+            previous = lon
         # A path can wrap around the globe more than once. Keep every copy
         # that reaches the grid or its one-column margin at the longitude seam.
         west_column = min(x for x, _ in path)

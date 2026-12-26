@@ -6,17 +6,49 @@ from pathlib import Path
 import tempfile
 import unittest
 import numpy as np
+from shapely import linestrings
+from shapely.geometry import LineString
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
     divide_regions,
     geographic_cuts,
+    insert_segment_centres,
     rasterize_barriers,
+    split_grid_line,
 )
 
 
 class ExactCrossings(unittest.TestCase):
     grid = Grid(24, 12, 15)
+
+    def test_segment_filter_keeps_closed_bounds_and_exact_ties_only(self):
+        # Moving the longitude by one float step can round to the same offset
+        # from the western edge. Only the exact centre hit is a tie.
+        for x, expected in (
+            (math.nextafter(7.5, -math.inf), set()),
+            (7.5, {(12, 4)}),
+            (math.nextafter(7.5, math.inf), set()),
+        ):
+            y = math.nextafter(22.5, math.inf)
+            segments = linestrings(
+                [
+                    [[x, 22.5], [x, 23]],
+                    [[8, 22], [9, 23]],
+                    [[0, 23], [8, 24]],
+                    [[0, y], [8, y]],
+                    [[7.5, 22.5], [7.5, 22.5]],
+                ]
+            )
+            hits = insert_segment_centres(segments, self.grid)
+            self.assertEqual(hits, expected)
+
+    def test_insert_centres_preserves_the_segment_and_shared_endpoints(self):
+        segments = linestrings([[[30, 30], [7.5, 7.5]], [[7.5, 7.5], [0, 0]]])
+        hits = insert_segment_centres(segments, self.grid)
+        self.assertEqual(hits, {(12, 5), (13, 4)})
+        self.assertEqual(list(segments[0].coords), [(30, 30), (22.5, 22.5), (7.5, 7.5)])
+        self.assertEqual(list(segments[1].coords), [(7.5, 7.5), (0, 0)])
 
     def test_one_float_step_to_each_side_of_a_cell_centre(self):
         for longitude, edge in (
@@ -38,6 +70,21 @@ class ExactCrossings(unittest.TestCase):
         self.assertEqual(forward.horizontal, reverse.horizontal)
         self.assertEqual(forward.vertical, reverse.vertical)
         self.assertEqual(forward.wrap, reverse.wrap)
+
+    def test_grid_and_polygon_agree_when_a_longitude_span_rounds_to_180(self):
+        for east, count in (
+            (math.nextafter(90., 0.), 1),
+            (90., 1),
+            (math.nextafter(90., math.inf), 2),
+        ):
+            for a, b in ((east, -90.), (-90., east)):
+                points = [(a, 0.), (b, 2.)]
+                cuts = geographic_cuts([dict(type="LineString", coordinates=points)], self.grid)
+                parts = split_grid_line(LineString(points), self.grid)
+                self.assertEqual(len(cuts.paths), count)
+                self.assertEqual(len(parts), count)
+                self.assertEqual(parts[0].coords[0], points[0])
+                self.assertEqual(parts[-1].coords[-1], points[-1])
 
     def test_a_boundary_at_the_antimeridian_cuts_the_wrap_edges(self):
         line = dict(type="LineString", coordinates=[[-180, 45], [-180, 0]])

@@ -4,9 +4,20 @@ RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT CASE role_name
     WHEN 'boundary_line' THEN ARRAY['LineString', 'MultiLineString']
     WHEN 'connected_to' THEN ARRAY['Point']
-    WHEN 'distance_reference' THEN ARRAY['Point']
+    WHEN 'reference_component' THEN ARRAY['Point']
+    WHEN 'reference_landmass' THEN ARRAY['Point']
     WHEN 'scope_area' THEN ARRAY['MultiPolygon', 'Polygon']
     WHEN 'scope_component' THEN ARRAY['Point']
+    WHEN 'scope_landmass' THEN ARRAY['Point']
+  END;
+$$;
+
+CREATE FUNCTION atlas.geographic_feature_count_role(role_name text)
+RETURNS text LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT CASE role_name
+    WHEN 'reference_component' THEN 'reference'
+    WHEN 'reference_landmass' THEN 'reference'
+    ELSE role_name
   END;
 $$;
 
@@ -35,19 +46,19 @@ LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT f.role, f.allowed_count
   FROM (VALUES
     ('assign_area', 'boundary_line', int8range(0, 0, '[]')),
-    ('assign_area', 'distance_reference', int8range(0, 0, '[]')),
+    ('assign_area', 'reference', int8range(0, 0, '[]')),
     ('divide_area', 'boundary_line', int8range(1, NULL, '[]')),
-    ('divide_area', 'distance_reference', int8range(0, 0, '[]')),
+    ('divide_area', 'reference', int8range(0, 0, '[]')),
     ('nearest_basin_water', 'boundary_line', int8range(0, 0, '[]')),
-    ('nearest_basin_water', 'distance_reference', int8range(0, 0, '[]')),
+    ('nearest_basin_water', 'reference', int8range(0, 0, '[]')),
     ('nearest_basin_water', 'scope_area', int8range(1, 1, '[]')),
     ('nearest_basin_water', 'scope_component', int8range(0, 0, '[]')),
     ('nearest_coastal_water', 'boundary_line', int8range(0, 0, '[]')),
-    ('nearest_coastal_water', 'distance_reference', int8range(0, 0, '[]')),
+    ('nearest_coastal_water', 'reference', int8range(0, 0, '[]')),
     ('nearest_land', 'boundary_line', int8range(0, 0, '[]')),
-    ('nearest_land', 'distance_reference', int8range(1, NULL, '[]')),
+    ('nearest_land', 'reference', int8range(1, NULL, '[]')),
     ('nearest_water', 'boundary_line', int8range(0, 0, '[]')),
-    ('nearest_water', 'distance_reference', int8range(0, 0, '[]'))
+    ('nearest_water', 'reference', int8range(0, 0, '[]'))
   ) AS f(operation, role, allowed_count)
   WHERE f.operation = operation_name;
 $$;

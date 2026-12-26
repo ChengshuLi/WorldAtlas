@@ -5,7 +5,7 @@ connection across an entire tile. A shared vertex cannot carry one. Preserve
 intervals on tile edges until all neighboring pieces have been joined.
 """
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
 import numpy as np
@@ -30,7 +30,7 @@ class Borders(NamedTuple):
     north: Edge
 
 
-def _contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
+def polygon_contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
     """Collect polygon segments on the rectangle.
 
     Returns:
@@ -133,6 +133,16 @@ class TileGraph:
         )
 
 
+def polygon_parts(overlay: BaseGeometry | np.ndarray) -> np.ndarray:
+    """Extract the area pieces of a polygon overlay.
+
+    Returns:
+        Polygons without point or line contacts along the clip boundary.
+    """
+    parts = shp.get_parts(overlay)
+    return parts[shp.area(parts) > 0]
+
+
 def _coverage(
     tree: shp.STRtree, box: shp.Polygon, *, masked_land: BaseGeometry | None = None
 ) -> BaseGeometry:
@@ -165,7 +175,10 @@ def _coverage(
     # Fast rectangle clipping can produce invalid rings at a tile edge.
     invalid = ~shp.is_valid(clipped)
     if invalid.any():
-        clipped[invalid] = shp.intersection(shapes[invalid], box)
+        # An exact clip can also return isolated lines or points. Keeping
+        # them creates a mixed collection with no polygon boundary to cut.
+        repaired = polygon_parts(shp.intersection(shapes[invalid], box))
+        clipped = np.concatenate((clipped[~invalid], repaired))
     return shp.disjoint_subset_union_all(clipped)
 
 
@@ -251,12 +264,20 @@ class LandTile:
         water: shp.STRtree | None,
         *,
         mask: np.ndarray,
+        cut: Callable[
+            [BaseGeometry, Grid, GridWindow],
+            tuple[np.ndarray, Borders, np.ndarray] | None,
+        ]
+        | None = None,
     ) -> tuple[np.ndarray, int, Borders]:
         """Join connected pieces across windows, optionally subtracting water.
 
         Args:
             water: Inland-water polygons for dry land, or None for landmasses.
-            mask: Existing physical coverage for an uncut tile, by row and column.
+            mask: Physical cells to preserve, by row and column. Cuts can add
+                scope polygons but cannot remove these cells.
+            cut: Optional partition into labelled faces. A window without a
+                dividing line uses the ordinary physical polygons.
 
         Returns:
             Local polygon IDs by row and column, component count including
@@ -278,12 +299,19 @@ class LandTile:
                 region = np.s_[
                     y - window.top : b - window.top, x - window.left : r - window.left
                 ]
-                parts = shp.get_parts(surface)
-                parts = parts[shp.area(parts) > 0]
-                if not len(parts):
-                    continue
-                contacts = _contacts(parts, box)
-                local = _masked_labels(parts, grid, tile, mask[region])
+                faces = cut(surface, grid, tile) if cut is not None else None
+                if faces is None:
+                    parts = polygon_parts(surface)
+                    if not len(parts):
+                        continue
+                    contacts = polygon_contacts(parts, box)
+                    local = _masked_labels(parts, grid, tile, mask[region])
+                else:
+                    parts, contacts, local = faces
+                    # Noding a shoreline can round it past a land centre.
+                    local[mask[region] == 0] = 0
+                    rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
+                    _restore_cells(local, parts, grid, tile, rows, cols)
                 graph.add(tile, len(parts), contacts)
                 # Apply the same offset to cell and edge IDs. Zero stays water.
                 np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)

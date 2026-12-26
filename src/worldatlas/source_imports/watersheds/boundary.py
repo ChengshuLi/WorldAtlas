@@ -23,7 +23,9 @@ from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    has_longitude_jump,
     longitude_in_range,
+    split_dateline,
 )
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -646,16 +648,17 @@ def _lines_on_grid(
             aligned.append(line)
             continue
         low, _, high, _ = line.bounds
-        if origin < low and high < origin + 360 and high - low <= 180:
+        if origin < low and high < origin + 360 and high - low < 180:
             aligned.append(line)
             continue
         xy = get_coordinates(line)
-        x = xy[:, 0]
+        x = xy[:, 0].copy()
         x[x < origin] += 360
         x[x > origin + 360] -= 360
         x[(x == origin) | (x == origin + 360)] = edge
-        if np.any(np.abs(np.diff(x)) > 180):
+        if has_longitude_jump(x, xy[:, 0]):
             return None
+        xy[:, 0] = x
         aligned.append(LineString(xy))
     return aligned
 
@@ -699,24 +702,7 @@ def _split_dateline(
     Returns:
         One line or ordered parts meeting at exactly the same latitude at ±180°.
     """
-    # Keep vertices on the date line with the incoming part. At the start
-    # use the first vertex off the line to choose between +180 and −180.
-    dateline = LineString([(180, -90), (180, 90)])
-    shifted = next((x > 180 for x, _ in points if x != 180), False)
-    parts: list[list[list[float]]] = [[]]
-    for i, (x, y) in enumerate(points):
-        if x != 180 and (x > 180) != shifted:
-            previous = points[i - 1]
-            edge = -180 if shifted else 180
-            if previous[0] == 180:
-                latitude = previous[1]
-            else:
-                segment = LineString([previous, (x, y)])
-                latitude = cast(Point, segment.intersection(dateline)).y
-                parts[-1].append([edge, latitude])
-            parts.append([[-edge, latitude]])
-            shifted = not shifted
-        parts[-1].append([x - 360 if shifted else x, y])
+    parts = split_dateline(points)
     # A 360° round trip can change the last digit and break an exact join.
     # At ±180° the adjoining line part determines which sign to keep.
     for source, saved in ((start, parts[0][0]), (end, parts[-1][-1])):
@@ -818,7 +804,7 @@ def assemble_boundary_line(
         or np.any(values[:, 0] < longitude_origin)
         or np.any(values[:, 0] > longitude_origin + 360)
         or np.any(np.abs(values[:, 1]) > 90)
-        or np.any(np.abs(np.diff(values[:, 0])) > 180)
+        or has_longitude_jump(values[:, 0])
     ):
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'

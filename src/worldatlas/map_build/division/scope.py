@@ -84,7 +84,7 @@ class Scope:
             parent_membership: Row-run mask with 1 for parent cells, stored from
                 the first occupied row through the last.
             starting_ownership: Row-run grid of owner IDs before this rule group.
-            physical_component_grid: Look up the parent's land or water components by class.
+            physical_component_grid: Look up the parent's dry-land, landmass or water components.
             get_eligible_component_grid: Optional lookup for components formed from
                 cells matching the rule's physical class and ownership filter.
 
@@ -101,8 +101,9 @@ class Scope:
         rule_features = rule["features"]
         scope_areas = rule_features.get("scope_area", ())
         scope_points = rule_features.get("scope_component", ())
-        self._has_scope_selectors = bool(scope_areas or scope_points)
-        self._point_only_scope = bool(scope_points) and not scope_areas
+        landmasses = rule_features.get("scope_landmass", ())
+        self._has_scope_selectors = bool(scope_areas or scope_points or landmasses)
+        self._point_only_scope = bool(scope_points or landmasses) and not scope_areas
         self._expands_polygons_to_components = rule["unit"] == "component" and bool(
             scope_areas
         )
@@ -115,22 +116,61 @@ class Scope:
         )
         self._polygon_only_columns = (
             self.polygon_bounds[:2]
-            if self.polygon_bounds is not None and not scope_points
+            if self.polygon_bounds is not None and not (scope_points or landmasses)
             else None
         )
         # Keep the first row number and cell mask for the current polygon batch.
         self._polygon_mask_batch = None
         self._scope_point_component_ids_by_class = self._resolve_scope_component_ids(
-            scope_points
+            scope_points, landmasses
         )
 
+    def components_on_landmasses(
+        self, points: Sequence[CompiledPointFeature]
+    ) -> set[int]:
+        """Expand scope or reference points to dry pieces on their landmasses.
+
+        Returns:
+            IDs of all dry pieces on the selected landmasses within the parent.
+
+        Raises:
+            ValueError: The rule or a selector does not identify parent land.
+        """
+        if self.rule["physical_class"] != "land":
+            raise ValueError("a landmass selector requires a land rule")
+        dry_land = self.physical_component_grid("land")
+        landmass = self.physical_component_grid("landmass")
+        ids: set[int] = set()
+        for feature in points:
+            cell = self.grid.cell_at(*feature["geometry"]["coordinates"])
+            if cell is None:
+                raise ValueError("landmass selector is outside the grid")
+            key = landmass.component_id_at_cell(*cell)
+            if key is None or dry_land.component_id_at_cell(*cell) is None:
+                raise ValueError("a landmass selector must identify parent land")
+            ids.add(key)
+        wanted = np.asarray(sorted(ids), dtype=np.uint32)
+        result: set[int] = set()
+        for y in range(*landmass.row_bounds(wanted)):
+            check_cancelled()
+            mass = landmass.row(y)
+            # Subtracting water can only split a landmass. Each dry run is
+            # fully contained by a single landmass.
+            dry = dry_land.row(y)
+            positions = np.searchsorted(mass[:, 1], dry[:, 0], side="right")
+            result.update(dry[selected(mass[positions, 2], wanted), 2].tolist())
+        return result
+
     def _resolve_scope_component_ids(
-        self, scope_points: Sequence[CompiledPointFeature]
+        self,
+        scope_points: Sequence[CompiledPointFeature],
+        landmasses: Sequence[CompiledPointFeature],
     ) -> dict[str, np.ndarray]:
         """Find the connected component inside the parent under each scope point.
 
         Args:
             scope_points: The rule's ``scope_component`` point features.
+            landmasses: The rule's ``scope_landmass`` point features.
 
         Returns:
             ``land`` and ``water`` mapped to sorted 1-D uint32 arrays of component IDs.
@@ -140,7 +180,7 @@ class Scope:
                 a physical class the rule cannot claim.
         """
         scope_point_component_ids_by_class: dict[str, set[int]] = {
-            "land": set(),
+            "land": self.components_on_landmasses(landmasses) if landmasses else set(),
             "water": set(),
         }
         rule_physical_class = self.rule["physical_class"]
@@ -534,7 +574,7 @@ class Scope:
         if self.polygon_bounds:
             # Include the rows covered by the scope polygon's bounds.
             selector_row_bounds.append(self.polygon_bounds[2:])
-        # Include the full row range of each component picked by a scope_component point.
+        # Include the full row range of each component selected by a point.
         selector_row_bounds.extend(
             self.physical_component_grid(physical_class).row_bounds(component_ids)
             for physical_class, component_ids in self._scope_point_component_ids_by_class.items()
@@ -557,10 +597,11 @@ class Scope:
     def selected_component_ids_by_class(self) -> dict[str, np.ndarray]:
         """Choose whole connected components within the parent.
 
-        A ``scope_component`` point selects the component it lands in. A
-        ``scope_area`` polygon selects a component if it covers more than half of
+        A ``scope_component`` point selects one component. A ``scope_landmass``
+        point selects all dry pieces on its landmass. A ``scope_area``
+        polygon selects a component if it covers more than half of
         the component's cells. Covering two of three cells selects all three.
-        Without either selector, use every component of the rule's physical class.
+        Without selectors, use every component of the rule's physical class.
         A mixed rule considers both land and water. Ownership is checked later
         when the rule reads the cells it can assign.
 

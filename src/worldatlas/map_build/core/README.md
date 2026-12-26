@@ -4,7 +4,7 @@ This package defines the map grid and how to read, write, group, divide, and com
 
 ## Use
 
-Call these operations through the map builder. For example, a division rule uses the same component builder to find an island or group unassigned water. [Run a map build](../README.md#use)
+Call these operations through the map builder. For example, a division rule can read an island's component or group unassigned water. [Run a map build](../README.md#use)
 
 ## How it works
 
@@ -14,7 +14,9 @@ A grid defines the map dimensions and the location of each cell centre. A layer 
 
 ### Connected components
 
-A component is a group of cells joined through shared edges, including across the longitude seam. Cells that touch only at a corner can still belong to the same component if a path of shared edges connects them. The caller chooses which cells to group within the parent, such as land, water, or unassigned water. [Component builder](component_builder.py) · [Run joining](run_components.py)
+Land selectors use [physical polygons clipped to the parent](../division/README.md#how-it-works). A narrow river can separate neighbouring dry map cells even if no cell centre falls in the river.
+
+Water components and the optional `connected_to` filter use shared map cell edges, including across the longitude seam. Touching at a corner alone does not connect cells. [Component builder](component_builder.py) · [Run joining](run_components.py)
 
 The component grid keeps the rows from the first occupied row through the last. Rows keep their original map positions, even if the grid starts partway down the map. Each saved run contains a start column, an exclusive end column, and a component ID. For example, `(3, 6, 12)` means columns 3 through 5 belong to component 12. [Component grid reader](component_grid.py)
 

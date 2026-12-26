@@ -3,15 +3,17 @@
 import signal
 import sys
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from types import FrameType
 
 _stage_cancellation: ContextVar[threading.Event | None] = ContextVar(
     'map_build_stage_cancellation', default=None
 )
 _progress_lock = threading.Lock()
+_in_worker: ContextVar[bool] = ContextVar("map_build_thread_worker", default=False)
 
 
 def install_build_stop_handlers(request_cancel: Callable[[], None]) -> None:
@@ -81,3 +83,70 @@ def check_cancelled() -> None:
     cancelled = _stage_cancellation.get()
     if cancelled is not None and cancelled.is_set():
         raise InterruptedError('pipeline cancelled')
+
+
+def run_threaded[Item, Result](
+    work: Callable[[Item], Result], items: Sequence[Item], workers: int
+) -> list[Result]:
+    """Share the worker budget between independent rules and their tiles.
+
+    A single rule can use the threads for tiles. Inside a concurrent rule
+    each tile runs inline so the two levels never multiply the worker count.
+
+    Returns:
+        Results in input order. A failure cancels peers and propagates the
+        original error even if a peer reports cancellation first.
+    """
+
+    def run(item: Item) -> Result:
+        """Run a single job after checking the shared stop flag.
+
+        Returns:
+            The result of the supplied operation.
+        """
+        check_cancelled()
+        return work(item)
+
+    if workers == 1 or len(items) <= 1 or _in_worker.get():
+        return list(map(run, items))
+
+    with (
+        cancellation_context() as cancelled,
+        ThreadPoolExecutor(max_workers=workers) as pool,
+    ):
+        # Each worker receives an independent copy with the same stop flag.
+        # Mark only those copies so later groups can use the full budget.
+        context = copy_context()
+        context.run(_in_worker.set, True)
+        failure: BaseException | None = None
+        failure_lock = threading.Lock()
+
+        def worker(item: Item) -> Result:
+            """Signal peers before a failed thread can take another job.
+
+            Returns:
+                The job result in its own copy of the caller's context.
+            """
+            nonlocal failure
+            try:
+                return context.copy().run(run, item)
+            except BaseException as error:
+                with failure_lock:
+                    if failure is None:
+                        failure = error
+                        cancelled.set()
+                raise
+
+        try:
+            # Workers handle cancellation, so results can stay in input order.
+            return list(pool.map(worker, items))
+        except BaseException as error:
+            cancelled.set()
+            # An earlier input may have stopped because a later one failed.
+            if (
+                isinstance(error, Exception)
+                and failure is not None
+                and failure is not error
+            ):
+                raise failure from None
+            raise

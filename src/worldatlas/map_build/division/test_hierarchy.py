@@ -1,6 +1,7 @@
 """Parent selection, operative reuse identity and exact descendant membership."""
 
 import copy
+from contextlib import closing
 from itertools import product
 from pathlib import Path
 import tempfile
@@ -10,6 +11,7 @@ from typing import get_args
 import unittest
 from unittest.mock import Mock, patch
 import numpy as np
+import shapely as shp
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer, patch_rows, write_run_rows
@@ -40,8 +42,24 @@ from worldatlas.map_build.execution.runtime import (
     RunLock,
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
-from worldatlas.map_build.test_support import selection
+from worldatlas.map_build.test_support import selection, write_test_coastline
 from worldatlas.shared.files import sha256_file
+
+
+def write_test_land(root: Path, physical: np.ndarray) -> None:
+    """Give the synthetic islands separate identities on the single shared tile."""
+    from worldatlas.map_build.physical.components import pack_tiles
+    from worldatlas.map_build.physical.land_topology import Borders
+    from worldatlas.map_build.physical.land_tiles import SOURCE_INDEX, save_tile
+    from scipy.ndimage import label
+
+    directory = root / 'components'
+    directory.mkdir()
+    ids, count = label(physical == 17)
+    for name in ('dry-land', 'landmass'):
+        save_tile(root / f'{name}-0.npz', ids, count, Borders([], [], [], []))
+    pack_tiles(root, [0], directory)
+    np.savez(directory / SOURCE_INDEX)
 
 
 class HierarchyTests(unittest.TestCase):
@@ -674,6 +692,12 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+            write_test_land(root, physical)
+            with (
+                closing(Timing(root / "events")) as timing,
+                closing(RunLock(root / "lock")) as lock,
+            ):
+                write_test_coastline(root, grid, [shp.box(-30, 15, 30, 45)], timing, lock)
             with self.assertRaisesRegex(
                 ValueError, "requires inherited parent membership"
             ):
@@ -740,7 +764,7 @@ class HierarchyTests(unittest.TestCase):
                 with self.assertRaises(KeyboardInterrupt):
                     build.run()
             self.assertTrue(
-                (child / "temporary/land-components" / ROW_WINDOW_INDEX).is_file()
+                (child / "temporary/dry-land-components" / ROW_WINDOW_INDEX).is_file()
             )
             self.assertFalse((child / "result.json").exists())
 
@@ -750,7 +774,7 @@ class HierarchyTests(unittest.TestCase):
             with (
                 patch.object(ParentDivision, "run_land_phase", land_with_components),
                 patch(
-                    "worldatlas.map_build.division.engine.build_components",
+                    "worldatlas.map_build.division.engine.scoped_components",
                     unexpected_rebuild,
                 ),
             ):
@@ -970,7 +994,7 @@ class HierarchyTests(unittest.TestCase):
             )
             geo["rule_features"].append(
                 dict(
-                    rule_id="remaining-land", feature_id=reference_id, role="distance_reference"
+                    rule_id="remaining-land", feature_id=reference_id, role="reference_component"
                 )
             )
         geo["rules"].append(
@@ -1007,6 +1031,8 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+
+            write_test_land(root, physical)
 
             def build(directory, *, reuse=None):
                 return HierarchyDivision(

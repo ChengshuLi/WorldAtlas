@@ -2,12 +2,14 @@
 
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import cast
 
 import numpy as np
 
 from worldatlas.geodesy.geojson import Point
+from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
 from worldatlas.map_build.core.partition import divide_regions, geographic_cuts
@@ -18,8 +20,13 @@ from worldatlas.map_build.core.rle import (
     overlay,
 )
 from worldatlas.map_build.division.contracts import CompiledFeature, CompiledTarget
+from worldatlas.map_build.division.land_faces import (
+    cut_landmasses,
+    label_faces,
+)
 from worldatlas.map_build.division.scope import Scope, selected
 from worldatlas.map_build.execution.runtime import task_scratch
+from worldatlas.map_build.physical.land_tiles import LandSources
 
 
 def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport:
@@ -187,6 +194,10 @@ def divide_area(
     boundaries: Sequence[CompiledFeature],
     targets: Sequence[CompiledTarget],
     directory: Path | str,
+    *,
+    land_sources: LandSources | None = None,
+    world: bool = False,
+    workers: int = 1,
 ) -> LayerReport:
     """Cut the geographic scope along lines and assign each labelled region.
 
@@ -197,6 +208,9 @@ def divide_area(
         scope: Prepared area and output filters.
         boundaries: Source features holding boundary lines.
         targets: Child IDs and their label point geometries.
+        land_sources: Original source tiles for a continuous landmass cut.
+        world: Whether the parent covers every map cell.
+        workers: Available threads for independent polygon tiles.
         directory: New directory for the claim layer.
 
     Returns:
@@ -221,19 +235,38 @@ def divide_area(
         if cell is None:
             raise ValueError("divided-face label is outside the grid")
         labels.append((target["entity_id"], *cell))
-    cuts = geographic_cuts([dict(f["geometry"]) for f in boundaries], grid)
     with task_scratch(directory) as scratch:
         faces_directory = scratch / "faces"
-        row_index, owners = divide_regions(
-            scope.geographic_scope_spans_for_row,
-            grid,
-            cuts,
-            labels,
-            faces_directory,
-            rows=geographic_rows,
-        )
-        with open_mapped_array(faces_directory / "nodes.u32le", "<u4") as nodes:
-            faces = Faces(row_index, nodes, owners, grid)
+        with ExitStack() as stack:
+            if land_sources is not None:
+                cut_landmasses(
+                    grid,
+                    land_sources,
+                    None if world else scope.parent_membership,
+                    boundaries,
+                    scope.rule["features"].get("scope_area", ()),
+                    faces_directory,
+                    components=scope.physical_component_grid("landmass").directory,
+                    workers=workers,
+                )
+                land = stack.enter_context(ComponentGrid(faces_directory, grid))
+                faces = Faces(
+                    land.row_index, land.runs, label_faces(land, labels), grid
+                )
+            else:
+                cuts = geographic_cuts([dict(f["geometry"]) for f in boundaries], grid)
+                row_index, owners = divide_regions(
+                    scope.geographic_scope_spans_for_row,
+                    grid,
+                    cuts,
+                    labels,
+                    faces_directory,
+                    rows=geographic_rows,
+                )
+                nodes = stack.enter_context(
+                    open_mapped_array(faces_directory / "nodes.u32le", "<u4")
+                )
+                faces = Faces(row_index, nodes, owners, grid)
             component_owner_lookup_by_class = {}
             if scope.rule["unit"] == "component":
                 for physical_class, owner_by_component in component_owners(
