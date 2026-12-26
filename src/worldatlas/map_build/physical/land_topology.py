@@ -301,14 +301,20 @@ class LandTile:
                 ]
                 faces = cut(surface, grid, tile) if cut is not None else None
                 if faces is None:
+                    # Both the physical build and windows away from a
+                    # dividing line use the uncut polygons.
                     parts = polygon_parts(surface)
                     if not len(parts):
                         continue
                     contacts = polygon_contacts(parts, box)
                     local = _masked_labels(parts, grid, tile, mask[region])
                 else:
+                    # Keep the cut's labels and open edges so we don't
+                    # reconnect faces across a cut along a tile edge.
                     parts, contacts, local = faces
-                    # Noding a shoreline can round it past a land centre.
+                    # Rounding a new intersection can shift the coastline
+                    # past a cell centre. The mask still decides which
+                    # cells need a label.
                     local[mask[region] == 0] = 0
                     rows, cols = np.nonzero((local == 0) & (mask[region] != 0))
                     _restore_cells(local, parts, grid, tile, rows, cols)
