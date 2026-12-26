@@ -43,8 +43,8 @@ class CompiledFeatures(TypedDict, total=False):
     scope_area: list[CompiledFeature]
     scope_component: list[CompiledPointFeature]
     scope_landmass: list[CompiledPointFeature]
-    landmass_reference: list[CompiledPointFeature]
-    distance_reference: list[CompiledPointFeature]
+    reference_component: list[CompiledPointFeature]
+    reference_landmass: list[CompiledPointFeature]
     connected_to: list[CompiledPointFeature]
 
 
@@ -118,16 +118,18 @@ ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
     "scope_area": frozenset(("Polygon", "MultiPolygon")),
     "scope_component": frozenset(("Point",)),
     "scope_landmass": frozenset(("Point",)),
-    "landmass_reference": frozenset(("Point",)),
-    "distance_reference": frozenset(("Point",)),
+    "reference_component": frozenset(("Point",)),
+    "reference_landmass": frozenset(("Point",)),
     "connected_to": frozenset(("Point",)),
 }
 
 
 # Either kind of shore reference satisfies the same link requirement.
 # Keep the original role for evaluating the rule.
-COUNT_ROLES: dict[RuleFeatureRole, RuleFeatureRole] = {
-    "landmass_reference": "distance_reference",
+type CountRole = RuleFeatureRole | Literal["reference"]
+COUNT_ROLES: dict[RuleFeatureRole, CountRole] = {
+    "reference_component": "reference",
+    "reference_landmass": "reference",
 }
 
 
@@ -153,7 +155,7 @@ class OperationRequirements:
     """
 
     target_count: LinkCount
-    feature_counts: dict[RuleFeatureRole, LinkCount]
+    feature_counts: dict[CountRole, LinkCount]
     target_label_points: Literal["required", "forbidden"] = "forbidden"
     required_physical_class: EligibleClass | None = None
     required_unit: RuleUnit | None = None
@@ -164,13 +166,13 @@ class OperationRequirements:
 OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
     "assign_area": OperationRequirements(
         target_count=ONE_LINK,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
     ),
     "divide_area": OperationRequirements(
         target_count=AT_LEAST_ONE_LINK,
         feature_counts={
             "boundary_line": AT_LEAST_ONE_LINK,
-            "distance_reference": NO_LINKS,
+            "reference": NO_LINKS,
         },
         target_label_points="required",
     ),
@@ -178,14 +180,14 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
         target_count=NO_LINKS,
         feature_counts={
             "boundary_line": NO_LINKS,
-            "distance_reference": AT_LEAST_ONE_LINK,
+            "reference": AT_LEAST_ONE_LINK,
         },
         required_physical_class="land",
         required_unit="component",
     ),
     "nearest_coastal_water": OperationRequirements(
         target_count=NO_LINKS,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
         required_physical_class="water",
         required_unit="cell",
         coastal_band_presence="required",
@@ -194,7 +196,7 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
         target_count=NO_LINKS,
         feature_counts={
             "boundary_line": NO_LINKS,
-            "distance_reference": NO_LINKS,
+            "reference": NO_LINKS,
             "scope_area": ONE_LINK,
             "scope_component": NO_LINKS,
         },
@@ -203,7 +205,7 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
     ),
     "nearest_water": OperationRequirements(
         target_count=NO_LINKS,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
         required_physical_class="water",
         required_unit="cell",
     ),

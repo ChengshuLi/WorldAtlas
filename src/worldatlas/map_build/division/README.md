@@ -42,8 +42,8 @@ Land points select connected polygons. For `divide_area`, [choose the scope per 
 
 | Selection | Scope | Reference for `nearest_land` |
 | --- | --- | --- |
-| Whole landmass before subtracting inland water | `scope_landmass` | `landmass_reference` |
-| One piece of dry land after subtracting inland water | `scope_component` | `distance_reference` |
+| Whole landmass before subtracting inland water | `scope_landmass` | `reference_landmass` |
+| One piece of dry land after subtracting inland water | `scope_component` | `reference_component` |
 
 For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
 

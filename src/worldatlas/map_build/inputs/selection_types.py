@@ -22,8 +22,8 @@ type RuleFeatureRole = Literal[
     "scope_area",
     "scope_component",
     "scope_landmass",
-    "landmass_reference",
-    "distance_reference",
+    "reference_component",
+    "reference_landmass",
     "connected_to",
 ]
 

@@ -21,7 +21,7 @@ INSERT INTO atlas.geographic_rules VALUES
  ('water',0,'nearest_water','water','cell',true,'Complete remaining water',NULL);
 INSERT INTO atlas.geographic_rule_features VALUES
  ('divide','line','boundary_line'),('divide','point','scope_component'),
- ('group','area','scope_area'),('remaining','point','distance_reference'),('basin','area','scope_area');
+ ('group','area','scope_area'),('remaining','point','reference_component'),('basin','area','scope_area');
 INSERT INTO atlas.geographic_rule_features VALUES
  ('group','point','connected_to'),('water','point','connected_to');
 INSERT INTO atlas.geographic_rule_targets VALUES ('divide-asia','divide',2,'point'),('group-asia','group',2,NULL);
@@ -31,8 +31,8 @@ SET CONSTRAINTS ALL DEFERRED;
 -- Both kinds of land point can select the same division. A landmass
 -- reference alone satisfies the nearest-land shore requirement.
 INSERT INTO atlas.geographic_rule_features VALUES ('divide','point','scope_landmass');
-UPDATE atlas.geographic_rule_features SET role='landmass_reference'
-WHERE rule_id='remaining' AND role='distance_reference';
+UPDATE atlas.geographic_rule_features SET role='reference_landmass'
+WHERE rule_id='remaining' AND role='reference_component';
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 -- A mixed query filter may feed a water-only owner. Actual emitted cells are
@@ -54,7 +54,7 @@ BEGIN
   IF SQLERRM NOT LIKE 'landmass scope requires a land rule%' THEN RAISE; END IF;
  END;
  BEGIN
-  INSERT INTO atlas.geographic_rule_features VALUES ('group','point','landmass_reference');
+  INSERT INTO atlas.geographic_rule_features VALUES ('group','point','reference_landmass');
   SET CONSTRAINTS ALL IMMEDIATE;
   RAISE EXCEPTION 'an area rule accepted a landmass reference';
  EXCEPTION WHEN raise_exception THEN
@@ -140,7 +140,7 @@ BEGIN
   IF SQLERRM NOT LIKE 'invalid target count%' THEN RAISE; END IF;
  END;
  BEGIN
-  INSERT INTO atlas.geographic_rule_features VALUES ('coastal','point','distance_reference');
+  INSERT INTO atlas.geographic_rule_features VALUES ('coastal','point','reference_component');
   SET CONSTRAINTS ALL IMMEDIATE;
   RAISE EXCEPTION 'coastal reference override was accepted';
  EXCEPTION WHEN raise_exception THEN

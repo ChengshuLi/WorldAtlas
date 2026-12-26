@@ -130,7 +130,7 @@ class LandFacesTests(TestCase):
             physical_class='land',
             unit='component',
             unassigned_only=True,
-            features=dict(landmass_reference=[self.left]),
+            features=dict(reference_landmass=[self.left]),
             targets=[],
         )
         claim = execute_rule(
@@ -561,11 +561,11 @@ class LandFacesTests(TestCase):
 
             area = scoped(rule)
             self.assertEqual(area.geographic_scope_spans_for_row(88), [(120, 136)])
-            self.assertEqual(len(area.landmass_references([self.left])), 2)
+            self.assertEqual(len(area.components_on_landmasses([self.left])), 2)
             with self.assertRaisesRegex(ValueError, 'identify parent land'):
-                area.landmass_references([feature(shp.Point(-55.5, 0.5))])
+                area.components_on_landmasses([feature(shp.Point(-55.5, 0.5))])
             with self.assertRaisesRegex(ValueError, 'outside the grid'):
-                area.landmass_references([feature(shp.Point(0, -90))])
+                area.components_on_landmasses([feature(shp.Point(0, -90))])
             bad = dict(rule, physical_class='water')
             with self.assertRaisesRegex(ValueError, 'land rule'):
                 scoped(bad)

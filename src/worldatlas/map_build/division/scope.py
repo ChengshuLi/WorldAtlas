@@ -178,7 +178,9 @@ class Scope:
             result.update(dry[selected(mass[positions, 2], wanted), 2].tolist())
         return result
 
-    def landmass_references(self, points: Sequence[CompiledPointFeature]) -> set[int]:
+    def components_on_landmasses(
+        self, points: Sequence[CompiledPointFeature]
+    ) -> set[int]:
         """Select all dry pieces of the reference islands or mainlands.
 
         Returns:

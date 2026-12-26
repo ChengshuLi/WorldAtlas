@@ -994,7 +994,7 @@ class HierarchyTests(unittest.TestCase):
             )
             geo["rule_features"].append(
                 dict(
-                    rule_id="remaining-land", feature_id=reference_id, role="distance_reference"
+                    rule_id="remaining-land", feature_id=reference_id, role="reference_component"
                 )
             )
         geo["rules"].append(

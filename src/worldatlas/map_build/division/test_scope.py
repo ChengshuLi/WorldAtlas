@@ -504,14 +504,14 @@ class ScopeRows(unittest.TestCase):
                 offshore = dict(
                     rule,
                     features={
-                        "distance_reference": [
+                        "reference_component": [
                             {"geometry": dict(type="Point", coordinates=[-45, 45])}
                         ]
                     },
                 )
                 scope = Scope(offshore, grid, *data, lambda physical_class: components)
                 with self.assertRaisesRegex(
-                    ValueError, "distance reference does not identify parent land"
+                    ValueError, "component reference does not identify parent land"
                 ):
                     nearest_land(
                         SimpleNamespace(
