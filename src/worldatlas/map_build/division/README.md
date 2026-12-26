@@ -47,7 +47,9 @@ Land points select connected polygons. For `divide_area`, [choose the scope per 
 
 For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
 
-For `divide_area` with land points and `unit=cell`, cut the landmass inside the parent. The boundary can continue across inland water. Test map cell centres directly against the cut polygons in geographic coordinates so a nearby line cannot round onto a centre during pixel conversion. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
+For land `divide_area` rules with a `scope_landmass` or `scope_component` point, cut the landmass inside the parent. The boundary can continue across inland water. Test map cell centres against the cut polygons in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`. Adding an anchor on another island leaves the mainland cut unchanged.
+
+Both `unit=cell` and `unit=component` use the same cut. The unit determines whether to assign each cell individually or use a majority vote for each whole component. With only `scope_area` polygons or no scope selectors, the builder cuts the specified area or the entire parent on the grid.
 
 For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
 

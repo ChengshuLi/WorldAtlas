@@ -102,11 +102,6 @@ class Scope:
         scope_areas = rule_features.get("scope_area", ())
         scope_points = rule_features.get("scope_component", ())
         landmasses = rule_features.get("scope_landmass", ())
-        self._landmass_ids, self._landmass_bounds = (
-            self._landmass_selection(landmasses)
-            if landmasses
-            else (np.empty(0, dtype=np.uint32), (0, 0))
-        )
         self._has_scope_selectors = bool(scope_areas or scope_points or landmasses)
         self._point_only_scope = bool(scope_points or landmasses) and not scope_areas
         self._expands_polygons_to_components = rule["unit"] == "component" and bool(
@@ -127,16 +122,16 @@ class Scope:
         # Keep the first row number and cell mask for the current polygon batch.
         self._polygon_mask_batch = None
         self._scope_point_component_ids_by_class = self._resolve_scope_component_ids(
-            scope_points
+            scope_points, landmasses
         )
 
-    def _landmass_selection(
+    def components_on_landmasses(
         self, points: Sequence[CompiledPointFeature]
-    ) -> tuple[np.ndarray, tuple[int, int]]:
-        """Locate points on dry land and return their enclosing landmasses.
+    ) -> set[int]:
+        """Expand scope or reference points to dry pieces on their landmasses.
 
         Returns:
-            Sorted landmass IDs and their row bounds, with the end exclusive.
+            IDs of all dry pieces on the selected landmasses within the parent.
 
         Raises:
             ValueError: The rule or a selector does not identify parent land.
@@ -155,20 +150,8 @@ class Scope:
                 raise ValueError("a landmass selector must identify parent land")
             ids.add(key)
         wanted = np.asarray(sorted(ids), dtype=np.uint32)
-        return wanted, landmass.row_bounds(wanted)
-
-    def _dry_land_components(
-        self, wanted: np.ndarray, bounds: tuple[int, int]
-    ) -> set[int]:
-        """Resolve a landmass selector to dry land within the parent.
-
-        Returns:
-            IDs of all dry pieces on the selected landmasses.
-        """
-        dry_land = self.physical_component_grid("land")
-        landmass = self.physical_component_grid("landmass")
         result: set[int] = set()
-        for y in range(*bounds):
+        for y in range(*landmass.row_bounds(wanted)):
             check_cancelled()
             mass = landmass.row(y)
             # Subtracting water can only split a landmass. Each dry run is
@@ -178,23 +161,16 @@ class Scope:
             result.update(dry[selected(mass[positions, 2], wanted), 2].tolist())
         return result
 
-    def components_on_landmasses(
-        self, points: Sequence[CompiledPointFeature]
-    ) -> set[int]:
-        """Select all dry pieces of the reference islands or mainlands.
-
-        Returns:
-            Physical dry-land IDs whose owned shores may act as references.
-        """
-        return self._dry_land_components(*self._landmass_selection(points))
-
     def _resolve_scope_component_ids(
-        self, scope_points: Sequence[CompiledPointFeature]
+        self,
+        scope_points: Sequence[CompiledPointFeature],
+        landmasses: Sequence[CompiledPointFeature],
     ) -> dict[str, np.ndarray]:
         """Find the connected component inside the parent under each scope point.
 
         Args:
             scope_points: The rule's ``scope_component`` point features.
+            landmasses: The rule's ``scope_landmass`` point features.
 
         Returns:
             ``land`` and ``water`` mapped to sorted 1-D uint32 arrays of component IDs.
@@ -204,13 +180,9 @@ class Scope:
                 a physical class the rule cannot claim.
         """
         scope_point_component_ids_by_class: dict[str, set[int]] = {
-            "land": set(),
+            "land": self.components_on_landmasses(landmasses) if landmasses else set(),
             "water": set(),
         }
-        if len(self._landmass_ids):
-            scope_point_component_ids_by_class["land"] = self._dry_land_components(
-                self._landmass_ids, self._landmass_bounds
-            )
         rule_physical_class = self.rule["physical_class"]
         for scope_point in scope_points:
             longitude, latitude = scope_point["geometry"]["coordinates"]
@@ -530,16 +502,6 @@ class Scope:
         if isinstance(selected_area, np.ndarray):
             # An ndarray is a Boolean polygon mask. Convert it to full-row runs.
             return self._polygon_mask_row_to_runs(selected_area)
-        if len(self._landmass_ids):
-            # A geographic cut follows the whole landmass. Claim
-            # filters still select only dry land when assigning the result.
-            footprint = self._component_mask_runs_for_row(
-                row_index, {"landmass": self._landmass_ids}
-            )
-            _, ends, (area, inside) = overlay(selected_area, footprint)
-            return merge_adjacent_runs(
-                ends.astype(np.uint32), (area | inside).astype(np.uint32)
-            )
         return selected_area
 
     def _select_geographic_area_row(
@@ -608,12 +570,11 @@ class Scope:
         if not self._has_scope_selectors:
             # A rule without a polygon or scope point can cover the whole parent.
             return parent_rows
-        # Water-covered rows can connect two dry pieces on a selected landmass.
-        selector_row_bounds = [self._landmass_bounds]
+        selector_row_bounds = []
         if self.polygon_bounds:
             # Include the rows covered by the scope polygon's bounds.
             selector_row_bounds.append(self.polygon_bounds[2:])
-        # Include the full row range of each component picked by a scope_component point.
+        # Include the full row range of each component selected by a point.
         selector_row_bounds.extend(
             self.physical_component_grid(physical_class).row_bounds(component_ids)
             for physical_class, component_ids in self._scope_point_component_ids_by_class.items()

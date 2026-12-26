@@ -139,6 +139,24 @@ class LandFacesTests(TestCase):
         with open_grid(claim['directory'], self.grid) as owned:
             self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
 
+    def test_component_majority_uses_the_same_cut_across_a_river(self):
+        # The west label reaches six of the east bank's eleven columns
+        # across the river. Only the final assignment depends on the unit.
+        features = dict(
+            scope_component=[self.left, self.right],
+            boundary_line=[feature(shp.LineString([(-49, -5), (-49, 7)]))],
+        )
+        for unit, east in [('cell', [11] * 6 + [12] * 5), ('component', [11] * 11)]:
+            with self.subTest(unit=unit):
+                rule = dict(self.rule, features=features, unit=unit)
+                result = execute_rule(
+                    self.context, rule, self.root / 'empty', self.root / unit
+                )
+                with open_grid(result['directory'], self.grid) as owned:
+                    self.assertEqual(
+                        owned.crop(88, 120, 136).tolist(), [11] * 4 + [0] + east
+                    )
+
     def test_cut_preserves_a_shore_centre_away_from_the_dividing_line(self):
         # A new vertex where the cut meets the coast changes the rounding
         # of the diagonal edge through cell (42, 82), several cells away.
@@ -560,7 +578,9 @@ class LandFacesTests(TestCase):
                 )
 
             area = scoped(rule)
-            self.assertEqual(area.geographic_scope_spans_for_row(88), [(120, 136)])
+            self.assertEqual(
+                area.geographic_scope_spans_for_row(88), [(120, 124), (125, 136)]
+            )
             self.assertEqual(len(area.components_on_landmasses([self.left])), 2)
             with self.assertRaisesRegex(ValueError, 'identify parent land'):
                 area.components_on_landmasses([feature(shp.Point(-55.5, 0.5))])
