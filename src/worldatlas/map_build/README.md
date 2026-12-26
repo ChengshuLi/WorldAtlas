@@ -4,7 +4,7 @@ The builder uses raw coastline and inland-water files from R2 to mark each map c
 
 ## Use
 
-Set up the [project environment](../../../README.md#pipeline-code) and [connections](../../../README.md#connections-and-storage). Run the command from the repository root. A fresh build from Neon writes generated land colors back to the selected branch.
+Set up the [project environment](../../../README.md#pipeline-code) and [connections](../../../README.md#connections-and-storage). Run the command from the repository root. Builds started from Neon [write land colors back to that branch](display/README.md#reuse-colors-from-an-earlier-build).
 
 ```bash
 work=/absolute/path/to/WorldAtlas-work
@@ -13,7 +13,7 @@ worldatlas-build src/worldatlas/map_build/config.json "$work/runs/preview" \
   --cache-dir "$work/inputs"
 ```
 
-Supply a run directory and a separate [input cache](../source_assets/README.md#how-it-works) for every build. For a fresh build, choose a new run directory whose parent exists. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
+Keep each run directory separate from the [input cache shared across builds](../source_assets/README.md#how-it-works). For a fresh build, choose a new run directory whose parent exists. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
 
 | Option | When to use it |
 | --- | --- |
@@ -21,7 +21,7 @@ Supply a run directory and a separate [input cache](../source_assets/README.md#h
 | `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder also reuses compatible divisions, rule groups and individual rule results. |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
 | `--resume` | [Continue an interrupted build](execution/README.md#use) with its saved selection and options. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
-| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. The build saves its colors locally and skips updating Neon. To rebuild a release, use its restored configuration, selection and captured code. |
+| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
 
 ### Reuse and cleanup
 
@@ -130,6 +130,13 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `attempts/`, `checkpoints/` | [Build and task attempts](execution/README.md#checkpoints-and-attempts), including code snapshots, verified outputs and failures. |
 | `timing-events.jsonl` | [Timing journal](execution/README.md#stopping-and-measuring-work) shared across attempts. |
 | `run.lock` | Prevents two builders from writing to the same run at once. |
+
+### Check a handoff
+
+For a [division handoff](../../../docs/geography.md#report-and-hand-off-the-division), read the checksums from the completed run.
+
+- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the selection. Hashing the indented `input-selection.json` file directly gives a different result.
+- **Map.** `report.json` stores the two stream checksums in `final.rows.sha256` and `final.runs.sha256`. Each covers the original uncompressed bytes. The [release viewer](../../../web/viewer/README.md#how-it-works) also shows a combined hash.
 
 ## GDAL and release replays
 

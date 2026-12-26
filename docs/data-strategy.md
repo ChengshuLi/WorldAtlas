@@ -103,13 +103,13 @@ Follow the [division review and handoff procedure](geography.md#review-the-map-a
 
 Only valid, user-approved maps feed the next level or publication. A change to an approved parent requires renewed cell-map approval. Publish shared-grid updates one at a time through the [release workflow](../src/worldatlas/map_releases/README.md#stage-a-preview). Intermediate previews are temporary. The final location grid is canonical.
 
-After all locations are finalized, complete a dedicated river-data and map-review pass before historical attribute research. Rivers are selectable line overlays with names and details, enough tolerance to select a river near its line, and minimum visible width. River overlays preserve underlying cell location IDs. Store river IDs, names, source lines, and geographic access links.
+After all locations are finalized, complete a dedicated river-data and map-review pass before historical attribute research. Represent rivers as selectable line overlays, leaving the underlying location IDs intact. Give each line a minimum visible width, enough tolerance to select it nearby, and a name and details on selection. Store river IDs, names, source lines and [geographic access links](#derived-geographic-relationships).
 
 ### Derived geographic relationships
 
 After geography is finalized, derive adjacency from map cells and recompute it when geography changes. Two locations are neighbors when their cells share an edge. Store neighboring location IDs for every land and water location.
 
-For land locations, derive lake access from neighboring locations classified as Lake, and coastal access from neighboring marine-water locations; a derived Yes/No coastal flag may be useful. Keep lake and coastal access separate. Derive river access from finalized river paths intersecting or following location boundaries, linking river IDs to all nearby locations with geographic access. Rivers remain selectable overlays, not locations; location cell IDs remain intact beneath them. These links describe geographic access only.
+For land locations, derive lake access from neighboring locations classified as Lake, and coastal access from neighboring marine-water locations; a derived Yes/No coastal flag may be useful. Keep lake and coastal access separate. Derive river access from finalized river paths intersecting or following location boundaries, linking river IDs to all nearby locations with geographic access. These links describe geographic access only.
 
 ### Map rendering
 

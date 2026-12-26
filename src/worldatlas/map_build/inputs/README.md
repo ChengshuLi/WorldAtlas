@@ -17,7 +17,7 @@ A fresh build freezes the selected parents and their ancestors. Resuming reads t
 | `source_features` | The actual coordinates used by the rules. |
 | `construction_records`, `construction_sources`, `geographic_rule_sources`, `source_assets` | How each feature was built, supporting citations and exact raw-file identities. Physical-stage source IDs also resolve through this catalog. |
 
-The query excludes `geographic_entities.color_rgb`. The [display stage](../display/README.md) generates colors or reuses compatible colors from a previous build. It saves the result in `map-modes.json`.
+The query excludes `geographic_entities.color_rgb`. See [how builds generate, reuse and save colors](../display/README.md#reuse-colors-from-an-earlier-build).
 
 Before calculation, the builder validates geometry, rule links and map codes. Division checks reject conflicting claims.
 

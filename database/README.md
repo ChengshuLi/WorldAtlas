@@ -43,7 +43,7 @@ A new branch inherits a snapshot of the dataset registry (`source_datasets`) and
 
 On the configured workstation, run worker commands that need Neon or R2 access through `WorldAtlas-work/analysis/tools/run-worker.py BRANCH COMMAND ...`. The launcher checks the branch endpoint and login, supplies both connections and grants temporary access to the raw source prefix.
 
-Main uses the [dataset command](../src/worldatlas/source_assets/README.md#add-a-dataset) with the direct owner connection on `main`. It connects to each worker endpoint with the same login and host suffix. Workers use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for individual files. During integration, compare the selected file records against `main` before combining geography.
+Main uses the [dataset command](../src/worldatlas/source_assets/README.md#add-a-dataset) with the direct owner connection on `main`. It connects to each worker endpoint with the same login and host suffix. Workers use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for individual files. Use the shared catalog on `main` as the reference for [handoff checks](../docs/geography.md#report-and-hand-off-the-division).
 
 ## How it works
 

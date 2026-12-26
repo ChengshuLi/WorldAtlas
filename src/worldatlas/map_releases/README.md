@@ -27,7 +27,7 @@ After approval, confirm that `CANDIDATE` still names the reviewed bundle.
 worldatlas-release publish "$CANDIDATE"
 ```
 
-Publishing a preview for the first time requires a higher version than the current release recorded in Neon. Publication verifies the files, commits the approved release in Neon and updates the homepage. The command prints `Published` as soon as the homepage update succeeds. It then removes the other candidate folders and rows for that version, including partial uploads that stopped before registration, and reports when cleanup finishes. Candidates of a version still under development stay available. Shared raw sources under `sources/` require a separate dependency check.
+Publishing a preview for the first time requires a higher version than the current release recorded in Neon. Publication verifies the files, commits the approved release in Neon and updates the homepage. The command prints `Published` as soon as the homepage update succeeds. It then removes the other candidate folders and rows for that version, including partial uploads that stopped before registration, and reports when cleanup finishes. Candidates of a version still under development stay available. For raw files, see [source retention](#release-files-and-input-archive).
 
 Publishing serves the existing grid and legend. Retry an interrupted publication or candidate cleanup with the same command. If Neon has since selected a different release for the homepage, retrying the older official release only cleans up its remaining previews. Published versions remain available at their original candidate URLs. [Website routes and Worker deployment](../../../web/README.md)
 
@@ -72,13 +72,13 @@ For older archives that predate complete build and code snapshots, use the relea
 
 ### Release files and input archive
 
-Each release has one R2 folder, `releases/RELEASE_ID/`, containing its viewer, compressed map streams, generated `config.json` with all geographic modes, and `inputs.json.gz`. The `rows` stream stores row offsets, and `runs` stores run endpoints and category codes. The manifest records checksums for both the stored files and the decoded streams.
+Each release has one R2 folder, `releases/RELEASE_ID/`, containing its viewer, compressed map streams, generated `config.json` with all geographic modes, and `inputs.json.gz`. The manifest records SHA-256 checksums for stored files and for each [decoded grid stream](../map_build/core/README.md#grid-coordinates-and-saved-rows). Packaging also computes `combined_sha256` in `config.json` over the uncompressed bytes of `rows.u32le` followed immediately by `runs.u32le`.
 
-Each release serves one grid of the deepest assigned owners. Packaging verifies the completed build's `map-modes.json` and copies its colors, legend counts, and category lookups into the release's `config.json`. The reserved colors for water and unbuilt land come from the same build's saved request. This keeps the displayed colors paired with the boundaries used to generate them. [Build coloring step](../map_build/README.md#coloring-the-finished-map)
+Packaging verifies the build’s [map modes](../map_build/display/README.md#one-grid-several-views) and copies them into `config.json` in hierarchy order. It takes the reserved water and unbuilt-land colors from the same build’s saved settings.
 
 The archive holds the saved configuration, geographic selection, construction settings, source catalog references, run identity and build report. The run identity records the inputs and options needed to resume. Packaging reads the saved run, never today's editable geography in Neon.
 
-Raw files remain under `sources/`, shared across releases. Staging checks `build-config.json` against the original request checksum. The archive includes [physical input references](../map_build/README.md#physical-grid) so a new machine can fetch the same bytes. Before removing a raw object or catalog entry, check the working inputs and all retained release archives.
+Raw files remain under `sources/`, shared across releases. The archive includes [physical input references](../map_build/README.md#physical-grid) so a new machine can fetch the same bytes. Before removing a raw object or catalog entry, check the working inputs and all retained release archives.
 
 Neon's `map_releases` row contains the bundle ID, R2 bucket, manifest checksum and publication-state flags. The release command derives the folder path from the bundle ID. The folder's `manifest.json` lists file locations, sizes, checksums and media types. Neon pins the manifest, and the manifest pins the files.
 
