@@ -133,6 +133,16 @@ class TileGraph:
         )
 
 
+def polygon_parts(overlay: BaseGeometry | np.ndarray) -> np.ndarray:
+    """Extract the area pieces of a polygon overlay.
+
+    Returns:
+        Polygons without point or line contacts along the clip boundary.
+    """
+    parts = shp.get_parts(overlay)
+    return parts[shp.area(parts) > 0]
+
+
 def _coverage(
     tree: shp.STRtree, box: shp.Polygon, *, masked_land: BaseGeometry | None = None
 ) -> BaseGeometry:
@@ -165,7 +175,10 @@ def _coverage(
     # Fast rectangle clipping can produce invalid rings at a tile edge.
     invalid = ~shp.is_valid(clipped)
     if invalid.any():
-        clipped[invalid] = shp.intersection(shapes[invalid], box)
+        # An exact clip can also return isolated lines or points. Keeping
+        # them creates a mixed collection with no polygon boundary to cut.
+        repaired = polygon_parts(shp.intersection(shapes[invalid], box))
+        clipped = np.concatenate((clipped[~invalid], repaired))
     return shp.disjoint_subset_union_all(clipped)
 
 
@@ -288,8 +301,7 @@ class LandTile:
                 ]
                 faces = cut(surface, grid, tile) if cut is not None else None
                 if faces is None:
-                    parts = shp.get_parts(surface)
-                    parts = parts[shp.area(parts) > 0]
+                    parts = polygon_parts(surface)
                     if not len(parts):
                         continue
                     contacts = polygon_contacts(parts, box)

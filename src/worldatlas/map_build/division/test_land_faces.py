@@ -727,6 +727,63 @@ class LandFacesTests(TestCase):
         parts, _, labels = cut(land, self.grid, window)
         self.assertTrue(parts[labels[9, 10] - 1].contains(shp.Point(0.48, 0.45)))
 
+    def test_crossing_cuts_match_the_sides_of_the_original_lines(self):
+        # Straight cuts across a rectangle put two cells together exactly
+        # when their centres lie on the same side of every line.
+        land = shp.box(-53, -49, -33, -33)
+        paths = [
+            [(-60, -47), (-26, -35)],
+            [(-55, -30), (-31, -52)],
+            [(-43.5, -25), (-43.5, -55)],
+            [(-53, -40.5), (-33, -40.5)],
+        ]
+        # Shift the window origin so the same land spans one or four tiles.
+        for window in (GridWindow(124, 147, 120, 139), GridWindow(8, 147, 4, 139)):
+            mask = physical_mask(self.grid, window, [land])
+            rows, cols = np.nonzero(mask)
+            x = self.grid.longitude(window.left + cols)
+            y = self.grid.latitude(window.top + rows)
+            together = np.ones((len(x), len(x)), dtype=bool)
+            for (x0, y0), (x1, y1) in paths:
+                dx, dy = x1 - x0, y1 - y0
+                cross = dx * (y - y0) - dy * (x - x0)
+                # A centre on a line takes the side to the south, then west.
+                side = (cross > 0) | ((cross == 0) & (dx < 0 or dx == 0 and dy > 0))
+                together &= side[:, None] == side
+            for lines in (paths, [path[::-1] for path in reversed(paths)]):
+                labels, _, _ = LandTile(
+                    self.grid, window, shp.STRtree([land])
+                ).components(
+                    None,
+                    mask=mask,
+                    cut=LandCut(self.grid, shp.linestrings(lines), [], self.root),
+                )
+                ids = labels[rows, cols]
+                self.assertTrue(np.all(ids > 0))
+                np.testing.assert_array_equal(ids[:, None] == ids, together)
+
+    def test_lake_on_tile_edge_leaves_two_separate_land_polygons_to_cut(self):
+        # The clipped lake leaves a line along the south edge from x=2
+        # to x=3. The two land polygons touch only at the corner (3, 2).
+        coast = shp.Polygon(
+            [(0, 0), (0, 3), (3, 3), (3, 2), (6, 2), (6, 0)],
+            [[(2, 1), (3, 1), (3, 2), (2, 2)]],
+        )
+        window = GridWindow(181, 185, 85, 89)
+        lines = shp.linestrings([[(4, 0), (4, 3)]])
+        labels, count, _ = LandTile(
+            self.grid, window, shp.STRtree([coast])
+        ).components(
+            None,
+            mask=physical_mask(self.grid, window, [coast]),
+            cut=LandCut(self.grid, lines, [], self.root),
+        )
+        self.assertEqual(count, 3)
+        west, lake, left, right = labels[-1]
+        self.assertEqual(lake, 0)
+        self.assertEqual(len({0, west, left, right}), 4)
+        np.testing.assert_array_equal(labels[-2], [west, west, 0, 0])
+
     def test_intersecting_cuts_do_not_reconnect_across_a_tile_edge(self):
         # The two windows meet at longitude zero. Only the western window
         # sees the second cut. Both must split their shared edge at (0, 0).

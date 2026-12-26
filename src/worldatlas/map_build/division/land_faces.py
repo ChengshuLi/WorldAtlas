@@ -44,6 +44,7 @@ from worldatlas.map_build.physical.land_topology import (
     Borders,
     LandTile,
     polygon_contacts,
+    polygon_parts,
 )
 from worldatlas.map_build.physical.sources import checked_files
 from worldatlas.shared.files import FilePin, read_json
@@ -491,9 +492,7 @@ def _render_faces(
                     ).any()
                 ):
                     return None
-                shapes = shp.intersection(shapes, area)
-                shapes = shp.get_parts(shapes)
-                shapes = shapes[shp.area(shapes) > 0]
+                shapes = polygon_parts(shp.intersection(shapes, area))
             # A scope polygon can extend into a tile with no physical land.
             # Every other tile retains its original centres inside the parent.
             land = _parent_land_mask(
