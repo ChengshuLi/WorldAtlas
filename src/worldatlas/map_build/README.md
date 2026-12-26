@@ -18,7 +18,7 @@ Keep each run directory separate from the [input cache shared across builds](../
 | Option | When to use it |
 | --- | --- |
 | `--divide PARENT_ID` | Optional. By default, divide every parent with rules in the saved selection. Supply a parent entity ID to run only its division and the ancestor divisions it needs. For example, `--divide 0` divides World into continents. Repeat the option to select several parents. |
-| `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder also reuses compatible divisions, rule groups and individual rule results. |
+| `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder can also [reuse divisions, groups and individual rules](division/README.md#reuse-a-division). |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
 | `--resume` | [Continue an interrupted build](execution/README.md#use) with its saved selection and options. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
 | `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
@@ -118,8 +118,8 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `division/empty/` | Holds the compact empty ownership grid shared by all parent calculations. |
 | `division/report.json` | Lists which parents were divided and where to find the assembled ownership grid. |
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
-| `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. Its grid layers also omit outer empty rows. |
-| `division/parent-{ID}/temporary/` | Holds shared grids and their checkpoints so resume can use them. The builder deletes this directory after saving the parent’s `result.json`. |
+| `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
+| `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
 | `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Ownership assembled after all selected subdivisions. A World-only build uses World’s result directly. |

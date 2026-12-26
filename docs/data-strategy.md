@@ -87,7 +87,7 @@ The following rules govern World → continents. See [water assignment](../src/w
 
 **Ocean assignments and connections.** Verify ocean labels and check which cells connect by shared edges, across all oceans and within each one. Include connections where the map’s left and right edges meet. Explain any expected separations.
 
-**Remaining water.** After coastal and named-basin assignments, use the saved ocean reference points to identify connected open water. Apply the ocean polygons within those connected areas. Use `nearest_water` for the remaining pockets, including those near islands. Review unexpected assignments against the source geography.
+**Remaining water.** After coastal and named-basin assignments, use each ocean’s `connected_to` points to identify connected open water. Within that water, apply the [IHO S-130 polygons](../src/worldatlas/source_imports/iho/README.md) for the Arctic, Atlantic, Indian and Pacific oceans. Use `nearest_water` for the remaining pockets, including those near islands. Review unexpected assignments against the source geography.
 
 #### Editable records and published grid
 
