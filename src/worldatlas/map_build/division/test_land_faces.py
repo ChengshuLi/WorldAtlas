@@ -279,6 +279,10 @@ class LandFacesTests(TestCase):
         directory = self.root / "strips"
         write_layer(directory, grid, patch_rows(mask, grid.bounds, grid))
         windows = list(grid.bounds.tiles(2))
+        self.assertEqual(
+            list(_parent_tiles(None, {14, 8, 1}, windows)),
+            [(1, None), (8, None), (14, None)],
+        )
         with (
             open_grid(directory, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),

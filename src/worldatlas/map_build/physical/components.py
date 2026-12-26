@@ -31,10 +31,11 @@ from worldatlas.shared.files import FilePin
 
 
 def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
-    """Store each tile once in stable order, independent of process scheduling."""
+    """Store both archives in map order, independent of process scheduling."""
+    ordered_keys = sorted(keys)
     for name in (DRY_LAND_ARCHIVE, LANDMASS_ARCHIVE):
         with ZipFile(destination / name, 'w') as archive:
-            for key in sorted(keys):
+            for key in ordered_keys:
                 check_cancelled()
                 path = scratch / f'{Path(name).stem}-{key}.npz'
                 archive.writestr(ZipInfo(f'{key}.npz'), path.read_bytes())
@@ -123,14 +124,14 @@ def write_component_grid(
         grid: Physical map grid.
         archive: Shared physical tiles, kept open by the caller.
         patches: Local files that supersede or supplement the archive by tile ID.
-        keys: Selected tile IDs in any order.
+        keys: Tile IDs in increasing map order, so west and north neighbors
+            precede each tile in both passes.
         directory: New directory for the component runs and row index.
     """
     directory.mkdir()
     offsets = np.zeros(grid.height + 1, dtype='<u4')
     with (directory / 'runs.u32le').open('wb') as stream:
-        # West and north neighbors must precede each tile in both passes.
-        for runs in _strips(grid, archive, patches, sorted(keys)):
+        for runs in _strips(grid, archive, patches, keys):
             np.add.at(offsets, runs[:, 0] + 1, 1)
             runs[:, 1:].astype('<u4', copy=False).tofile(stream)
     index = RowRunIndex(0, offsets.cumsum()).trimmed()
