@@ -38,7 +38,7 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 
 A rule selects the union of its `scope_area` polygons and point selections within the parent. Without selectors, it uses the entire parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
 
-Land points select connected polygons. For `divide_area`, [choose the scope per point](../../../../docs/geography.md#choose-the-land-scope). The geographic default is `scope_landmass`. The rule must specify the role explicitly.
+Land points select connected polygons. [Choose the land scope](../../../../docs/geography.md#choose-the-land-scope) for each point. Specify the scope in the area rule and the reference separately in `nearest_land`. Only assigned shores of referenced components can attract other islands.
 
 | Selection | Scope | Reference for `nearest_land` |
 | --- | --- | --- |
@@ -47,19 +47,19 @@ Land points select connected polygons. For `divide_area`, [choose the scope per 
 
 For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
 
-For land `divide_area` rules with a `scope_landmass` or `scope_component` point, cut the landmass inside the parent. The boundary can continue across inland water. Test map cell centres against the cut polygons in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. The selectors determine which dry cells receive the result. For example, selecting just the dry mainland can leave a river island for `nearest_land`.
+For land `divide_area` rules with a `scope_landmass` or `scope_component` point, the builder cuts the landmass inside the parent. The boundary can continue across inland water. An island and the adjacent mainland can therefore share a piece. All labels on that piece must agree. The selectors determine which dry cells receive the result.
 
-An inland island can share a cut polygon with the mainland. A second label cannot give part of that polygon a different owner. For an [independent inland anchor](../../../../docs/geography.md#subdivision-recipe), explicitly assign the dry component with `assign_area` before the mainland cut. Setting `unassigned_only=true` on `divide_area` preserves the island's owner without changing the cut. Reuse the island point as a `reference_component` in `nearest_land` to let its shore attract satellites.
+For example, a mainland `scope_component` leaves lake islands for `nearest_land`. Adding a `scope_area` covering the islands to the same rule brings them into the cut. A lake polygon with holes where the islands lie will miss them. Use the [exterior ring](../../source_imports/vector/README.md#vector-selections) when the whole lake extent is intended.
 
-Both `unit=cell` and `unit=component` use the same cut. The unit determines whether to assign each cell individually or use a majority vote for each whole component. With only `scope_area` polygons or no scope selectors, the builder cuts the specified area or the entire parent on the grid.
+The builder tests map cell centres against the cut polygons in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. Both `unit=cell` and `unit=component` use the same cut. With only `scope_area` polygons or no scope selectors, the builder cuts the specified area or the entire parent on the grid.
 
-For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
-
-A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension. The reference roles separately determine which assigned shores can attract other islands.
+A lone line endpoint on land can reach the sea within its own map cell if the cell centre lies offshore and the segment to it crosses the coastline exactly once. Longer gaps require a source-backed boundary extension.
 
 GDAL determines which cell centres a `scope_area` polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
 
 `divide_area` uses the stored dividing lines and label points to assign the pieces. With `unit=component`, count the cells labelled for each child across all pieces. Give the whole component to the child with more than half of its cells. For example, a child with two pieces of three cells each wins a ten-cell island. When a line passes exactly through a cell centre, use the side immediately south. If the boundary continues due south, use the west side. This convention uses exact coordinates and gives the same assignment when a line is reversed. The geometry also keeps pieces together when a thin connecting strip contains no cell centres. A missing label or an eligible cell left without an assignment stops the division.
+
+For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
 
 Distance rules share physical shore positions and search indexes. A named-basin rule reads two results from one pass through the scope. It uses all the water in the basin to find bordering owners, then assigns the cells that passed the ownership and connectivity filters. With one eligible owner, it assigns those cells directly.
 
