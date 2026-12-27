@@ -62,12 +62,15 @@ class CompiledRule(RuleSettings):
     targets: list[CompiledTarget]
 
 
-def cuts_landmass(rule: CompiledRule) -> bool:
-    """Decide whether to draw this rule's boundaries on coastal polygons.
+def uses_landmass_cut(rule: CompiledRule) -> bool:
+    """Check whether the rule cuts landmass polygons before assigning cells.
+
+    Args:
+        rule: Compiled rule with its scope selectors.
 
     Returns:
-        True for a land cut with point selectors. The unit determines how
-        to assign the pieces after the cut.
+        True for a land division with a component or landmass scope point.
+        The unit determines how to assign the pieces after the cut.
     """
     return (
         rule["operation"] == "divide_area"
@@ -470,6 +473,7 @@ class RuleIndex:
             # Resolve any attached point to geometry so the rule can use it
             # directly when assigning a piece to this child.
             compiled_targets: list[CompiledTarget] = []
+            seen_labels: set[str] = set()
             for target in self.targets.get(rule_id, ()):
                 child_id = target["entity_id"]
                 if child_id not in children:
@@ -479,6 +483,11 @@ class RuleIndex:
                 label_id = target["label_point_id"]
                 point = None
                 if label_id is not None:
+                    if label_id in seen_labels:
+                        raise ValueError(
+                            f"rule {rule_id!r}: duplicate label point {label_id!r}"
+                        )
+                    seen_labels.add(label_id)
                     feature = features.get(label_id)
                     if feature is None or feature["geometry"]["type"] != "Point":
                         raise ValueError(

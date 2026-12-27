@@ -157,7 +157,7 @@ class PhysicalEligibility(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires unit=component"):
             RuleIndex(self.geo).compile(0)
 
-    def test_divide_area_requires_a_label_point_on_each_target(self):
+    def test_divide_area_requires_distinct_label_points_for_its_targets(self):
         self.rule["operation"] = "divide_area"
         self.geo["features"].append(
             dict(id="cut", geometry=dict(type="LineString", coordinates=[[0, 0], [0, 1]]))
@@ -167,6 +167,19 @@ class PhysicalEligibility(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "target label points are required"):
             RuleIndex(self.geo).compile(0)
+
+        self.target["label_point_id"] = "inside"
+        self.geo["rule_targets"].append(dict(self.target, id="second"))
+        with self.assertRaisesRegex(ValueError, "duplicate label point 'inside'"):
+            RuleIndex(self.geo).compile(0)
+
+        # A child can own several pieces if each has its own label point.
+        self.geo["features"].append(
+            dict(id="other", geometry=dict(type="Point", coordinates=[1, 1]))
+        )
+        self.geo["rule_targets"][1]["label_point_id"] = "other"
+        targets = RuleIndex(self.geo).compile(0).rules[0]["targets"]
+        self.assertEqual([target["entity_id"] for target in targets], [807, 807])
 
     def test_only_coastal_rules_accept_a_finite_nonnegative_cutoff(self):
         self.rule["coastal_band_metres"] = 22224
