@@ -532,6 +532,19 @@ class LandFacesTests(TestCase):
                     with self.assertRaisesRegex(ValueError, 'conflicting land labels'):
                         label_faces(faces, labels)
 
+    def test_world_joins_saved_land_tiles_without_clipping(self):
+        # The tile join itself needs neither the source index nor raw polygons.
+        self.sources.source_index.unlink()
+        landmass = self.context.physical_component_grid("landmass")
+        dry_land = self.context.physical_component_grid("land")
+        # Opposite sides of the river share a landmass but are separate dry pieces.
+        for layer, together in ((landmass, True), (dry_land, False)):
+            west = layer.component_id_at_cell(123, 88)
+            east = layer.component_id_at_cell(125, 88)
+            self.assertIsNotNone(west)
+            self.assertIsNotNone(east)
+            self.assertEqual(west == east, together)
+
     def test_unknown_component_class_cannot_select_a_landmass(self):
         with self.assertRaisesRegex(KeyError, "mixed"):
             self.context.physical_component_grid("mixed")
