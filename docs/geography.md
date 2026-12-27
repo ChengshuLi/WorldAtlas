@@ -97,7 +97,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Build with production methods
 
-1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace.
+1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. For a [figure trace](../src/worldatlas/source_imports/traces/README.md), verify the control points against the published figure.
 
 2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
 
@@ -107,25 +107,23 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Run mainland and island audits where applicable.** Follow `WorldAtlas-work/analysis/tools/disconnected-component-review/README.md`. Give each tool the completed run. It finds the worker, parent and pass, saves the results and prints the review folder. Ask Main to add recurring checks to the shared tools.
+1. **Build the review page.** Put `notes.json` in the pass folder, even when there are no annotations. Run `WorldAtlas-work/analysis/tools/division-review/build.py` on the completed build. This runs the applicable checks automatically. See the viewer’s `README.md` for the command, inputs and coverage.
 
-2. **Regenerate the review page for each pass.** Give the viewer the same run. Follow `WorldAtlas-work/analysis/tools/division-review/README.md` for commands, check details and limitations. Include `notes.json` in the review folder even when there are no annotations. Keep experiments separate. The viewer loads matching audits and runs the applicable terrain, water and previously reviewed location checks automatically.
+2. **Review methods and coverage.** Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html` and confirm the run in **Build info**. Under **Checks**, review **Methods** for departures from the recipe, source choices, connectors and opportunities to simplify. Use **Inspect rule** to see which cells the rule claimed. Resolve incomplete checks before handoff or identify exactly what remains unverified. Ask Main to add recurring checks to the shared viewer.
 
-   Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html`. Confirm the pass and run in **Build info** and inspect each rule. Open **Checks** for findings and coverage. A missing audit leaves that check unverified.
+3. **Inspect the whole map yourself.** Open **Checks → Map** and follow every boundary, including stretches with no warnings. Treat findings as advisory.
 
-3. **Inspect the whole map yourself.** Open the rendered images and follow every boundary, including stretches with no warnings. Viewer findings are advisory. Check each applicable item.
-
-   - **Recipe choices.** Compare each rule flagged in the viewer’s terminal summary with the simplest applicable recipe. Test each additional `scope_area` for inland islands by omitting it in turn. Check the affected banks, islands and nearby water. Keep the scope only if the boundary gives a geographically better result than proximity.
+   - **Recipe choices.** Compare each departure with the simplest applicable recipe. Test each additional `scope_area` for inland islands by omitting it in turn. Check the affected banks, islands and nearby water. Keep the scope only if the boundary gives a geographically better result than proximity.
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
-   - **Island anchors.** Verify that each point selects the intended island. Check which region would receive it automatically and which satellites depend on its shore. For scoped rules, replay each scope separately.
+   - **Island anchors.** Verify that each point selects the intended island. Check which region would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
    - **Island groups.** Check which group each island belongs to, even when all its cells have one owner. Compare distances to competing shores. A narrow land bridge can connect pieces that look separate on the grid. Keep an island whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
 
 4. **Inspect each suspect area at two scales.** For every flag and anything suspicious you spot yourself, compare a native-grid close-up with a wider view showing ownership, the source line and relief. Keep the assignment when the geography explains it. If a river or shore looks misplaced, check [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download). A low reading alone cannot rule out a narrow or vegetated channel.
 
-5. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Compare complete alternatives before rebuilding. For contours, vary height and smoothing separately and check unstable routes against independent evidence. Correct the source line, scope or reference set. Never patch individual cells. Compare the same views before and after each fix. Fewer warnings or fewer changed cells alone do not establish geographic improvement.
+5. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Compare complete alternatives before rebuilding. Choose parameters for geographic reasons. For contours, vary the level and smoothing separately and check unstable routes against independent evidence. Correct the source line, scope or reference set. Never patch individual cells. Compare the same views before and after each fix. Fewer warnings or fewer changed cells alone do not establish geographic improvement.
 
 6. **Check for regressions.** Verify that the division covers the current parent exactly, leaves ownership outside it unchanged and preserves the physical grid. Compare with the previous verified pass when available. Confirm the baseline in the viewer or select it with `--compare-to EARLIER_BUILD`.
 
