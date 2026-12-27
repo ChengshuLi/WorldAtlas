@@ -10,7 +10,9 @@ The map builder calls this code when a division has a `nearest_land` rule. [Map 
 
 Suppose a rule assigns an island to the closest mainland owner. A reference point on each mainland identifies its land component. The search finds the shortest distance between any cell centre on the island and an eligible shore cell centre on a selected mainland. The winning shore's owner gets the island cells that the rule can claim. For example, if the rule only claims unassigned cells, the search still considers the whole island and the claim covers only its unassigned cells.
 
-The search starts with the owner of the sampled shore cell closest on a sphere to the component’s first cell. It then measures WGS84 distances to establish a distance the other owners have to beat. It uses distance bounds to rule out competitors and measures exact WGS84 distances when the bounds leave the winner open. The distance bounds allow an extra millimetre for rounding, and the spatial index rounds its search radius outward. These allowances only keep extra candidates in the search. The [division engine’s distance and tie rules](../division/README.md#how-it-works) determine the winner. The resulting owner applies to the whole eligible part of the component, so individual cells can be closer to another owner.
+To pick an initial candidate, the search takes the component’s first cell and finds the nearest sampled shore cell on a sphere. It then measures WGS84 distances to that owner’s shore and uses distance bounds to rule out competitors. If another owner could still win or tie, the search checks exact WGS84 distances. The bounds allow an extra millimetre for rounding, and the spatial index rounds its search radius outward. These allowances only keep extra candidates in the search.
+
+The [division engine’s distance and tie rules](../division/README.md#process-claims) determine the winner. One owner receives all eligible cells in the component, even when individual cells lie closer to another owner’s shore.
 
 ## Code and tests
 
@@ -24,4 +26,4 @@ The search starts with the owner of the sampled shore cell closest on a sphere t
 
 The division rule turns the returned IDs into a saved claim layer. [Land claim writer](../division/nearest_shore_claims.py)
 
-Tests beside the code compare optimized land-distance searches with independent calculations. [Map-building tests](../README.md#code-and-tests)
+Tests beside the code compare optimized land-distance searches with independent calculations. [Map-building tests](../README.md#run-the-tests)
