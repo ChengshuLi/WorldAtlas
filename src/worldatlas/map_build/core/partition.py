@@ -10,11 +10,12 @@ from pathlib import Path
 
 import numpy as np
 from shapely import (
+    box,
     contains_xy,
     get_coordinates,
     get_parts,
     get_rings,
-    intersects_xy,
+    intersects,
     line_merge,
     polygonize,
     remove_repeated_points,
@@ -120,20 +121,27 @@ def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, i
     Returns:
         Unique global (column, row) pairs exactly on the input lines.
     """
-    endpoints = get_coordinates(segments).reshape(-1, 2, 2)
-    # Skip exact arithmetic if the segment's bounding box contains
-    # no cell centre. Compare offsets from the grid origin so equal
-    # positions round the same way on both sides of each comparison.
-    candidates = np.ones(len(endpoints), dtype=bool)
-    for offsets, size in (
-        (endpoints[:, :, 0] - grid.west, grid.width),
-        (grid.north - endpoints[:, :, 1], grid.height),
-    ):
-        centres = np.arange(0.5, size) * grid.step
+
+    def spans_centre(offsets: np.ndarray, size: int) -> np.ndarray:
+        """Check segment bounds along one axis of the grid.
+
+        Returns:
+            One boolean per endpoint pair, true if it spans a cell centre.
+        """
         start, end = offsets.T
         lo, hi = np.minimum(start, end), np.maximum(start, end)
-        candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
+        # Start in the cell containing lo. If its centre falls short, only
+        # the next centre needs testing, regardless of the grid size.
+        centre = np.floor(lo / grid.step) + 0.5
+        centre += centre * grid.step < lo
+        return (centre < size) & (centre * grid.step <= hi)
+
+    # Compare offsets from the grid origin so equal positions round alike.
+    endpoints = get_coordinates(segments).reshape(-1, 2, 2)
+    candidates = spans_centre(endpoints[:, :, 0] - grid.west, grid.width)
+    candidates &= spans_centre(grid.north - endpoints[:, :, 1], grid.height)
     hits: set[tuple[int, int]] = set()
+    replacements = []
     for i in np.flatnonzero(candidates):
         a, b = map(tuple, endpoints[i])
         interior = []
@@ -143,15 +151,22 @@ def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, i
                 hits.add(cell)
             if point == a or point == b:
                 continue
-            # A rounded vertex must not close a narrow gap to another cut.
             if cell is None:
-                contacts = intersects_xy(segments, *point)
+                # A near miss can round onto a neighbouring cut. Leave the
+                # segment alone here if no representable gap separates them.
+                envelope = box(
+                    *np.nextafter(point, -np.inf), *np.nextafter(point, np.inf)
+                )
+                contacts = intersects(segments, envelope)
                 contacts[i] = False
                 if contacts.any():
                     continue
             interior.append(point)
         if interior:
-            segments[i] = LineString([a, *interior, b])
+            replacements.append((i, LineString([a, *interior, b])))
+    # Check all contacts against the original lines, in either input order.
+    for i, line in replacements:
+        segments[i] = line
     return hits
 
 
