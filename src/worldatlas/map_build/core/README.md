@@ -10,17 +10,22 @@ Call these operations through the map builder. For example, a division rule can 
 
 ### Grid coordinates and saved rows
 
-Map cells use zero-based `(column, row)` coordinates from the northwest corner. Columns increase eastward and wrap at the longitude seam. Rows increase southward. A `GridWindow` stores `(left, right, top, bottom)` with exclusive right and bottom limits.
+Map cells use zero-based `(column, row)` coordinates from the northwest corner. Columns increase eastward and wrap at the longitude seam. Rows increase southward. A `GridWindow` stores `(left, right, top, bottom)` with exclusive right and bottom limits. [Grid coordinates](grid.py)
 
-A layer stores consecutive cells of equal value as a run. Each entry in `runs.u32le` pairs the first column **after** the run with its value. For a physical row of three land cells and two water cells, `(3, 17), (5, 1)` puts land in columns 0–2 and water in columns 3–4. `rows.u32le` indexes the runs so readers can jump to a row. [Grid coordinates](grid.py) · [Layer format](layers.py)
+Layers and component grids store horizontal runs of cells in `runs.u32le`. The end column is the first column **after** the run.
+
+| Format | Fields per run | Example |
+| --- | --- | --- |
+| [Layer](layers.py) | End column, value | In a physical row, `(3, 17), (5, 1)` puts land in columns 0–2 and water in columns 3–4. |
+| [Component grid](component_grid.py) | Start column, end column, component ID | `(3, 6, 12)` assigns columns 3–5 to component 12. Gaps are omitted. |
+
+The [row index](rle.py) locates each row's runs. A full grid uses `rows.u32le`. A grid that omits leading or trailing rows uses `row-window.u32le`, which also records the first saved row so map coordinates stay the same.
 
 ### Connected components
 
 Land selectors use [landmasses and dry components](../physical/README.md#physical-connectivity) within the [parent's footprint](../division/README.md#land-selectors).
 
 Water components and the optional `connected_to` filter use shared map cell edges, including across the longitude seam. Touching at a corner alone does not connect cells. [Component builder](component_builder.py) · [Run joining](run_components.py)
-
-The component grid keeps the rows from the first occupied row through the last. Rows keep their original map positions, even if the grid starts partway down the map. Each saved run contains a start column, an exclusive end column, and a component ID. For example, `(3, 6, 12)` means columns 3 through 5 belong to component 12. [Component grid reader](component_grid.py)
 
 ## Code and tests
 
