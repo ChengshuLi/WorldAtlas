@@ -20,8 +20,8 @@ Set `method` to `geodesic_trace` on the construction row. Use `basis` to record 
 | --- | --- |
 | `source_ids` | The contributing raw sources in Neon's catalog; a nonempty list without duplicates |
 | `feature_id` | The output line in `atlas.source_features` |
-| `points` | Selected `[longitude, latitude]` points in boundary order |
-| `max_step_metres` | Maximum spacing between generated coordinates along each geodesic |
+| `points` | At least two `[longitude, latitude]` control points in boundary order |
+| `max_step_metres` | Maximum distance in metres between successive vertices along each geodesic. Must be finite and positive. |
 
 The path may run in any direction. Consecutive points must be distinct, and the boundary must not cross or retrace itself. The constructor produces one LineString and rejects paths that cross the antimeridian. Invalid coordinates or sampling settings stop before saving.
 
