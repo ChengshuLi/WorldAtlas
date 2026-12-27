@@ -12,7 +12,7 @@ Use [source registration](../src/worldatlas/source_assets/README.md#register-a-r
 
 Raw identity, storage location, size, checksum and capture time are immutable; correctable descriptive metadata remains editable. Changed source bytes require a new source ID. Construction settings, geometry and geographic rules are editable. Released input archives retain their exact earlier values and code.
 
-Each construction must cite at least one raw source. The [import contracts](../src/worldatlas/source_imports/README.md#argument-validation) define how Neon validates the arguments and maintains source links. Regenerate the SQL after changing a constructor.
+Each construction must cite at least one raw source. The [import contracts](../src/worldatlas/source_imports/README.md#argument-validation) define how Neon validates the arguments and maintains source links. Regenerate the SQL when the registered methods, recipe argument schemas, source ID paths or shared nonblank check change. Changes to the calculation alone do not require regeneration.
 
 ```bash
 python -m worldatlas.source_imports.shared.contracts database/schema/construction_contracts.sql
