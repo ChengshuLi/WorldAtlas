@@ -95,18 +95,9 @@ def nearest_basin_water(
     shores = context.shore_references_for_water(scope.starting_ownership)
     basin_shore_counts = count_basin_water_cells_and_shore_edges(
         ((row_index, water_spans) for row_index, water_spans, _ in basin_scope_rows),
-        scope.polygon_rasterizer.bounds[:2],
-        context.parent_physical_grid,
-        scope.starting_ownership,
+        shores,
     )
-    shore_owner_entity_ids = set(shores.shore_owner_entity_ids)
-    shore_edges_by_entity_id = {
-        entity_id: count
-        for entity_id, count in basin_shore_counts[
-            "shore_edge_counts_by_entity_id"
-        ].items()
-        if entity_id in shore_owner_entity_ids
-    }
+    shore_edges_by_entity_id = basin_shore_counts["shore_edge_counts_by_entity_id"]
     claim_layer_report = write_nearest_water_cell_claims(
         scope.grid,
         chain((first_eligible_row,), eligible_rows),

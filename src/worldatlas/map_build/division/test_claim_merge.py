@@ -72,6 +72,24 @@ class ClaimMergeTests(unittest.TestCase):
                         child_eligibility=self.allowed,
                     )
 
+    def test_ineligible_owner_takes_precedence_over_an_earlier_conflict(self):
+        for last, message in (
+            (0, "input ownership -> 101"),
+            (999, "ineligible cell at 3,4"),
+        ):
+            with self.subTest(last=last), self.assertRaisesRegex(ValueError, message):
+                merge_rule_claims_for_row(
+                    self.physical,
+                    self.parent,
+                    self.snapshot,
+                    [rle([3, 7, 8], [200, last, 0])],
+                    row_index=4,
+                    rule_ids=["change"],
+                    child_eligibility=ChildOwnershipEligibility(
+                        {101: "mixed", 200: "mixed"}
+                    ),
+                )
+
     def test_conflict_check_rejects_invalid_saved_ownership(self):
         with self.assertRaisesRegex(ValueError, r"invalid input ownership at 0,2"):
             merge_rule_claims_for_row(

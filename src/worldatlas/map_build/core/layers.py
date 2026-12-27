@@ -135,23 +135,26 @@ def write_run_rows(
 
 
 @njit(cache=True)
-def _row_assignment_stats(
+def _encode_row(
     ends: np.ndarray, codes: np.ndarray
-) -> tuple[int, int, list[tuple[int, int]]]:
-    """Measure nonzero coverage and count cells by code in a complete row.
+) -> tuple[np.ndarray, int, int, list[tuple[int, int]]]:
+    """Pack a complete row and count its assigned cells by code.
 
     Args:
         ends: Exclusive end columns of the row's runs.
         codes: Matching array of cell codes. Zero means unassigned.
 
     Returns:
-        First assigned column, exclusive last assigned column, and (code,
-        cell count) pairs. An empty assignment has bounds (-1, 0).
+        Interleaved (end, code) records, first assigned column, exclusive last
+        assigned column, and (code, count) pairs. Empty rows have bounds (-1, 0).
     """
+    records = np.empty((len(ends), 2), dtype=np.uint32)
     cell_counts = {}
     first_assigned, end_assigned = -1, 0
     first_column = 0
-    for end, code in zip(ends, codes):
+    for i, (end, code) in enumerate(zip(ends, codes)):
+        records[i, 0] = end
+        records[i, 1] = code
         end_column = int(end)
         if code:
             if first_assigned == -1:
@@ -163,7 +166,7 @@ def _row_assignment_stats(
             else:
                 cell_counts[code] = run_cell_count
         first_column = end_column
-    return first_assigned, end_assigned, list(cell_counts.items())
+    return records, first_assigned, end_assigned, list(cell_counts.items())
 
 
 def _write_merged_run_rows(
@@ -212,13 +215,15 @@ def _write_merged_run_rows(
             if current is None or current[0] > y:
                 stop = grid.height if current is None else current[0]
                 length = stop - y
-                np.tile(np.asarray([grid.width, 0], dtype="<u4"), length).tofile(output)
+                output.write(np.tile(np.asarray([grid.width, 0], dtype="<u4"), length))
                 offsets.extend(range(offsets[-1] + 1, offsets[-1] + length + 1))
                 y = stop
                 continue
             _, ends, codes = current
-            np.column_stack((ends, codes)).astype("<u4", copy=False).tofile(output)
-            left, right, row_counts = _row_assignment_stats(ends, codes)
+            # Keep Python's output buffer between rows. NumPy's tofile flushes
+            # the stream on each call, even for rows with only one run.
+            records, left, right, row_counts = _encode_row(ends, codes)
+            output.write(records.astype("<u4", copy=False))
             if row_counts:
                 if assigned_bounds is None:
                     assigned_bounds = [left, right, y, y + 1]
