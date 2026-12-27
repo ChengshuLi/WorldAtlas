@@ -254,7 +254,7 @@ class SelectionTests(unittest.TestCase):
                 "DELETE FROM atlas.construction_records WHERE id IN ('__selection_recipe','__line_recipe')"
             )
             self.writer.execute(
-                "DELETE FROM atlas.source_assets WHERE id='__selection_raw'"
+                "DELETE FROM atlas.source_assets WHERE id IN ('__selection_raw','__selection_study')"
             )
             self.writer.execute(
                 "DELETE FROM atlas.geographic_entities WHERE id IN (0,2)"
@@ -309,6 +309,17 @@ class SelectionTests(unittest.TestCase):
         feature, point = frozen['geography']['features']
         self.assertEqual(feature['section_breaks'], breaks)
         self.assertNotIn('section_breaks', point)
+
+        insert_source(self.writer, "__selection_study", "study", b"study")
+        args["evidence_sources"] = ["__selection_study"]
+        self.writer.execute(
+            "UPDATE atlas.construction_records SET arguments=%s WHERE id='__line_recipe'",
+            (Jsonb(args),),
+        )
+        cited = self.read()
+        prepare_build_selection(cited)
+        self.assertIn("__selection_study", {s["source_id"] for s in cited["raw_sources"]})
+        self.assertEqual(cited["geography"]["features"], frozen["geography"]["features"])
 
         self.writer.execute(
             "UPDATE atlas.construction_records SET arguments=%s WHERE id='__line_recipe'",

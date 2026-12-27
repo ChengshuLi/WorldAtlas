@@ -124,10 +124,10 @@ def section_breaks_digest(
     ends: list[int],
     lengths: dict[str, float],
 ) -> Sha256Digest:
-    """Fingerprint section measurements and the exact inputs they describe.
+    """Fingerprint section measurements and their calculation inputs.
 
     Args:
-        arguments: Saved construction arguments.
+        arguments: Saved construction arguments, including any review citations.
         checksums: SHA-256 by calculation source ID.
         geometry: Imported GeoJSON line.
         ends: Cumulative edge counts at each join.
@@ -136,8 +136,11 @@ def section_breaks_digest(
     Returns:
         The lowercase hexadecimal SHA-256 used at import and build time.
     """
+    # Evidence files are cited for review and never enter the calculation.
+    inputs = dict(arguments)
+    inputs.pop("evidence_sources", None)
     data = compact_json_bytes(
-        [arguments, checksums, geometry_for_fingerprint(geometry), ends, lengths]
+        [inputs, checksums, geometry_for_fingerprint(geometry), ends, lengths]
     )
     return hashlib.sha256(data).hexdigest()
 
