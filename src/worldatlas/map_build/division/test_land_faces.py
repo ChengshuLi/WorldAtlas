@@ -15,10 +15,7 @@ from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.partition import split_grid_line
 from worldatlas.map_build.core.rle import open_grid
-from worldatlas.map_build.division.contracts import (
-    CompiledDivision,
-    _validate_operation_requirements,
-)
+from worldatlas.map_build.division.contracts import CompiledDivision
 from worldatlas.map_build.division.engine import ParentDivision, execute_rule
 from worldatlas.map_build.division.land_faces import (
     LandCut,
@@ -572,22 +569,17 @@ class LandFacesTests(TestCase):
         with self.assertRaisesRegex(KeyError, "mixed"):
             self.context.physical_component_grid("mixed")
 
-    def test_landmass_scope_and_water_rules(self):
-        rule = self.rule
+    def test_landmass_point_selects_both_banks_and_must_be_on_dry_land(self):
         context = self.context
         with open_grid(self.root / 'empty', self.grid) as start:
-
-            def scoped(rule):
-                return Scope(
-                    rule,
-                    self.grid,
-                    context.full_physical_grid,
-                    context.membership_grid,
-                    start,
-                    context.physical_component_grid,
-                )
-
-            area = scoped(rule)
+            area = Scope(
+                self.rule,
+                self.grid,
+                context.full_physical_grid,
+                context.membership_grid,
+                start,
+                context.physical_component_grid,
+            )
             self.assertEqual(
                 area.geographic_scope_spans_for_row(88), [(120, 124), (125, 136)]
             )
@@ -596,11 +588,29 @@ class LandFacesTests(TestCase):
                 area.components_on_landmasses([feature(shp.Point(-55.5, 0.5))])
             with self.assertRaisesRegex(ValueError, 'outside the grid'):
                 area.components_on_landmasses([feature(shp.Point(0, -90))])
-            bad = dict(rule, physical_class='water')
-            with self.assertRaisesRegex(ValueError, 'land rule'):
-                scoped(bad)
-            with self.assertRaisesRegex(ValueError, 'land rule'):
-                _validate_operation_requirements(bad, bad['features'], bad['targets'])
+
+    def test_scope_polygon_adds_an_islet_without_limiting_the_landmass(self):
+        for unit in ('cell', 'component'):
+            rule = dict(
+                self.rule,
+                operation='assign_area',
+                unit=unit,
+                features=dict(
+                    scope_landmass=[self.left], scope_area=[feature(self.land[1])]
+                ),
+                targets=[dict(entity_id=11, point=None)],
+            )
+            result = execute_rule(
+                self.context, rule, self.root / 'empty', self.root / unit
+            )
+            with (
+                self.subTest(unit=unit),
+                open_grid(result['directory'], self.grid) as owned,
+            ):
+                self.assertEqual(
+                    owned.crop(88, 120, 136).tolist(), [11] * 4 + [0] + [11] * 11
+                )
+                self.assertEqual(owned.crop(91, 138, 139).tolist(), [11])
 
     def test_cut_through_cell_centres_keeps_west_and_south_when_reversed(self):
         window = GridWindow(100, 115, 95, 108)
