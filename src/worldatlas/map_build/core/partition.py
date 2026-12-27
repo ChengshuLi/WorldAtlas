@@ -10,12 +10,12 @@ from pathlib import Path
 
 import numpy as np
 from shapely import (
+    STRtree,
     box,
     contains_xy,
     get_coordinates,
     get_parts,
     get_rings,
-    intersects,
     line_merge,
     polygonize,
     remove_repeated_points,
@@ -24,6 +24,7 @@ from shapely import (
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.geojson import Position
 from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
@@ -141,40 +142,56 @@ def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, i
     candidates = spans_centre(endpoints[:, :, 0] - grid.west, grid.width)
     candidates &= spans_centre(grid.north - endpoints[:, :, 1], grid.height)
     hits: set[tuple[int, int]] = set()
-    replacements = []
-    for i in np.flatnonzero(candidates):
+    insertions = defaultdict(list)
+    near_misses = []
+    for i in map(int, np.flatnonzero(candidates)):
         a, b = map(tuple, endpoints[i])
-        interior = []
         first, last = grid.exact_position(*a), grid.exact_position(*b)
         for point, cell in _centre_vertices(first, last, grid):
             if cell is not None:
                 hits.add(cell)
             if point == a or point == b:
                 continue
+            insertions[i].append(point)
             if cell is None:
-                # A near miss can round onto a neighbouring cut. Leave the
-                # segment alone here if no representable gap separates them.
-                envelope = box(
-                    *np.nextafter(point, -np.inf), *np.nextafter(point, np.inf)
-                )
-                contacts = intersects(segments, envelope)
-                contacts[i] = False
-                if contacts.any():
-                    continue
-            interior.append(point)
+                near_misses.append((i, point))
+
+    blocked = _blocked_vertices(segments, near_misses)
+    for i, vertices in insertions.items():
+        a, b = endpoints[i]
+        interior = [point for point in vertices if (i, point) not in blocked]
         if interior:
-            replacements.append((i, LineString([a, *interior, b])))
-    # Check all contacts against the original lines, in either input order.
-    for i, line in replacements:
-        segments[i] = line
+            segments[i] = LineString([a, *interior, b])
     return hits
+
+
+def _blocked_vertices(
+    segments: np.ndarray, near_misses: list[tuple[int, Position]]
+) -> set[tuple[int, Position]]:
+    """Avoid closing a gap when rounding a proposed vertex.
+
+    Returns:
+        (Segment index, point) pairs where another original segment passes
+        within one representable coordinate step of the proposed point.
+    """
+    if not near_misses:
+        return set()
+    # Index the few proposed vertices and query all original lines once.
+    xy = np.array([point for _, point in near_misses])
+    boxes = box(*np.nextafter(xy, -np.inf).T, *np.nextafter(xy, np.inf).T)
+    lines, vertices = STRtree(boxes).query(segments, predicate="intersects")
+    return {
+        near_misses[j]
+        for i, j in zip(lines, vertices, strict=True)
+        if near_misses[j][0] != i
+    }
 
 
 def _centre_vertices(
     first: tuple[Fraction, Fraction],
     last: tuple[Fraction, Fraction],
     grid: Grid,
-) -> Iterator[tuple[tuple[float, float], tuple[int, int] | None]]:
+) -> Iterator[tuple[Position, tuple[int, int] | None]]:
     """Keep the side of a centre stable when an overlay clips the segment.
 
     Yields:
