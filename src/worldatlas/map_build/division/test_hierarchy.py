@@ -13,8 +13,8 @@ import numpy as np
 import shapely as shp
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import write_layer, patch_rows, write_run_rows
-from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid
+from worldatlas.map_build.core.layers import write_layer, patch_rows
+from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid, open_row_index
 from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     OPERATION_REQUIREMENTS,
@@ -766,9 +766,9 @@ class HierarchyTests(unittest.TestCase):
             with patch.object(ParentDivision, "run_land_phase", interrupted):
                 with self.assertRaises(KeyboardInterrupt):
                     build.run()
-            self.assertTrue(
-                (child / "temporary/dry-land-components" / ROW_WINDOW_INDEX).is_file()
-            )
+            components = child / "temporary/dry-land-components"
+            with open_row_index(components, grid.height) as index:
+                self.assertEqual((index.first_row, index.end_row), (3, 5))
             self.assertFalse((child / "result.json").exists())
 
             def unexpected_rebuild(*args, **kwargs):
@@ -800,41 +800,28 @@ class HierarchyTests(unittest.TestCase):
             self.assertTrue((root / "division/empty" / ROW_WINDOW_INDEX).is_file())
             self.assertFalse((rule_directory(calculation, "split") / "faces").exists())
             for layer in local_layers:
-                self.assertTrue((layer / ROW_WINDOW_INDEX).is_file(), layer)
+                with open_grid(layer, grid) as saved:
+                    self.assertEqual(saved.stored_rows, range(3, 5), layer)
                 self.assertFalse((layer / "rows.u32le").exists(), layer)
             self.assertEqual(
                 result["parents"]["101"]["outputs"][0]["path"],
                 str(local_layers[-1] / ROW_WINDOW_INDEX),
             )
 
-            def write_full_height(directory, grid, rows, *, trim_empty_rows):
-                return write_run_rows(directory, grid, rows)
-
-            with patch(
-                "worldatlas.map_build.core.layers.write_run_rows", write_full_height
-            ):
-                full_height = HierarchyDivision(
-                    geography,
-                    grid,
-                    root / "physical",
-                    root / "full-height",
-                    division_workers=1,
-                    compiled_divisions=RuleIndex(geography).compile_divisions([101]),
-                    **self.hierarchy_arguments(root / "full-height"),
-                ).run()
+            # Build the expected world directly from the two halves of the island.
+            expected = np.full_like(physical, 202)
+            expected[3:5, 10:12] = 303
+            expected[3:5, 12:14] = 404
+            full_height = root / "full-height"
+            write_layer(full_height, grid, patch_rows(expected, grid.bounds, grid))
             for stream in ("rows.u32le", "runs.u32le"):
                 self.assertEqual(
                     (Path(result["directory"]) / stream).read_bytes(),
-                    (Path(full_height["directory"]) / stream).read_bytes(),
+                    (full_height / stream).read_bytes(),
                 )
             report = Path(result["parents"]["0"]["directory"]) / "report.json"
             self.assertEqual(assigned_rows(report, 101), range(3, 5))
             self.assertEqual(assigned_rows(report, 999), range(0))
-            with open_grid(result["directory"], grid) as owners:
-                ends, ids = owners.row(3)
-                self.assertEqual(ends.tolist(), [10, 12, 14, 24])
-                self.assertEqual(ids.tolist(), [202, 303, 404, 202])
-                self.assertEqual(owners.row(0)[1].tolist(), [202])
             self.assertEqual(Path(result["directory"]), root / "division/ownership")
             self.assertFalse((root / "division/parent-101/finest").exists())
             with patch(
