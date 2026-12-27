@@ -16,6 +16,7 @@ from psycopg.types.json import Jsonb
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.watersheds.build_boundary import section_breaks
 from worldatlas.map_build.inputs.selection import (
+    prepare_build_selection,
     prepare_geography,
     read_saved_build_selection,
     read_selection,
@@ -132,17 +133,19 @@ class BindingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "selection.json"
 
-            def read():
+            def prepare():
                 path.write_bytes(compact_json_bytes(self.frozen))
-                return read_saved_build_selection(path)
+                saved = read_saved_build_selection(path)
+                self.assertEqual(saved, self.frozen)
+                prepare_build_selection(saved)
 
             def reject():
                 with self.assertRaisesRegex(ValueError, "ridge.*route"):
-                    read()
+                    prepare()
 
             valid = measured([1], {})
             feature["section_breaks"] = valid
-            self.assertEqual(read(), self.frozen)
+            prepare()
             for ends in ([], [True], [0], [3], [4], [1.0]):
                 feature["section_breaks"] = measured(ends, {})
                 reject()
@@ -158,7 +161,7 @@ class BindingTests(unittest.TestCase):
             args["sections"] = [dict(line="a")]
             reject()
             del feature["section_breaks"]
-            self.assertEqual(read(), self.frozen)
+            prepare()
             for section in (dict(flow={}), dict(divide="rim", via=[dict(point=[1, 2])])):
                 args["sections"] = [section]
                 reject()
@@ -166,7 +169,7 @@ class BindingTests(unittest.TestCase):
                     feature["section_breaks"] = measured([], lengths)
                     reject()
                 feature["section_breaks"] = measured([], {"0": 0.0})
-                self.assertEqual(read(), self.frozen)
+                prepare()
                 del feature["section_breaks"]
 
             feature["geometry"] = dict(type="Point", coordinates=[1, 2])
@@ -183,7 +186,7 @@ class BindingTests(unittest.TestCase):
             reject()
             self.frozen["construction_records"].clear()
             with self.assertRaisesRegex(ValueError, "Missing construction route"):
-                read()
+                prepare()
 
     def test_preparing_geography_rejects_an_unsupported_schema(self):
         geography = dict(self.geography, schema="obsolete")
@@ -301,7 +304,9 @@ class SelectionTests(unittest.TestCase):
                 "INSERT INTO atlas.geographic_rule_features "
                 "VALUES ('__selection_rule','__selection_line','boundary_line')"
             )
-        feature, point = self.read()['geography']['features']
+        frozen = self.read()
+        prepare_build_selection(frozen)
+        feature, point = frozen['geography']['features']
         self.assertEqual(feature['section_breaks'], breaks)
         self.assertNotIn('section_breaks', point)
 
@@ -309,13 +314,15 @@ class SelectionTests(unittest.TestCase):
             "UPDATE atlas.construction_records SET arguments=%s WHERE id='__line_recipe'",
             (Jsonb(dict(args, joins=[dict(near=[2.1, 2])])),),
         )
+        frozen = self.read()
         with self.assertRaisesRegex(ValueError, "__selection_line.*__line_recipe"):
-            self.read()
+            prepare_build_selection(frozen)
         self.writer.execute(
             "UPDATE atlas.source_features SET section_breaks=NULL WHERE id='__selection_line'"
         )
+        frozen = self.read()
         with self.assertRaisesRegex(ValueError, "__selection_line.*__line_recipe"):
-            self.read()
+            prepare_build_selection(frozen)
 
     def test_geometry_construction_raw_metadata_and_links_are_frozen(self):
         frozen = self.read()

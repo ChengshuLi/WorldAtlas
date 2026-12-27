@@ -193,7 +193,7 @@ def read_selection(
         records and source catalog entries.
 
     Raises:
-        ValueError: A requested record is missing or section measurements are invalid.
+        ValueError: A requested record is missing.
     """
     selected_at = datetime.now(timezone.utc).isoformat()
     with database.transaction():
@@ -259,15 +259,13 @@ def read_selection(
             {"id": ident, "method": method, "arguments": arguments, "basis": basis}
             for ident, method, arguments, basis in rows
         ]
-    selection: BuildSelection = {
+    return {
         "schema": "worldatlas-input-selection-v4",
         "selected_at": selected_at,
         "geography": {**data, "features": features},
         "construction_records": constructions,
         "raw_sources": source_assets,
     }
-    _validate_section_breaks(selection)
-    return selection
 
 
 def prepare_geography(
@@ -297,6 +295,27 @@ def prepare_geography(
     return compiled
 
 
+def prepare_build_selection(
+    selection: BuildSelection,
+    requested: Iterable[int] | None = None,
+) -> dict[int, CompiledDivision]:
+    """Validate geographic inputs and compile the selected divisions.
+
+    Args:
+        selection: Frozen geography, construction recipes and source checksums.
+        requested: Parent IDs to divide, or None for all saved divisions.
+
+    Returns:
+        Compiled divisions keyed by parent ID, with ancestors before descendants.
+
+    Raises:
+        ValueError: Geometry, section measurements, rules or map codes are invalid.
+    """
+    compiled = prepare_geography(selection["geography"], requested)
+    _validate_section_breaks(selection)
+    return compiled
+
+
 def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     """Read a frozen map build selection from disk.
 
@@ -307,12 +326,11 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
         Saved geography, construction records, and raw source catalog entries.
 
     Raises:
-        ValueError: The schema is incompatible or section measurements are invalid.
+        ValueError: The selection schema is incompatible.
     """
     saved_selection: BuildSelection = read_json(selection_path)
     if saved_selection.get("schema") != "worldatlas-input-selection-v4":
         raise ValueError(
             "this selection requires its release archive's captured implementation"
         )
-    _validate_section_breaks(saved_selection)
     return saved_selection
