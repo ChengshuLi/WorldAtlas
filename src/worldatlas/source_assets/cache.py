@@ -1,6 +1,5 @@
 """Provide verified local copies of R2 objects and files derived from them."""
 
-import hashlib
 import os
 import re
 import shutil
@@ -13,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from typing import IO, NamedTuple
 
 from worldatlas.shared import r2
-from worldatlas.shared.files import SHA256_PATTERN
+from worldatlas.shared.files import SHA256_PATTERN, FileStamp, file_stamp, sha256_file
 from worldatlas.shared.text import is_nonblank
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.pins import ArchiveMember, R2ObjectPin, RemoteFile
@@ -100,25 +99,22 @@ def _zip_member(spec: ArchiveMember[R2ObjectPin]) -> tuple[R2ObjectPin, str]:
     return archive, member
 
 
-def _check_file(path: Path, digest: str, size: int) -> None:
+def _check_file(
+    path: Path, digest: str, size: int, checksum: Callable[[Path], str]
+) -> None:
     """Verify a local file's byte count and SHA-256.
 
     Args:
         path: File to verify.
         digest: Expected lowercase SHA-256.
         size: Expected number of bytes.
+        checksum: Compute the SHA-256 of the local file.
 
     Raises:
         ValueError: The path is not a file or the bytes differ.
     """
-    if path.is_file():
-        with path.open("rb") as stream:
-            if (
-                os.fstat(stream.fileno()).st_size == size
-                and hashlib.file_digest(stream, "sha256").hexdigest() == digest
-            ):
-                return
-    raise ValueError(f"source file size or hash mismatch: {path}")
+    if not path.is_file() or path.stat().st_size != size or checksum(path) != digest:
+        raise ValueError(f"source file size or hash mismatch: {path}")
 
 
 class SourceCache:
@@ -132,6 +128,7 @@ class SourceCache:
         self,
         directory: Path,
         *,
+        checksum: Callable[[Path], str] = sha256_file,
         check_cancelled: Callable[[], None] = lambda: None,
         pending_download_directory: Path | None = None,
         measure_download: Callable[[str], AbstractContextManager[None]] = (
@@ -142,6 +139,7 @@ class SourceCache:
 
         Args:
             directory: Root directory for cached files.
+            checksum: Compute or reuse a verified local SHA-256.
             check_cancelled: Callback that raises if a download should stop.
             pending_download_directory: Optional directory on the cache filesystem
                 for incomplete files. It is created only on a cache miss.
@@ -153,7 +151,8 @@ class SourceCache:
         self._check_cancelled = check_cancelled
         self._measure_download = measure_download
         self.downloads: list[Download] = []
-        self._verified: set[tuple[Path, str, int]] = set()
+        self._checksum = checksum
+        self._verified: dict[tuple[Path, str, int], FileStamp] = {}
 
     @property
     def client(self) -> r2.R2Client:
@@ -245,10 +244,11 @@ class SourceCache:
         """
         path, digest, size = self._entry(spec)
         identity = (path, digest, size)
-        if identity in self._verified:
-            return path
         if path.exists():
-            _check_file(path, digest, size)
+            stamp = file_stamp(path.stat())
+            if self._verified.get(identity) == stamp:
+                return path
+            _check_file(path, digest, size, self._checksum)
         else:
             pending_directory = self._pending_download_directory or path.parent
             for directory in {path.parent, pending_directory}:
@@ -260,16 +260,17 @@ class SourceCache:
             try:
                 with output:
                     self._write(spec, size, output.file)
-                _check_file(pending, digest, size)
+                _check_file(pending, digest, size, self._checksum)
                 try:
                     os.link(pending, path)
                 except FileExistsError:
                     # Another process created the final file first. Check its
                     # size and checksum before returning that file.
-                    _check_file(path, digest, size)
+                    _check_file(path, digest, size, self._checksum)
             finally:
                 pending.unlink(missing_ok=True)
-        self._verified.add(identity)
+            stamp = file_stamp(path.stat())
+        self._verified[identity] = stamp
         return path
 
     def _download(self, bucket: str, key: str, size: int, output: IO[bytes]) -> None:

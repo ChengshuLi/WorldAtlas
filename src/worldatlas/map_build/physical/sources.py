@@ -49,7 +49,7 @@ def checked_files(spec: LandLayer[FilePin], pins: RunFilePins) -> dict[str, str]
             if p.is_file() and str(p.resolve()) not in files:
                 raise ValueError(f'unpinned shapefile companion: {p}')
     for p, expected in files.items():
-        if pins.pin(p)['sha256'] != expected:
+        if pins.source_digest(Path(p)) != expected:
             raise ValueError(f'input digest mismatch: {p}')
     return files
 

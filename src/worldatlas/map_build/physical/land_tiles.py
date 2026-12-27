@@ -91,7 +91,9 @@ class LandSources(NamedTuple):
         cache = resources.enter_context(
             closing(
                 SourceCache(
-                    Path(request["source_directory"]), check_cancelled=check_cancelled
+                    Path(request["source_directory"]),
+                    checksum=pins.source_digest,
+                    check_cancelled=check_cancelled,
                 )
             )
         )

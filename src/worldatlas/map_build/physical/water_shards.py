@@ -118,9 +118,11 @@ def rasterize_water_shard_in_process(
     Returns:
         Verified shard result from this build attempt or a saved checkpoint.
     """
+    checkpoints = Checkpoints(checkpoint_root, attempt_id)
     with closing(
         SourceCache(
             cache_directory,
+            checksum=checkpoints.files.source_digest,
             check_cancelled=check_cancelled,
             pending_download_directory=pending_download_directory,
             measure_download=lambda key: timing.measure(
@@ -130,7 +132,7 @@ def rasterize_water_shard_in_process(
     ) as cache:
         return rasterize_water_shard(
             job,
-            checkpoints=Checkpoints(checkpoint_root, attempt_id),
+            checkpoints=checkpoints,
             timing=timing,
             cache=cache,
         )

@@ -139,9 +139,8 @@ def run(
             not saved_request_path.is_file() or read_json(saved_request_path) != request
         ):
             raise ValueError('saved stage request changed or is missing')
-        attempt = open_run_attempt(output, resume=resume, run_lock=run_lock)
-        timing = attempt.timing
-        with closing(timing):
+        with open_run_attempt(output, resume=resume, run_lock=run_lock) as attempt:
+            timing = attempt.timing
             with timing.stage('setup'):
                 grid = Grid(**settings['grid'])
                 if not resume:
@@ -217,6 +216,7 @@ class PhysicalBuild:
         with closing(
             SourceCache(
                 Path(self.configuration['source_directory']),
+                checksum=self.files.source_digest,
                 check_cancelled=control.check_cancelled,
                 measure_download=lambda key: self.timing.measure(
                     'physical', f'download/{key}', timing_kind='download'

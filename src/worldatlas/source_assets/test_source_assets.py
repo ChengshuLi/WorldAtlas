@@ -71,6 +71,14 @@ class DownloadTest(unittest.TestCase):
         self.cache.close()
         self.connect.assert_not_called()
 
+    def test_replaced_local_file_requires_a_new_check(self):
+        path = self.cache.acquire(self.source)
+        replacement = self.directory / "other"
+        replacement.write_bytes(b"x" * len(self.raw))
+        replacement.replace(path)
+        with self.assertRaisesRegex(ValueError, "size or hash"):
+            self.cache.acquire(self.source)
+
     def test_remote_reads_reuse_one_client(self):
         payloads = {"first": b"one", "second": b"two"}
         with self.fake_r2(payloads, []):
@@ -138,9 +146,9 @@ class DownloadTest(unittest.TestCase):
             clock[0] += 3.0
             return {'Body': io.BytesIO(self.raw)}
 
-        def verify(path, digest, size):
+        def verify(path, digest, size, checksum):
             clock[0] += 7.0
-            original(path, digest, size)
+            original(path, digest, size, checksum)
 
         self.storage.get_object.side_effect = retrieve
         with (

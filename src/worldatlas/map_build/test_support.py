@@ -91,9 +91,10 @@ def open_prepared_pipeline(runner):
     runner._prepare_output()
     with closing(RunLock(runner.out / "run.lock")) as run_lock:
         config_bytes, saved_identity = runner._read_build_request()
-        attempt = open_run_attempt(runner.out, resume=runner.resume, run_lock=run_lock)
-        runner.attempt = attempt
-        with closing(attempt.timing):
+        with open_run_attempt(
+            runner.out, resume=runner.resume, run_lock=run_lock
+        ) as attempt:
+            runner.attempt = attempt
             with attempt.timing.stage("setup"):
                 save_attempt_code_snapshot(attempt.directory)
                 runner._prepare_build_inputs(config_bytes, saved_identity)

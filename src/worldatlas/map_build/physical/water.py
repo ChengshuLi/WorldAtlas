@@ -172,7 +172,7 @@ def run(
     tile = settings.get('tile_size', 1024)
     reserve = minimum_free_bytes
     batch_size = settings.get('batch_size', 8192)
-    if len(expected) != 64 or files.pin(source)['sha256'] != expected.lower():
+    if len(expected) != 64 or files.source_digest(source) != expected.lower():
         raise ValueError('source SHA-256 does not match expected digest')
     pf = pq.ParquetFile(source, pre_buffer=False)
     geometry_metadata = (pf.schema_arrow.metadata or {}).get(b'geo')
@@ -226,7 +226,7 @@ def run(
     check_cancelled()
     raster.FlushCache()
     raster = None
-    if files.pin(source)['sha256'] != expected.lower():
+    if files.source_digest(source) != expected.lower():
         raise ValueError('source changed during processing')
     invalid_rows_filename = None
     if invalid_rows:

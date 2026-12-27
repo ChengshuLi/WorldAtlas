@@ -21,6 +21,7 @@ type JSONValue = (
 
 SHA256_PATTERN = r"^[0-9a-f]{64}$"
 type Sha256Digest = Annotated[str, StringConstraints(pattern=SHA256_PATTERN)]
+type FileStamp = tuple[int, int, int, int, int]
 type ByteCount = Annotated[int, Field(ge=0)]
 
 
@@ -47,6 +48,25 @@ def read_json(path: Path | str) -> Any:
         ValueError: The file does not contain valid JSON.
     """
     return json.loads(Path(path).read_bytes())
+
+
+def file_stamp(stat: os.stat_result) -> FileStamp:
+    """Identify the file and the last changes to its bytes or metadata.
+
+    Args:
+        stat: File metadata returned by the operating system.
+
+    Returns:
+        Device, inode, size, modification time and change time. Both times
+        use the full nanosecond values reported by the operating system.
+    """
+    return (
+        stat.st_dev,
+        stat.st_ino,
+        stat.st_size,
+        stat.st_mtime_ns,
+        stat.st_ctime_ns,
+    )
 
 
 def sha256_file(path: Path | str) -> str:
