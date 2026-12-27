@@ -80,8 +80,11 @@ class AssemblyTests(unittest.TestCase):
 
     def test_source_line_can_be_cut_at_an_actual_interior_endpoint(self):
         source = LineString([(0., 0.), (.01, 0.), (.02, 0.)])
-        assembled = assemble_boundary_line(
-            [Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)), -180)
+        args = ([Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)), -180)
+        plain = assemble_boundary_line(*args)
+        self.assertEqual(plain.followed_sources, [])
+        assembled = assemble_boundary_line(*args, collect_followed_sources=True)
+        self.assertEqual(assembled.geometry, plain.geometry)
         self.assertEqual(assembled.geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
         self.assertEqual([list(line.coords) for line in assembled.followed_sources], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
 
@@ -208,6 +211,18 @@ class AssemblyTests(unittest.TestCase):
                         sections, [], Join(first), Join(last), origin,
                     ).geometry
                     self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': parts})
+
+    def test_date_line_path_keeps_a_tiny_west_longitude_on_either_grid_edge(self):
+        west = -1e-15
+        self.assertEqual(west + 360, 360.)
+        for sign in (-1, 1):
+            points = [(179 * sign, 0), (-179 * sign, 1), (-60 * sign, 2), (west, 3)]
+            sections = [Section(LineString(points))]
+            origin = align_sections(sections)
+            line = assemble_boundary_line(
+                sections, [], Join(points[0]), Join(points[-1]), origin,
+            )
+            self.assertEqual(line.geometry['coordinates'][-1][-1], [west, 3])
 
     def test_ring_hint_uses_the_nearby_copy_of_the_meridian(self):
         ring = LineString([(178, 0), (179, 0), (179, 1), (178, 1), (178, 0)])

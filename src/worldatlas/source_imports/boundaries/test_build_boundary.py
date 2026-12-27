@@ -445,6 +445,40 @@ class ConstructionTests(unittest.TestCase):
                 g, _ = build_fixture(dict(single, end=end), files)
                 self.assertEqual(g['coordinates'][-1][-1], [b, 2])
 
+    def test_join_resolves_signed_vertex_before_trimming_in_either_source_order(self):
+        a, b = -100.10000000000002, -100.1
+        self.assertEqual(a + 360, b + 360)
+        coast = [[179, 0], [a, 1], [b, 1], [-98, 2]]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'lines.json'
+            selections = {
+                'coast': dict(source='data', geojson_feature=0),
+                'bank': dict(source='data', geojson_feature=1),
+            }
+            for line in (coast, coast[::-1]):
+                for x in (a, b):
+                    path.write_text(json.dumps({'features': [
+                        {'geometry': {'type': 'LineString', 'coordinates': points}}
+                        for points in (line, [[x, 1], [x, 2]])
+                    ]}))
+                    for start, keep in ((coast[0], a), (coast[-1], b)):
+                        recipe = dict(
+                            line_selections=selections,
+                            sections=[{'line': 'coast'}, {'line': 'bank'}],
+                            start=dict(line='coast', vertex=line.index(start)),
+                            end=dict(line='bank', vertex=1), joins=[{'near': [x, 1]}],
+                        )
+                        with self.subTest(x=x, start=start, order=line[0]):
+                            if x != keep:
+                                with self.assertRaisesRegex(ValueError, 'distinct vertices'):
+                                    construct_boundary({'data': path}, **recipe)
+                            else:
+                                geometry, report = construct_boundary({'data': path}, **recipe)
+                                self.assertEqual(report['joins'], [[x, 1]])
+                                parts = geometry['coordinates']
+                                last = parts[-1] if geometry['type'] == 'MultiLineString' else parts
+                                self.assertEqual(last[-2:], [[x, 1], [x, 2]])
+
     def test_date_line_shift_cannot_collapse_distinct_vertices_inside_a_path(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))

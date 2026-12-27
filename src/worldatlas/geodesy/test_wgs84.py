@@ -35,6 +35,26 @@ class GeodesicTests(unittest.TestCase):
         for lon in (-180, 1e-15, 180):
             self.assertEqual(longitude_in_range(lon, -180), lon)
 
+    def test_longitude_arrays_match_scalar_conversion_without_mutating_input(self):
+        source = np.array([-180., -100.10000000000002, -1e-15, 0., 180., 220., 360.])
+        before = source.copy()
+        for origin in (-180, 0):
+            expected = [longitude_in_range(float(x), origin) for x in before]
+            np.testing.assert_array_equal(longitude_in_range(source, origin), expected)
+        np.testing.assert_array_equal(source, before)
+
+    def test_shifted_line_retains_signed_longitudes_even_across_a_half_turn(self):
+        west = -100.1
+        shifted = longitude_in_range(west, 0)
+        self.assertNotEqual(shifted - 360, west)
+        points = [(shifted, 1), (270., 0), (90., 0), (180., 0), (shifted, 2)]
+        originals = {(shifted, 1): west, (shifted, 2): west}
+        self.assertEqual(split_dateline(points, original_longitudes=originals), [
+            [[west, 1], [-90., 0], [-180., 0]],
+            [[180., 0], [90., 0], [180., 0]],
+            [[-180., 0], [west, 2]],
+        ])
+
     def test_signed_date_line_crossings_preserve_original_vertices(self):
         west = -179.12345678901234
         self.assertEqual(

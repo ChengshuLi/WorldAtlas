@@ -373,6 +373,7 @@ def _assemble_sections(
         first_join,
         last_join,
         longitude_origin,
+        collect_followed_sources=bool(watersheds.networks),
     )
     # Only the retained span belongs in the report and saved measurements.
     connectors: dict[str, ConnectorReport] = {}
