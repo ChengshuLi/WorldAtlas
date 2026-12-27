@@ -64,6 +64,19 @@ class LayersTests(unittest.TestCase):
         self.assertEqual(values.tolist(), [2**32 - 1])
         self.assertEqual(ends.tolist(), [8])
 
+    def test_full_mask_requires_every_cell_even_with_full_bounds(self):
+        grid = Grid(8, 3, 45)
+        full = np.ones((3, 8), dtype=np.uint32)
+        for missing in (None, (1, 3), 1, 0):
+            mask = full.copy()
+            if missing is not None:
+                mask[missing] = 0
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as temp:
+                directory = Path(temp) / "mask"
+                write_layer(directory, grid, patch_rows(mask, grid.bounds, grid))
+                with open_grid(directory, grid) as saved:
+                    self.assertEqual(saved.is_full_mask, missing is None)
+
     def test_trimmed_rows_keep_global_coordinates_and_zeros(self):
         grid = Grid(16, 8, 22.5)
         records = [(2, [(3, 7, 11)]), (4, [(4, 8, 11), (8, 9, 12)])]

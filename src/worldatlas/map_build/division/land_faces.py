@@ -66,7 +66,7 @@ def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:
 
 
 def _parent_tiles(
-    parent: RowRunGrid | None, keys: set[int], windows: list[GridWindow]
+    parent: RowRunGrid, keys: set[int], windows: list[GridWindow]
 ) -> Iterator[tuple[int, np.ndarray | None]]:
     """Split inherited rows once for both polygon clipping and cell masking.
 
@@ -74,7 +74,7 @@ def _parent_tiles(
         Tile number and global (row, start, stop) arrays in map order.
         A complete tile needs no clipping and yields None for its spans.
     """
-    if parent is None:
+    if parent.is_full_mask:
         for key in sorted(keys):
             yield key, None
         return
@@ -167,7 +167,7 @@ class LandCut:
 def cut_landmasses(
     grid: Grid,
     sources: LandSources,
-    parent: RowRunGrid | None,
+    parent: RowRunGrid,
     boundaries: Sequence[CompiledFeature],
     areas: Sequence[CompiledFeature],
     directory: Path,
@@ -235,7 +235,7 @@ def _parent_land_mask(
 def scoped_components(
     grid: Grid,
     sources: LandSources,
-    parent: RowRunGrid | None,
+    parent: RowRunGrid,
     directory: Path,
     *,
     workers: int = 1,

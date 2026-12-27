@@ -196,7 +196,6 @@ def divide_area(
     directory: Path | str,
     *,
     land_sources: LandSources | None = None,
-    world: bool = False,
     workers: int = 1,
 ) -> LayerReport:
     """Cut the geographic scope along lines and assign each labelled region.
@@ -209,7 +208,6 @@ def divide_area(
         boundaries: Source features holding boundary lines.
         targets: Child IDs and their label point geometries.
         land_sources: Original source tiles for a continuous landmass cut.
-        world: Whether the parent covers every map cell.
         workers: Available threads for independent polygon tiles.
         directory: New directory for the claim layer.
 
@@ -242,7 +240,7 @@ def divide_area(
                 cut_landmasses(
                     grid,
                     land_sources,
-                    None if world else scope.parent_membership,
+                    scope.parent_membership,
                     boundaries,
                     scope.rule["features"].get("scope_area", ()),
                     faces_directory,

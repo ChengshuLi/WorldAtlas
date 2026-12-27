@@ -212,6 +212,20 @@ class RowRunGrid:
         """Return the global row range covered by the saved offsets."""
         return range(self.row_index.first_row, self.row_index.end_row)
 
+    @property
+    def is_full_mask(self) -> bool:
+        """Check whether a binary membership mask includes every map cell.
+
+        Saved rows merge adjacent equal values and each stored row has at
+        least one run. A full mask has one run of ones per grid row.
+        """
+        return (
+            self.stored_rows == range(self.grid.height)
+            and self.runs.size == 2 * self.grid.height
+            and bool(np.all(self.runs[::2] == self.grid.width))
+            and bool(np.all(self.runs[1::2] == 1))
+        )
+
     def row(self, y: int) -> tuple[np.ndarray, np.ndarray]:
         """Read one row's runs, using zero for rows outside the saved window.
 
