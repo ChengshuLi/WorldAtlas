@@ -8,7 +8,7 @@ Import the helper from its defining module. Use the project helpers for Neon and
 
 ## How it works
 
-A [cataloged source](../source_assets/README.md#how-it-works) identifies remote bytes by bucket, key, size and SHA-256. `SourceCache` verifies those bytes and returns a local path. A build checkpoint records a local `FilePin` with the path and SHA-256. [Resume](../map_build/execution/README.md#checkpoints-and-attempts) verifies the saved files before reusing completed work.
+A `FilePin` pairs a local file path with the SHA-256 checksum of its expected contents. See [SourceCache](../source_assets/README.md#how-it-works) for remote source verification and [build checkpoints](../map_build/execution/README.md#checkpoints-and-attempts) for how the builder verifies local files on resume.
 
 `NonEmptyText` requires at least one character outside Unicode’s `White_Space` set. Tabs, nonbreaking spaces and ideographic spaces alone fail this check. Build settings, typed construction arguments and nonblank database columns share the definition.
 
