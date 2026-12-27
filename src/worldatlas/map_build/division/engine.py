@@ -33,10 +33,7 @@ from worldatlas.map_build.division.contracts import (
     DivisionReuseInputs,
     cuts_landmass,
 )
-from worldatlas.map_build.division.land_faces import (
-    resolve_sources,
-    scoped_components,
-)
+from worldatlas.map_build.division.land_faces import scoped_components
 from worldatlas.map_build.division.nearest_rules import (
     BasinClaimReport,
     nearest_basin_water,
@@ -407,7 +404,7 @@ class ParentDivision:
         # Eligible components also depend on which physical class the rule can
         # claim and whether it must skip cells that already have an owner.
         self._physical_components_by_class = {}
-        self._sources: dict[bool, LandSources] = {}
+        self._sources: LandSources | None = None
         self._eligible_components_by_scope = {}
         # Physical shore cells have no owners. Once the land rules finish, attach
         # the land owners that can also own water to build the water-rule references.
@@ -453,14 +450,13 @@ class ParentDivision:
             Shared source records for the coastline and, for dry land, inland water.
         """
         with self._cache_lock:
-            if dry_land not in self._sources:
-                self._sources[dry_land] = resolve_sources(
+            if self._sources is None:
+                self._sources = LandSources.from_build(
                     self.full_physical_grid_directory.parent,
                     self.file_checksums,
                     self._open_grid_resources,
-                    dry_land=dry_land,
                 )
-            return self._sources[dry_land]
+            return self._sources if dry_land else self._sources._replace(water=None)
 
     def close(self) -> None:
         """Close the division's open maps and other resources."""

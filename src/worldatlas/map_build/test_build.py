@@ -25,7 +25,7 @@ from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import row_index_path
-from worldatlas.map_build.division.land_faces import resolve_sources
+from worldatlas.map_build.physical.land_tiles import LandSources
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.execution.timing import Timing, elapsed_union
@@ -1006,13 +1006,12 @@ class Fixture(unittest.TestCase):
         # only the missing coastline, then verifies its original pin.
         calls.clear()
         with self.fake_r2(payloads, calls), ExitStack() as stack:
-            for dry_land in (False, True):
-                sources = resolve_sources(physical.parent, RunFilePins(), stack, dry_land=dry_land)
-                self.assertEqual(Path(sources.coastline[0]["dataset"]).read_bytes(), coastline)
+            sources = LandSources.from_build(physical.parent, RunFilePins(), stack)
+            self.assertEqual(Path(sources.coastline[0]["dataset"]).read_bytes(), coastline)
         self.assertEqual(calls, ["sources/land.zip"])
         source_cache.path(land_source).write_bytes(b"wrong file")
         with ExitStack() as stack, self.assertRaisesRegex(ValueError, "digest mismatch"):
-            resolve_sources(physical.parent, RunFilePins(), stack, dry_land=False)
+            LandSources.from_build(physical.parent, RunFilePins(), stack)
 
 
 if __name__ == "__main__":

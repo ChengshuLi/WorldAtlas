@@ -1,6 +1,7 @@
 """Locate map tiles and split horizontal cell runs at tile boundaries."""
 
 import math
+from collections.abc import Iterator
 from typing import NamedTuple
 
 import numpy as np
@@ -60,6 +61,20 @@ def tile_center_and_angular_radius(
         grid.west + (first_column + end_column) * grid.step / 2,
         angular_radius,
     )
+
+
+def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
+    """Group record indices by tile, preserving input order within each tile.
+
+    Yields:
+        Tile number in ascending order and the indices of its records.
+    """
+    if not len(keys):
+        return
+    order = keys.argsort(kind="stable")
+    breaks = np.flatnonzero(np.diff(keys[order])) + 1
+    for indices in np.split(order, breaks):
+        yield int(keys[indices[0]]), indices
 
 
 class TileRunPieces(NamedTuple):

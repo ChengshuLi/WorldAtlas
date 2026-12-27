@@ -2,10 +2,12 @@
 
 import gzip
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, closing
 from functools import partial
-from itertools import batched, groupby, pairwise
+from itertools import batched, groupby
 from operator import itemgetter
 from pathlib import Path
+from threading import Lock
 from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -17,15 +19,25 @@ from osgeo import ogr
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import dense_run_ends
+from worldatlas.map_build.core.tiles import group_tile_indices
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
-from worldatlas.map_build.inputs.configuration import LandLayer
+from worldatlas.map_build.inputs.configuration import (
+    LandLayer,
+    LandSettings,
+    PhysicalConfiguration,
+)
 from worldatlas.map_build.physical.land_topology import Borders, LandTile
-from worldatlas.map_build.physical.sources import open_coastline_layer, open_mask
+from worldatlas.map_build.physical.sources import (
+    checked_files,
+    open_coastline_layer,
+    open_mask,
+)
 from worldatlas.map_build.physical.water import classify_water_subtypes
-from worldatlas.shared.files import FilePin
+from worldatlas.shared.files import FilePin, read_json
+from worldatlas.source_assets.cache import SourceCache
 
 TILE_SIDE = 1024
 DRY_LAND_ARCHIVE = 'dry-land.zip'
@@ -62,6 +74,49 @@ class LandSources(NamedTuple):
     source_index: Path
     coastline: list[LandLayer[FilePin]]
     water: Callable[[int], Path] | None
+
+    @classmethod
+    def from_build(
+        cls, physical: Path, pins: RunFilePins, resources: ExitStack
+    ) -> "LandSources":
+        """Resolve the shared polygon index and the raw files it addresses.
+
+        Returns:
+            Verified coastline layers and a lazy reader for inland water shards.
+        """
+        report = read_json(physical / "report.json")
+        pins.verify([report["land_config"], report["configuration"]])
+        settings: LandSettings[FilePin] = read_json(report["land_config"]["path"])
+        request: PhysicalConfiguration = read_json(report["configuration"]["path"])
+        cache = resources.enter_context(
+            closing(
+                SourceCache(
+                    Path(request["source_directory"]), check_cancelled=check_cancelled
+                )
+            )
+        )
+        for i, layer in enumerate(settings["land"]):
+            # Restore evicted files from the same ordered pins used to build the
+            # layer. checked_files verifies the whole layer, including sidecars.
+            for j, file in enumerate(layer["files"]):
+                if not Path(file["path"]).exists():
+                    cache.acquire(request["land_config"]["land"][i]["files"][j])
+            checked_files(layer, pins)
+        source_index = physical / 'components' / SOURCE_INDEX
+        # Several tiles may need the same shard. Acquire and verify it once,
+        # then let each reader open its own Parquet handle outside the lock.
+        cache_lock = Lock()
+
+        def water_file(shard: int) -> Path:
+            """Resolve only shards used by a clipped tile.
+
+            Returns:
+                The local file after the cache verifies it on first use.
+            """
+            with cache_lock:
+                return cache.acquire(request['inland_water']['files'][shard])
+
+        return cls(source_index, settings['land'], water_file)
 
     def coastline_polygons(self, rows: np.ndarray) -> np.ndarray:
         """Read coastal land before deciding whether inland water is needed.
@@ -168,16 +223,11 @@ def _index_source(
             # Point features must not puncture land.
             polygons = shp.get_dimensions(shapes)[rows] == 2
             rows, keys = rows[polygons], keys[polygons]
-            order = keys.argsort(kind='stable')
-            cuts = np.flatnonzero(np.diff(keys[order])) + 1
-            for start, end in pairwise([0, *cuts, len(order)]):
-                if start == end:
-                    continue
-                key = int(keys[order[start]])
-                counts[key] = counts.get(key, 0) + int(end - start)
-                values = np.empty((end - start, 3), dtype='<i8')
+            for key, indices in group_tile_indices(keys):
+                counts[key] = counts.get(key, 0) + len(indices)
+                values = np.empty((len(indices), 3), dtype='<i8')
                 values[:, :2] = (file, group)
-                values[:, 2] = ids[rows[order[start:end]]]
+                values[:, 2] = ids[rows[indices]]
                 with gzip.open(directory / str(key), 'ab', compresslevel=1) as stream:
                     stream.write(values)
 

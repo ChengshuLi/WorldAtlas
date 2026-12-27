@@ -51,7 +51,7 @@ The selectors determine what `divide_area` cuts. The unit determines how it assi
 - **Land rules with a `scope_landmass` or `scope_component` point.** The builder combines the landmass with any `scope_area` polygons inside the parent before cutting it. A boundary can cross inland water, so an island and the adjacent mainland can share a piece. Only eligible dry cells receive land assignments.
 - **All other rules using `divide_area`.** The builder cuts the geographic scope on the grid.
 
-For a landmass cut, the builder can extend a lone endpoint on land to its own map cell centre if that centre lies offshore. The extension must cross the coastline exactly once and touch the boundary lines only at its own endpoint. Longer gaps require a source-backed boundary extension.
+A landmass cut follows the supplied boundary exactly. A line intended to reach the coast must meet the coastline polygon, even if its last map cell has a centre in water.
 
 For polygon cuts, the builder tests cell centres in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. Both cutting methods use the same tie rule. When a line passes exactly through a centre, use the side immediately south. If the boundary continues due south, use the west side. Reversing the line gives the same result.
 

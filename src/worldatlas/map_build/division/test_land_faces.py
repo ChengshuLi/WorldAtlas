@@ -19,7 +19,6 @@ from worldatlas.map_build.division.contracts import CompiledDivision
 from worldatlas.map_build.division.engine import ParentDivision, execute_rule
 from worldatlas.map_build.division.land_faces import (
     LandCut,
-    _coastal_terminals,
     _parent_area,
     _parent_land_mask,
     _parent_tiles,
@@ -33,6 +32,7 @@ from worldatlas.map_build.execution.runtime import Checkpoints, RunLock
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical.components import pack_tiles
 from worldatlas.map_build.physical.land_tiles import (
+    LANDMASS_ARCHIVE,
     SOURCE_INDEX,
     LandSources,
     index_tile_sources,
@@ -507,74 +507,30 @@ class LandFacesTests(TestCase):
             with self.assertRaisesRegex(ValueError, 'outside'):
                 label_faces(faces, [(11, 121, 91)])
 
-    def test_cell_crossing_is_local_and_leaves_a_shared_junction_alone(self):
-        # A terminal on land reaches the water centre in its own map cell.
-        # A junction cannot be continued, even if it lies in that cell.
-        coast = shp.box(-20, -5, 0.25, 5)
-        source = self.root / 'shore.geojson'
-        source.write_text(shp.to_geojson(coast))
-        bins = self.root / 'bins'
-        bins.mkdir()
-        sources = LandSources(
-            bins / SOURCE_INDEX,
-            [dict(dataset=str(source), files=[pin_file(source)], where=None)],
-            None,
+    def test_only_a_source_crossing_can_finish_a_cut_at_the_coast(self):
+        # Move the shore into the next cell without covering its centre.
+        # Both endpoints lie in that water cell, but only one reaches the sea.
+        land = [shp.box(-60, -4, -43.75, 6), self.land[1]]
+        coast = self.root / "coast"
+        (coast / "components").mkdir(parents=True)
+        sources = write_test_coastline(coast, self.grid, land, self.timing, self.lock)
+        (coast / "components" / LANDMASS_ARCHIVE).hardlink_to(
+            self.root / "components" / LANDMASS_ARCHIVE
         )
-        index_tile_sources(
-            self.grid,
-            bins,
-            sources.source_index,
-            sources.coastline,
-            [],
-            8,
-            self.timing,
-            1,
-            self.lock,
-        )
-        lines = np.array(
-            [
-                shp.LineString([(0.2, 0.3), (-3, 0)]),
-                shp.LineString([(-3, 0), (0.2, 3.4)]),
-            ]
-        )
-        first, second = _coastal_terminals(self.grid, lines, sources)
-        self.assertEqual(first.coords[0], (0.5, 0.5))
-        self.assertEqual(second.coords[-1], (0.5, 3.5))
-        self.assertEqual(first.coords[-1], second.coords[0])
-        # Extending the second end must preserve the first extension and
-        # leave the original source line unchanged.
-        path = [(0.2, 0.3), (-3, 0), (0.2, 3.4)]
-        original = np.array([shp.LineString(path)])
-        extended = _coastal_terminals(self.grid, original, sources)
-        self.assertEqual(list(extended[0].coords), [(0.5, 0.5), *path, (0.5, 3.5)])
-        self.assertEqual(list(original[0].coords), path)
-        # The horizontal arm stops at the middle of the vertical boundary.
-        # Continuing it to the offshore centre would split a fourth face.
-        junction = np.array(
-            [
-                shp.LineString([(0.2, -6), (0.2, 6)]),
-                shp.LineString([(-21, 0.3), (0.2, 0.3)]),
-            ]
-        )
-        adjusted = _coastal_terminals(self.grid, junction, sources)
-        np.testing.assert_array_equal(adjusted, junction)
-        faces, _, _ = LandCut(self.grid, adjusted, [], bins)(coast, self.grid, self.tile)
-        self.assertEqual(len(faces), 3)
-        loop = shp.LineString([(0.2, 1), (-1, 2), (-1, 1), (0.2, 1)])
-        self.assertEqual(
-            _coastal_terminals(self.grid, np.array([loop]), sources)[0], loop
-        )
-        northern = Grid(360, 90, 1)
-        below = np.array([shp.LineString([(-1, -2), (0.2, -1)])])
-        np.testing.assert_array_equal(
-            _coastal_terminals(northern, below, sources), below
-        )
-        unmodified = np.asarray([shp.LineString([(2, 1), (3, 1)])])
-        np.savez(sources.source_index)
-        self.assertEqual(
-            _coastal_terminals(self.grid, unmodified, sources)[0],
-            unmodified[0],
-        )
+        for end, crosses in [(-43.8, False), (-43.7, True)]:
+            out = self.root / str(end)
+            cut_landmasses(
+                self.grid, sources, None,
+                [feature(shp.LineString([(-61, 0.3), (end, 0.3)]))],
+                [], out, components=self.root / 'components',
+            )
+            with ComponentGrid(out, self.grid) as faces:
+                labels = [(11, 121, 88), (12, 121, 91)]
+                if crosses:
+                    self.assertEqual(set(label_faces(faces, labels).values()), {11, 12})
+                else:
+                    with self.assertRaisesRegex(ValueError, 'conflicting land labels'):
+                        label_faces(faces, labels)
 
     def test_unknown_component_class_cannot_select_a_landmass(self):
         with self.assertRaisesRegex(KeyError, "mixed"):
@@ -1002,6 +958,9 @@ class LandFacesTests(TestCase):
         water.write_text(json.dumps(dict(files=[asset])))
         report = root / 'report.json'
         data = json.loads(report.read_text())
+        config = root / 'config.json'
+        config.write_text(json.dumps(dict(source_directory=str(root), inland_water=dict(files=[asset]))))
+        data["configuration"] = pin_file(config)
         data["inland_water"] = pin_file(water)
         report.write_text(json.dumps(data))
         bins = root / 'dry-tiles'
