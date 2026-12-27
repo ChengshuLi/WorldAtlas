@@ -65,7 +65,7 @@ type Ring[PointCoordinates] = Annotated[
 ]
 
 
-def _fingerprint_coordinates(value: JSONValue) -> JSONValue:
+def _normalize_coordinate_zeros(value: JSONValue) -> JSONValue:
     """Replace negative float zeros in nested coordinate arrays.
 
     Args:
@@ -81,7 +81,7 @@ def _fingerprint_coordinates(value: JSONValue) -> JSONValue:
 
     result = None
     for index, child in enumerate(value):
-        normalized = _fingerprint_coordinates(child)
+        normalized = _normalize_coordinate_zeros(child)
         if normalized is not child:
             if result is None:
                 result = list(value)
@@ -100,7 +100,7 @@ def geometry_for_fingerprint(geometry: Mapping[str, JSONValue]) -> dict[str, JSO
     """
     return {
         **geometry,
-        "coordinates": _fingerprint_coordinates(geometry["coordinates"]),
+        "coordinates": _normalize_coordinate_zeros(geometry["coordinates"]),
     }
 
 
