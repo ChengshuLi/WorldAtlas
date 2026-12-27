@@ -4,39 +4,46 @@ The builder uses raw coastline and inland-water files from R2 to mark each map c
 
 ## Use
 
-Set up the project environment, the working Neon connection and R2 credentials. Run this from the repository root. [Environment and credentials](../../../README.md#pipeline-code)
+Set up the [project environment](../../../README.md#pipeline-code) and [connections](../../../README.md#connections-and-storage). Run the command from the repository root. Builds started from Neon [write land colors back to that branch](display/README.md#reuse-colors-from-an-earlier-build).
 
 ```bash
-mkdir -p /absolute/path/to/worldatlas-work/runs
-worldatlas-build \
-  src/worldatlas/map_build/config.json \
-  /absolute/path/to/worldatlas-work/runs/preview \
-  --cache-dir /absolute/path/to/worldatlas-work/inputs
+work=/absolute/path/to/WorldAtlas-work
+mkdir -p "$work/runs"
+worldatlas-build src/worldatlas/map_build/config.json "$work/runs/preview" \
+  --cache-dir "$work/inputs"
 ```
 
-Supply the run directory and `--cache-dir` for every build. The run directory holds the build outputs, and the cache holds downloaded inputs that builds and source imports can share. Keep the two directories separate. For a fresh build, choose a new run directory whose parent exists. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
+Keep each run directory separate from the [input cache shared across builds](../source_assets/README.md#how-it-works). For a fresh build, choose a new run directory whose parent exists. Use the existing run directory when resuming. Open the finished run’s `report.json` for the map file paths and timings.
 
 | Option | When to use it |
 | --- | --- |
 | `--divide PARENT_ID` | Optional. By default, divide every parent with rules in the saved selection. Supply a parent entity ID to run only its division and the ancestor divisions it needs. For example, `--divide 0` divides World into continents. Repeat the option to select several parents. |
-| `--reuse-from PREVIOUS_RUN` | Use an earlier physical grid when its grid and physical input settings match. The builder verifies the row-run files and their report. It also reuses complete divisions, merged rule groups, or individual rule claims whose inputs match. |
+| `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder can also [reuse divisions, groups and individual rules](division/README.md#reuse-a-division). |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
-| `--resume` | Continue an interrupted build using its saved selection and options. Pass the original config, run directory, and `--cache-dir`. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
-| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. The build saves its colors locally and skips updating Neon. To rebuild a release, use its restored configuration, selection and captured code. |
+| `--resume` | [Continue an interrupted build](execution/README.md#use) with its saved selection and options. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
+| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
 
-To run a restored copy of the builder directly, use `python -m worldatlas.map_build.build` from the archive’s `src` directory in its recorded environment. [Restore a release for rebuilding](../map_releases/README.md#restore-inputs)
+### Reuse and cleanup
+
+If the earlier run reused its grid, the builder follows `physical_reuse.source_run` in `run-identity.json` to the original build. It checks `physical/report.json` there and verifies the original configuration, row streams, grid report and [three connectivity files](physical/README.md#physical-connectivity). A run that reuses a grid has no local `physical/` directory.
+
+Before deleting a run, check the [output records](#reading-the-output) of runs you plan to keep. Their physical grid, membership masks and division results can still point to files in that run.
 
 ### Compare a finished build
 
-Run `worldatlas-compare` after the build finishes. Pick an official release or a numbered candidate with the same grid, and give the comparison a new output directory whose parent already exists.
+Use `worldatlas-compare` to compare a completed run with an official release or numbered candidate on the same grid. It needs read access to `atlas.map_releases` and the release files in R2. The [worker launcher](../../../database/README.md#geography-worker-access) limits R2 access to raw sources. To compare worker passes, use the [division viewer](../../../docs/geography.md#review-the-map-and-the-cells).
+
+Choose a new output directory whose parent exists.
 
 ```bash
-workspace=/absolute/path/to/worldatlas-work
-worldatlas-compare "$workspace/runs/preview" v8.3 "$workspace/v8.3-diff" \
-  --work-dir "$workspace"
+work=/absolute/path/to/WorldAtlas-work
+worldatlas-compare "$work/runs/preview" v8.3 "$work/runs/v8.3-diff" \
+  --cache-dir "$work/inputs"
 ```
 
-The command looks up the release in Neon and reuses its files from the workspace’s `inputs/` cache when available. It compares cells by entity and land or water class, so renumbering map codes alone does not count as a change. The output contains `report.json` with totals and `changes.u32le` and `change-rows.u64le` with the exact changed spans. [Comparison command](compare.py)
+The command compares each cell by entity ID and physical class. Renumbering map codes alone leaves the counts unchanged. Renumbering entities counts as a change even when their names match.
+
+`report.json` gives totals and counts by transition. Each transition uses the original map codes from the two builds. `changes.u32le` records the row, first column, exclusive end column, old code and new code for each changed span. `change-rows.u64le` indexes those records by row. [Comparison format](core/comparison.py)
 
 ## How it works
 
@@ -44,32 +51,32 @@ The command looks up the release in Neon and reuses its files from the workspace
 
 #### Physical grid
 
-The build configuration sets the grid, physical inputs and processing options. The checked-in grid has 131,072 columns and 54,613 rows. The east and west edges meet at the antimeridian. [Build configuration](config.json)
+The [build configuration](config.json) defines the [world grid](../../../docs/data-strategy.md#map-projection-and-dimensions), physical inputs and processing options.
 
-- Each layer in `sources.land_config.land` lists all required coastline files once in `files`. Set `dataset` to the ZIP member path, R2 key, or Neon source ID of the entry GDAL opens. For a Shapefile, select the `.shp` and include its companion files in the list. Set `where` to a filter expression on the layer’s fields, or use `"where": null` to select every polygon in the layer.
+- Each layer in `sources.land_config.land` lists all required coastline files once in `files`. Set `dataset` to the ZIP member path, R2 key, or Neon source ID of the entry GDAL opens. For a Shapefile, select the `.shp` and pin the `.shp`, `.shx`, `.dbf`, `.prj` and any other files with the same stem in that directory. Set `where` to a filter expression on the layer’s fields, or use `"where": null` to select every polygon in the layer.
 - `sources.inland_water` holds the rasterizer settings and raw water file list.
-
-Every raw file has an R2 reference. A catalog reference gets its location, size and checksum from Neon. A direct R2 reference supplies the bucket, key, size and checksum in the configuration. `SourceCache` verifies the files and gives the rasterizers their local paths.
 
 All physical stages use the same `Grid`. The builder saves its dimensions and source pins in `physical-build-config.json` so the [standalone physical command](physical/README.md#use) can repeat that part of the build. `physical_controls.minimum_free_bytes` sets one disk reserve for the physical stages.
 
-Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads in `--cache-dir` for future builds.
+For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the ID inside `archive`. A direct R2 reference supplies the bucket, key, byte size and SHA-256 in the configuration. [File verification and caching](../source_assets/README.md#how-it-works)
 
-`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
+`physical_controls.max_parallel_shards` limits how many water shards can run at once. Each worker acquires and verifies a file before rasterizing it. One process can download while another rasterizes. The same limit applies when the physical build indexes source files and calculates polygon connectivity across tiles.
+
+`division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
 
 #### Geographic assignments
 
-Source imports save the coordinates of boundaries, areas and reference points in Neon. The builder reads the coordinates, rules, entity hierarchy, map codes and source records in one read-only transaction, so they all come from the same snapshot. It closes the transaction before downloading files or processing the grid and saves the selected records in `input-selection.json`. Each coastal-water rule stores its distance limit in `coastal_band_metres`. [Source imports](../source_imports/README.md) · [Input selection code](inputs/selection.py) · [Division rules](division/README.md)
+The builder freezes [the selected Neon records](inputs/README.md#how-it-works) in `input-selection.json`. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
 
 ### From source files to cells
 
 | Stage | Reads | Produces |
 | --- | --- | --- |
 | Prepare | Build configuration and working Neon records or a saved selection | Saved geography and the resolved sources and settings for the physical build. |
-| Build the physical grid | Coastline polygons, inland-water polygons and grid settings | A land/water grid. A cell is land if it falls inside the coastline mask and outside the inland-water mask. |
+| Build the physical grid | Coastline polygons, inland-water polygons and grid settings | A land/water grid and [polygon connectivity files](physical/README.md#physical-connectivity). A cell is land when its center falls inside the coastline mask and outside the inland-water mask. |
 | Divide each parent | The land/water grid, the parent’s cells and its rules | An entity ID for each cell, using the most detailed division that was built. |
 | Encode and color (`package` in timing reports) | The assembled ownership grid, physical grid, and reserved display colors | Final map codes, counts, and the per-level legends with generated RGBs. The release command packages these outputs separately. |
-| Verify | Final map files and input checksums | The completed run report with final file checksums and timings. A build that read its inputs from Neon also updates the catalog's generated colors. |
+| Verify | Final map files and input checksums | The completed run report with final file checksums and timings. |
 
 ### Dividing the hierarchy
 
@@ -86,24 +93,21 @@ See [division rules](division/README.md#how-it-works) for scope selectors, compo
 | 1 | Explicit `assign_area` and `divide_area` | Apply area and boundary rules. Area rules name one child. Boundary rules cut the scope and use points to label the resulting faces. |
 | 2 | Land or mixed `assign_area` and `divide_area` with `unassigned_only` | Fill unassigned cells within each rule’s scope. |
 | 3 | `nearest_land` | Assign each remaining land component to the owner of the nearest reference shore. Reference points identify which components supply those shores. Check that every land cell has an owner. |
-| 4 | `nearest_coastal_water` and `nearest_basin_water` | Assign coastal water to its nearest eligible shore within the rule's cutoff. The World rule uses 22,224 m. For a named basin, use only the shores of owners that border it. Both operations use the same land assignments. |
-| 5 | Water `assign_area` and `divide_area` with `unassigned_only` | Use polygons or boundary lines to assign remaining water. At World, the four ocean rules claim water inside S-130 polygons that connects through remaining water to a rule’s `connected_to` point. |
-| 6 | `nearest_water` | Assign any remaining water in the rule’s scope to the owner of the nearest eligible shore. At World, this fills the pockets left by the ocean rules. Check that every cell in the parent has an owner. |
+| 4 | `nearest_coastal_water` and `nearest_basin_water` | Apply the [coastal and basin rules](water/README.md#which-cells-and-shores-each-rule-uses) to the same land assignments. See the [World water policy](../../../docs/data-strategy.md#water-rules) for the coastal limit. |
+| 5 | Water `assign_area` and `divide_area` with `unassigned_only` | Use polygons or boundary lines to assign remaining water. |
+| 6 | `nearest_water` | Assign any remaining water in the rule’s scope to the owner of the nearest eligible shore. Check that every cell in the parent has an owner. |
 
 Rules within a step can run in parallel because they all read the same starting assignments. The builder merges their claims before the next step. If two rules claim the same cell, they must agree on its owner. The builder also checks that the owner can contain that cell’s physical class.
 
 ### Coloring the finished map
 
-After encoding the final grid, the builder saves a legend, a map-code lookup, and colors for each built geographic level. Compatible earlier builds can supply saved colors. [Map views, colors, and reuse](display/README.md)
+After encoding the final grid, the builder saves a legend, a map-code lookup, and colors for each built geographic level. See [map views, colors and reuse](display/README.md) for the selection order and the conditions for keeping earlier colors.
 
 ### Reading the output
 
-Within each row, the builder groups consecutive cells with the same value into stretches called *runs*. A row with three land cells followed by two water cells has two runs.
+Grid layers use [row runs and offsets](core/README.md#grid-coordinates-and-saved-rows) so the reader can jump to any row.
 
-- `runs.u32le` stores the stretches. Each entry gives the first column **after** the stretch and the value of the cells in it. In the example, `(3, 17)` means land (code 17) in columns 0 through 2. Then `(5, 1)` means water (code 1) in columns 3 and 4.
-- `rows.u32le` tells the builder where each row's stretches begin and end in `runs.u32le`. The builder can jump straight to the row it needs.
-
-Each layer has its own pair of files. The physical grid stores land or water. The ownership grid stores the IDs of World’s descendants and uses zero for unassigned cells. World itself has entity ID zero in Neon and serves as the starting territory for the division. The final map uses a number for each combination of owner and cell type. For example, Asia’s land and water have different map codes.
+The physical grid records land or water. The ownership grid records the IDs of World’s descendants. The final grid combines each owner and physical class into a [map code](../../../database/README.md#schema). For example, Asia’s land and water have different codes. In both the ownership and final grids, `0` means unassigned. A completed division leaves no unassigned cells inside its parent.
 
 | File or directory | Purpose |
 | --- | --- |
@@ -111,13 +115,13 @@ Each layer has its own pair of files. The physical grid stores land or water. Th
 | `input-selection.json` | Preserves the rules, geometry, entity IDs, map-code bindings and catalog entries the builder checked. Resume and replay use this snapshot. |
 | `run-identity.json` | Records the options and input checksums required to resume the same run. |
 | `physical-build-config.json` | Lets the standalone physical command read the grid, coastline settings, and inland-water settings and file pins from one file. |
-| `physical/` | Keeps the coastline mask, inland-water masks and combined physical grid so rasterization can resume and later builds can reuse the grid. |
+| `physical/` | When built here, contains the masks, `components/` and the combined grid under `physical/physical/`. For a reused grid, follow `physical_directory` in the run report. |
 | `division/parent-{ID}/` | Keeps calculations together for each parent. For example, World uses `division/parent-0/`. |
 | `division/empty/` | Holds the compact empty ownership grid shared by all parent calculations. |
 | `division/report.json` | Lists which parents were divided and where to find the assembled ownership grid. |
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
-| `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. Its grid layers also omit outer empty rows. |
-| `division/parent-{ID}/temporary/` | Holds shared grids and their checkpoints so resume can use them. The builder deletes this directory after saving the parent’s `result.json`. |
+| `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
+| `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
 | `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Ownership assembled after all selected subdivisions. A World-only build uses World’s result directly. |
@@ -125,16 +129,16 @@ Each layer has its own pair of files. The physical grid stores land or water. Th
 | `final/report.json` | Counts the cells using each map code. The builder uses the counts to make the legends. |
 | `map-modes.json` | Saves the category lookup, colors, and legend counts for each built level. Release packaging reads this file. |
 | `report.json` | Marks the run complete and records final file paths, checksums and stage timings. Its `physical_directory` field locates the physical grid, including a grid reused from an earlier run. |
-| `attempts/` | Records the code and runtime for each run attempt. Release staging uses these records to package the code needed for replay. |
-| `checkpoints/` | Records inputs and outputs for completed steps so resume can verify and reuse them. |
-| `checkpoints/{STEP}/complete.json` | Stores the task's return value and the checksums needed to reuse it. The builder writes it after the task and its output checks finish. |
-| `checkpoints/{STEP}/attempt-{ID}/admitted.json` | Records what the task started with. The builder removes the record after saving `complete.json` for that attempt. |
-| `checkpoints/{STEP}/attempt-{ID}/error.log` | The traceback for a failed task, kept beside its admission record. |
-| `timing-events.jsonl` | Keeps timing events as work runs so totals can be reconstructed after an interruption. |
-| `attempts/{ATTEMPT_ID}/failure.json` | Summarizes progress and timing if a caught error or interruption stops the build after setup. Setup failures are recorded in the timing log. |
+| `attempts/`, `checkpoints/` | [Build and task attempts](execution/README.md#checkpoints-and-attempts), including code snapshots, verified outputs and failures. |
+| `timing-events.jsonl` | [Timing journal](execution/README.md#stopping-and-measuring-work) shared across attempts. |
 | `run.lock` | Prevents two builders from writing to the same run at once. |
 
-See how the builder verifies checkpoints, measures time, and saves code for replay. [Build execution and resume](execution/README.md)
+### Check a handoff
+
+For a [division handoff](../../../docs/geography.md#report-and-hand-off-the-division), read the checksums from the completed run.
+
+- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the selection. Hashing the indented `input-selection.json` file directly gives a different result.
+- **Map.** `report.json` stores the two stream checksums in `final.rows.sha256` and `final.runs.sha256`. Each covers the original uncompressed bytes. The [release viewer](../../../web/viewer/README.md#how-it-works) also shows a combined hash.
 
 ## GDAL and release replays
 
@@ -158,6 +162,7 @@ Start with `build.py`. Its `main()` reads the command options. `Pipeline.run()` 
 | [`water/`](water/README.md) | Finds shores and identifies which land owners border a basin. |
 | [`division/encoding.py`](division/encoding.py) | Combines ownership and land/water to write the final map codes. |
 | [`display/`](display/README.md) | Builds the category lookup, colors, and legend for each view. |
+| [`reports.py`](reports.py) | Defines the saved run identity, physical reuse records and build report. |
 | [`compare.py`](compare.py) | Compares a completed build with a release and writes the results to a separate directory. |
 | [`core/comparison.py`](core/comparison.py) | Compares every cell in two finished maps and records the locations and counts of changed assignments. |
 | [`core/`](core/README.md) | Shared code for cell coordinates, shapes, connected components and row-run files. |

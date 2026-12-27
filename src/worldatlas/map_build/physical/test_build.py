@@ -301,26 +301,21 @@ def stage(*args, **options):
 b.water_union.run = stage
 b.run(sys.argv[1], sys.argv[2])
 """
-        env = os.environ.copy()
-        proc = subprocess.Popen(
+        with subprocess.Popen(
             [sys.executable, '-c', code, str(self.config), str(out), str(marker)],
-            env=env,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
-        )
-        try:
-            deadline = time.monotonic() + 30
-            while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
-            if not marker.exists():
+            text=True,
+        ) as proc:
+            try:
+                deadline = time.monotonic() + 30
+                while not marker.exists() and proc.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.05)
+            finally:
                 if proc.poll() is None:
                     proc.kill()
-                    proc.wait(timeout=10)
-                self.fail('child did not reach checkpoint: ' + proc.stderr.read().decode())
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-            proc.wait(timeout=10)
+                _, errors = proc.communicate(timeout=10)
+        self.assertTrue(marker.exists(), 'child did not reach checkpoint: ' + errors)
         report = b.run(self.config, out, resume=True)
         self.assertFalse(report['timing_complete'])
         self.assertGreater(report['recorded_processing_elapsed_seconds'], 0)

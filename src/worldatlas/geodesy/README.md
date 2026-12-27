@@ -14,7 +14,9 @@ Positions contain two numbers in degree units, in longitude then latitude order.
 
 ### Work with distances and paths
 
-The WGS84 distance functions return metres. `geodesic_distance()` measures between two points. `geodesic_distances()` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
+`longitude_in_range(longitude, origin)` converts a longitude to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°. For a connected line crossing the date line, use the [boundary assembler](../source_imports/watersheds/README.md#crossing-the-date-line) to align sections before joining them.
+
+The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
 `unit_sphere()` takes latitude then longitude arrays in degrees and returns one XYZ position per point. Spatial searches use these positions to find candidates. WGS84 surface distances determine the actual distance. [WGS84 helpers](wgs84.py)
 

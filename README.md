@@ -2,13 +2,20 @@
 
 WorldAtlas builds and publishes versioned maps from raw source data and editable geographic records in Neon.
 
-[Open the live map](https://worldatlas.chengshu-li-web.workers.dev/) · [Read the data strategy](docs/data-strategy.md)
+[Open the live map](https://worldatlas.chengshu-li-web.workers.dev/) · [Review the latest RC](https://worldatlas.chengshu-li-web.workers.dev/latest-rc) · [Plan a division](docs/geography.md) · [Read the data strategy](docs/data-strategy.md)
 
 ## Use
 
 ### Pipeline code
 
-The root [`environment.yml`](environment.yml) defines the shared Python environment, including GDAL and PostgreSQL. Installing the package provides `worldatlas-import`, `worldatlas-build`, `worldatlas-build-physical`, `worldatlas-compare` and `worldatlas-release`. Website dependencies are in [`package.json`](package.json).
+[`environment.yml`](environment.yml) defines the shared Python environment. Installing the package provides the [pipeline commands](pyproject.toml).
+
+| Task | Commands |
+| --- | --- |
+| [Register datasets and files](src/worldatlas/source_assets/README.md) | `worldatlas-register-dataset` (Main), `worldatlas-register-source` |
+| [Reconstruct features in Neon](src/worldatlas/source_imports/README.md) | `worldatlas-import` |
+| [Build and compare maps](src/worldatlas/map_build/README.md) | `worldatlas-build`, `worldatlas-build-physical`, `worldatlas-compare` |
+| [Stage, publish or restore a release](src/worldatlas/map_releases/README.md) | `worldatlas-release` |
 
 Install [Micromamba](https://mamba.readthedocs.io/en/latest/installation/micromamba-installation.html), then create the environment and enter a shell using it:
 
@@ -18,80 +25,47 @@ micromamba run -n worldatlas python -m pip install --no-deps -e .
 micromamba run -n worldatlas bash
 ```
 
-Run the commands below from the repository root in that shell. For exact release replays, use the environment documented in the [restored release archive](src/worldatlas/map_releases/README.md#restore-inputs).
+Run the pipeline commands from the repository root in that shell. For exact release replays, use the environment documented in the [restored release archive](src/worldatlas/map_releases/README.md#restore-inputs).
 
 Geographic and numerical libraries use tested exact versions because upgrades can change map coordinates or cells. Python accepts patch updates within 3.13. Pydantic uses a fixed version so it generates the same JSON Schema in each environment. Storage and database clients accept compatible updates. Each build records the installed runtime versions.
 
-Set `NEON_DATABASE_URL` to the direct connection URL for the working `worldatlas` database. Use the working branch's connection details from your Neon project. See the [database guide](database/README.md) for its schema. For R2, reuse the `worldatlas-r2` profile in `~/.aws/credentials`, or set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. With the profile:
+### Connections and storage
 
-```bash
-export AWS_PROFILE=worldatlas-r2
-export PROJ_NETWORK=OFF
-```
+- **Geography workers.** Use the [worker launcher](database/README.md#geography-worker-access) for your assigned branch.
+- **Main.** Set `NEON_DATABASE_URL` to the direct connection for the intended `worldatlas` database. On the configured Mac, load the owner URL privately with `export NEON_DATABASE_URL="$(cat "$HOME/.config/worldatlas/neon-connection")"`.
+- **R2.** The worker launcher supplies temporary credentials. For an independent local shell, use `export AWS_PROFILE=worldatlas-r2` with the profile in `~/.aws/credentials`, or set `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Keep credentials out of Git and construction records.
 
-Set the database URL in your shell or secret manager. Credentials stay outside GitHub and Neon construction records. Connector logins are separate from the credentials used by these Python commands. On the configured Mac, the existing direct URL is stored privately in `~/.config/worldatlas/neon-connection`. Load it without printing it:
-
-```bash
-export NEON_DATABASE_URL="$(cat "$HOME/.config/worldatlas/neon-connection")"
-```
-
-- [Plan a geographic division](docs/geography.md). Compare ways to subdivide a parent, choose sources for each boundary, and define how to assign land and water.
-- [Import source geography](src/worldatlas/source_imports) from raw sources. These tools reconstruct and verify boundary geometry and other inputs for review and registration in Neon.
-- [Build the map](src/worldatlas/map_build/README.md) from selected Neon records and the raw R2 inputs the build reads directly. This includes the physical land and water grid, land and water assignment, and final composition.
-
-Neon records the sources and reasoning for individual geographic decisions. The code guides explain how to produce and use those records.
+Run `export PROJ_NETWORK=OFF` to use local coordinate transformation data.
 
 ### Build a map
 
-Run the [pipeline](src/worldatlas/map_build/README.md) from the repository root.
-
-```bash
-mkdir -p /absolute/path/to/worldatlas-work/runs
-worldatlas-build src/worldatlas/map_build/config.json \
-  /absolute/path/to/worldatlas-work/runs/preview \
-  --cache-dir /absolute/path/to/worldatlas-work/inputs
-```
-
-The pipeline freezes working geographic decisions and exact source records from Neon. The pipeline downloads the raw bytes from R2 and builds the physical grid, then assigns land and water categories. The final grid has 131,072 columns and 54,613 rows. The pipeline guide covers credentials, the GDAL and PROJ versions for exact reproduction, and stage timings.
+Follow the [build instructions](src/worldatlas/map_build/README.md#use) to start a run, reuse earlier results or resume interrupted work. For a geographic change, start with the [division and review workflow](docs/geography.md).
 
 ### Preview and publish
 
-Stage a completed build as a numbered candidate.
-
-```bash
-worldatlas-release stage v9.0-rc.1 \
-  /absolute/path/to/worldatlas-work/run --viewer web/viewer
-```
-
-Review the preview at `/releases/v9.0-rc.1/index.html`, then publish the approved candidate.
-
-```bash
-worldatlas-release publish v9.0-rc.1
-```
-
-Publishing serves that bundle at the homepage and retires superseded candidates for the same version. The release guide covers bundle contents and reproduction. The website guide covers Worker deployment. [Release guide](src/worldatlas/map_releases/README.md) · [Website guide](web/README.md#use)
+[Stage a numbered preview](src/worldatlas/map_releases/README.md#stage-a-preview). Review the preview at the path printed by the command before [publishing the approved candidate](src/worldatlas/map_releases/README.md#publish-and-retire-previews).
 
 ## How it works
 
 ### Map viewer
 
-The viewer renders a published release from two checksum-verified row-run streams. The Cloudflare Worker serves the viewer and streams from the `worldatlas` R2 bucket. [Website guide](web/README.md) · [Map viewer](web/viewer/README.md)
+Use the [viewer guide](web/viewer/README.md) for map controls and rendering. The [website guide](web/README.md) covers public routes and deployment.
 
 ### Entity registry
 
-The [initial schema](database/schema.sql) defines stable entity IDs and colors, editable names and parent relationships, and the bindings from map category codes to entities. Each build freezes the working records before computation.
-
-Apply the [initial schema](database/schema.sql) only to an empty PostgreSQL database with `pg_jsonschema` available. The working database is already initialized. The [database guide](database/README.md) covers existing-database upgrades and native test setup. Run the [database tests](database/tests) with `python .github/scripts/run_tests.py --suite database`.
+The [database guide](database/README.md) covers schema setup, upgrades, branch access and how geographic records fit together.
 
 ## Code and tests
 
 ### Viewer tools and tests
 
-The website guide lists the Node and browser test commands. The viewer guide explains what the browser tests cover. [Website tests](web/README.md#code-and-tests) · [Viewer tests](web/viewer/README.md#code-and-tests)
+[Run the Node and browser tests](web/README.md#code-and-tests) or check [which viewer interactions they cover](web/viewer/README.md#code-and-tests).
 
 ### Python checks
 
-From the project Python environment, run the same formatting, type and coverage checks as Linux CI. Set up local PostgreSQL first. [Database test setup](database/README.md#tests)
+Before running the Python checks, [set up local PostgreSQL](database/README.md#tests) and install the Node.js version in [`.node-version`](.node-version). Pyright runs through `npx`.
+
+From the project Python environment, run the same formatting, type and coverage checks as Linux CI.
 
 ```bash
 python -m pip install -e '.[checks]'
@@ -108,10 +82,4 @@ Coverage includes production Python lines and branches across the test subproces
 
 ### Continuous integration
 
-[Checks](.github/workflows/ci.yml) runs every fast automated suite on each PR update and on manual runs:
-
-- Python source-import, map-building, release and SQL database suites concurrently on macOS and Linux.
-- Production Python formatting, docstrings, annotations, and type checks alongside the Linux test suites, which enforce 100% line and branch coverage.
-- Node and Chromium browser tests on Linux.
-
-CI tests a regular installation, including its SQL and configuration resources. macOS and Linux both run the Python and database suites against native PostgreSQL. Each database-using suite has its own disposable database on one temporary server per OS job. CI caches installed environments and the native macOS extension, uses local fixtures, and needs no cloud credentials. The website job uses Chrome already installed on GitHub's runner and runs alongside the Python jobs. Its Node and browser suites also run concurrently. New pushes cancel superseded runs. Documentation-only updates also run the checks. Full-size map builds and geographic review remain separate.
+The [Checks workflow](.github/workflows/ci.yml) runs on PR updates, including documentation changes, and on manual runs. It checks a regular package installation with its SQL and configuration files. Linux and macOS run the Python and database suites. Linux also checks formatting, typing and coverage and runs the website tests. CI uses local fixtures and needs no cloud credentials. Full-size map builds and geographic review remain separate.
