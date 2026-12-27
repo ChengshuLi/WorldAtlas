@@ -24,7 +24,9 @@ The map compiler's [rule requirements](../src/worldatlas/map_build/division/cont
 python -m worldatlas.map_build.division.database_contracts database/schema/geographic_rule_contracts.sql
 ```
 
-For an existing database, back up its data, rehearse the transition locally, then apply the tested change in one transaction. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
+After a schema or validator change merges, Main applies and verifies the upgrade on Neon `main` and every [active worker branch](#geography-worker-access). Geography workers cannot update the schema with their restricted logins.
+
+Back up each database and rehearse the upgrade locally before applying it in one transaction per branch. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
 
 ### Geography worker access
 
