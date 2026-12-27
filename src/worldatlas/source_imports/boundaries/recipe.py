@@ -6,14 +6,14 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_imports.boundaries.sources import SourcePoint
+from worldatlas.source_imports.boundaries.sources import GridReference, SourcePoint
 
 
 class DivideCorner(TypedDict, closed=True):
-    """Select the divide corner closest to a reviewed source point."""
+    """Select the divide corner closest to a hint or source point."""
 
     nearest_divide: NonEmptyText
-    near: SourcePoint
+    near: GridReference
 
 
 type BoundaryPoint = SourcePoint | DivideCorner

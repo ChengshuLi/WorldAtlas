@@ -16,7 +16,7 @@ For a route that follows a coast, a drainage divide and a river, name the divide
 [{"line": "coast"}, {"divide": "ridge"}, {"line": "river"}]
 ```
 
-The assembler trims each section at its selected endpoints, checks the finished line and saves the required [section measurements](../../../../database/README.md#source-features) alongside the geometry. Review uses those measurements directly from the frozen selection.
+The assembler trims each section at its selected endpoints, checks the finished line and saves the [section measurements](../../../../database/README.md#source-features) alongside the geometry. Review uses those measurements directly from the frozen selection.
 
 ## How it works
 
@@ -31,7 +31,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
 | `sections` | Ordered lines, terrain divides, flow paths or [approved geodesic connectors](#connectors). All named lines use the same section and join settings, including grouped basin edges and contours. |
 | `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
-| `start`, `end` | Select a source vertex, OSM node, intersection or divide corner. See [endpoints](#endpoints) for replay of saved `point` coordinates. |
+| `start`, `end` | Select an [endpoint](#endpoints) from a source vertex, OSM node, intersection or divide corner. |
 | `terrains` (optional) | Elevation files, height conversion, crop domains, drainage definition and pairs of groups to separate. |
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
@@ -106,9 +106,9 @@ Set `longitude_origin` to `-180` for a standard world grid or `0` to trace an oc
 
 To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. The names can refer to source lines or calculated terrain divides. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
 
-Use `nearest_divide` to start or end at the divide corner nearest a source point, for example `{"nearest_divide": "TERRAIN_NAME", "near": {"line": "ridge", "vertex": 3}}`. The importer retains the corner’s grid-edge identity for routing.
+Use `nearest_divide` to start or end at the divide corner nearest a coordinate hint or source point, for example `{"nearest_divide": "TERRAIN_NAME", "near": {"line": "ridge", "vertex": 3}}`. The importer retains the corner’s grid-edge identity for routing.
 
-For new work, select endpoints from the source. When replaying a saved explicit `point` endpoint, the assembler trims the source line at its nearest position and retains the supplied coordinate.
+A coordinate hint can choose a corner or crossing. The selected geometry supplies the endpoint. For a crossing, name the section being trimmed in `intersection`. A node or vertex selected from another source must lie on the section. The assembler rejects gaps instead of moving the section to meet an unrelated endpoint.
 
 #### Connectors
 

@@ -7,6 +7,7 @@ from shapely.geometry import LineString
 
 from worldatlas.source_imports.boundaries.assembly import (
     Join,
+    Section,
     assemble_boundary_line,
     choose_intersection_join,
 )
@@ -183,7 +184,10 @@ class BoundaryTests(unittest.TestCase):
         before = LineString([(-.01, -.01), (0., 0.), (0., .01)])
         after = LineString([(.02, -.01), (.02, 0.), (.03, .01)])
         joins = [choose_intersection_join(before, graph, (0., 0.)), choose_intersection_join(graph, after, (.02, 0.))]
-        geometry, _ = assemble_boundary_line([before, graph, after], joins, (-.01, -.01), (.03, .01))
+        geometry = assemble_boundary_line(
+            [Section(before), Section(graph), Section(after)], joins,
+            Join((-.01, -.01)), Join((.03, .01)), -180,
+        ).geometry
         self.assertEqual(geometry['coordinates'][0], [-.01, -.01])
         self.assertEqual(geometry['coordinates'][-1], [.03, .01])
         self.assertEqual(geometry['coordinates'].count([0., 0.]), 1)

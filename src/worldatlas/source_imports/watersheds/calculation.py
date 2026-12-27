@@ -19,7 +19,7 @@ from worldatlas.source_imports.boundaries.recipe import (
 )
 from worldatlas.source_imports.boundaries.sources import (
     FileSelection,
-    SourcePoint,
+    GridReference,
     Sources,
 )
 from worldatlas.source_imports.watersheds.basins import Basins, OutletCoverage
@@ -62,7 +62,7 @@ Bounds = tuple[float, float, float, float]
 class ClosedSink(TypedDict, closed=True):
     """Stop flow at a reviewed inland location and label its destination."""
 
-    point: SourcePoint
+    point: GridReference
     group: int | NonEmptyText
 
 
@@ -689,7 +689,7 @@ def _build_terrain_divide(
         )
     divide, domain_reports, relevant_ways = Divide(), [], set()
     sinks = [
-        (sources.resolve_recipe_point(sink['point'], lines), int(sink['group']))
+        (sources.resolve_grid_reference(sink['point'], lines), int(sink['group']))
         for sink in settings.get('closed_sinks', [])
     ]
     if any(group < 0 for _, group in sinks):

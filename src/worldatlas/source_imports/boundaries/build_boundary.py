@@ -1,19 +1,18 @@
 """Assemble published and calculated boundary sections and save their measurements."""
 
-import hashlib
 import platform
 import time
 from collections.abc import Mapping, Sequence
 from importlib.metadata import version
 from itertools import pairwise
 from pathlib import Path
-from typing import NotRequired, cast
+from typing import NotRequired
 
 import pyproj
 import shapely
 from osgeo import gdal, osr
 from pyproj import datadir
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.wgs84 import (
@@ -21,15 +20,19 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     longitude_in_range,
 )
-from worldatlas.shared.files import JSONValue
+from worldatlas.shared.files import JSONValue, sha256_file
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
+    AssembledLine,
     BoundaryGeometry,
     Join,
+    Section,
     WaypointConnection,
+    Waypoints,
     assemble_boundary_line,
     choose_intersection_join,
     continuous_longitudes,
+    point_on_grid,
 )
 from worldatlas.source_imports.boundaries.recipe import (
     BoundaryPoint,
@@ -116,8 +119,6 @@ def runtime_versions() -> BoundaryRuntime:
         Versions of the Python and native libraries and the PROJ database checksum.
     """
     database = Path(datadir.get_data_dir()) / 'proj.db'
-    with database.open('rb') as stream:
-        database_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
     return {
         'python': platform.python_version(),
         'packages': {
@@ -147,7 +148,7 @@ def runtime_versions() -> BoundaryRuntime:
             )
         ),
         'shapely_geos': shapely.geos_version_string,
-        'proj_database_sha256': database_sha256,
+        'proj_database_sha256': sha256_file(database),
     }
 
 
@@ -185,6 +186,10 @@ def construct_boundary(
     Raises:
         ValueError: The evidence or recipe does not produce a valid connected boundary.
     """
+    if len(joins) != len(sections) - 1:
+        raise ValueError(
+            'one geographic join selection is required between adjacent sections'
+        )
     started = time.monotonic()
     sources = Sources(files)
     lines = sources.read_source_lines(line_selections)
@@ -202,7 +207,7 @@ def construct_boundary(
         details['terrain'] = watersheds.terrain
         details['connections'].update(watersheds.connections)
     phase = time.monotonic()
-    geometry, followed_sources, chosen_joins = _assemble_sections(
+    assembled, chosen_joins, connectors = _assemble_sections(
         sources,
         lines,
         watersheds.divides if watersheds else {},
@@ -211,11 +216,14 @@ def construct_boundary(
         joins,
         start,
         end,
-        details,
     )
+    geometry = assembled.geometry
+    details['connections'].update(assembled.connections)
+    if connectors:
+        details['connectors'] = connectors
     river_checks = (
         watersheds.check_crossings(
-            LineString(geometry['coordinates']), followed_sources
+            LineString(geometry['coordinates']), assembled.followed_sources
         )
         if watersheds
         else []
@@ -241,8 +249,7 @@ def _assemble_sections(
     joins: Sequence[JoinSelection],
     start: BoundaryPoint,
     end: BoundaryPoint,
-    report: BoundaryDetails,
-) -> tuple[BoundaryGeometry, list[LineString], list[Join]]:
+) -> tuple[AssembledLine, list[Join], dict[str, ConnectorReport]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
     Args:
@@ -254,87 +261,73 @@ def _assemble_sections(
         joins: One coordinate hint per adjacent pair of sections.
         start: Selection for the first boundary point.
         end: Selection for the last boundary point.
-        report: Report holding stream-head details and receiving geodesic details.
 
     Returns:
-        The joined GeoJSON line, stretches that follow a source line, and
-        chosen joins in section order.
+        The assembled line, selected joins and geodesic connector measurements.
 
     Raises:
         ValueError: The selected sections cannot form one boundary.
     """
     lines_and_divides: dict[str, LineString | Divide] = {**divides, **lines}
 
-    def resolve_section_point(
-        specification: BoundaryPoint, *, retain_join: bool = False
-    ) -> Join | tuple[float, ...]:
-        """Find the point at which to start or end a boundary section.
+    def resolve_section_point(specification: BoundaryPoint) -> Join:
+        """Locate an endpoint and retain any divide edge needed for routing.
 
         Args:
-            specification: Source point, line or divide intersection, or nearest
-                divide corner.
-            retain_join: Keep the edge needed to route along the divide.
+            specification: Source selection or divide corner.
 
         Returns:
-            (longitude, latitude), or a Join with the supporting divide edge.
+            A coordinate and any supporting divide edges.
         """
         if 'nearest_divide' in specification:
-            target = sources.resolve_recipe_point(specification['near'], lines)
-            join = divides[specification['nearest_divide']].join_at_nearest_corner(
+            target = sources.resolve_grid_reference(specification['near'], lines)
+            return divides[specification['nearest_divide']].join_at_nearest_corner(
                 target
             )
-        elif 'intersection' in specification and any(
+        if 'intersection' in specification and any(
             name not in lines for name in specification['intersection']
         ):
-            # Keep the divide edge with the endpoint so it can split that edge.
             first, second = specification['intersection']
-            join = choose_intersection_join(
+            return choose_intersection_join(
                 lines_and_divides[first],
                 lines_and_divides[second],
                 specification['near'],
             )
-        else:
-            return sources.resolve_recipe_point(specification, lines)
-        # A connector needs only the coordinate. Routing along the divide
-        # also needs to know which edge contains it.
-        return join if retain_join else join.point
+        return Join(sources.resolve_recipe_point(specification, lines))
 
-    section_lines, waypoints, arc_points = [], {}, {}
+    resolved: list[Section] = []
+    connectors: dict[str, ConnectorReport] = {}
     for index, section in enumerate(sections):
         if 'line' in section:
-            section_lines.append(lines[section['line']])
-            if 'arc_through' in section:
-                arc_points[index] = section['arc_through']
-        elif 'divide' in section:
-            section_lines.append(divides[section['divide']])
-            if 'via' in section and section['via']:
-                waypoints[index] = {
-                    'points': [
-                        sources.resolve_recipe_point(p, lines) for p in section['via']
-                    ],
-                    'max_step_m': section['max_step_m'],
-                }
-        elif 'flow' in section:
-            section_lines.append(connections[index])
-        elif 'geodesic' in section:
-            choice = section['geodesic']
-            first = cast(tuple[float, float], resolve_section_point(choice['start']))
-            last = cast(tuple[float, float], resolve_section_point(choice['end']))
-            section_lines.append(
-                LineString(geodesic(first, last, choice['max_step_m']))
+            name = section['line']
+            resolved.append(
+                Section(
+                    lines[name], source=name, arc_through=section.get('arc_through')
+                )
             )
-            report.setdefault('connectors', {})[str(index)] = {
+        elif 'divide' in section:
+            via = None
+            if 'via' in section and section['via']:
+                via = Waypoints(
+                    [sources.resolve_recipe_point(p, lines) for p in section['via']],
+                    section['max_step_m'],
+                )
+            resolved.append(Section(divides[section['divide']], waypoints=via))
+        elif 'flow' in section:
+            resolved.append(Section(connections[index]))
+        else:
+            choice = section['geodesic']
+            first = resolve_section_point(choice['start']).point
+            last = resolve_section_point(choice['end']).point
+            resolved.append(
+                Section(LineString(geodesic(first, last, choice['max_step_m'])))
+            )
+            connectors[str(index)] = {
                 'start': list(first),
                 'end': list(last),
                 'length_m': geodesic_distance(first, last),
             }
-        else:
-            raise ValueError('unknown boundary section type')
-    if len(joins) != len(section_lines) - 1:
-        raise ValueError(
-            'one geographic join selection is required between adjacent sections'
-        )
-    continuous, longitude_origin = continuous_longitudes(section_lines)
+    continuous, longitude_origin = continuous_longitudes([s.path for s in resolved])
     if longitude_origin == 0 and divides:
         raise ValueError('terrain drainage checks require signed longitudes')
     # Turn each nearby hint into a real intersection before trimming the lines.
@@ -342,20 +335,46 @@ def _assemble_sections(
         choose_intersection_join(a, b, choice['near'])
         for (a, b), choice in zip(pairwise(continuous), joins, strict=True)
     ]
-    geometry, followed_sources = assemble_boundary_line(
-        continuous,
+    for selected, path in zip(resolved, continuous, strict=True):
+        selected.path = path
+
+    def endpoint(specification: BoundaryPoint, selected: Section) -> Join:
+        """Require an independently selected endpoint to lie on the path it cuts.
+
+        Args:
+            specification: Selection for the first or last boundary point.
+            selected: Section being trimmed on the common longitude grid.
+
+        Returns:
+            The original endpoint with any supporting divide edges.
+
+        Raises:
+            ValueError: The point would create a segment outside the selected path.
+        """
+        join = resolve_section_point(specification)
+        path = selected.path
+        # GEOS can round an intersection off its input line. The intersection
+        # itself establishes membership when that line supplied the crossing.
+        if isinstance(path, LineString) and not (
+            ('line' in specification and specification['line'] == selected.source)
+            or (
+                'intersection' in specification
+                and selected.source in specification['intersection']
+            )
+        ):
+            point = point_on_grid(join.point, path, longitude_origin)
+            if not path.covers(Point(point)):
+                raise ValueError('boundary endpoint is not on its selected section')
+        return join
+
+    assembled = assemble_boundary_line(
+        resolved,
         chosen_joins,
-        resolve_section_point(start, retain_join=True),
-        resolve_section_point(end, retain_join=True),
-        waypoints=waypoints,
-        arc_points=arc_points,
-        connections=report['connections'],
-        longitude_origin=longitude_origin,
-        source_sections={
-            index for index, section in enumerate(sections) if 'line' in section
-        },
+        endpoint(start, resolved[0]),
+        endpoint(end, resolved[-1]),
+        longitude_origin,
     )
-    return geometry, followed_sources, chosen_joins
+    return assembled, chosen_joins, connectors
 
 
 def section_breaks(
@@ -470,11 +489,13 @@ def assembled_boundary(
     versions = runtime_versions()
     started = time.monotonic()
     # Save only after the complete line passes the drainage and crossing checks.
-    feature: Feature = {"feature_id": feature_id, "geometry": geometry}
-    if report['joins'] or report['connections']:
-        feature['section_breaks'] = section_breaks(
+    feature: Feature = {
+        "feature_id": feature_id,
+        "geometry": geometry,
+        "section_breaks": section_breaks(
             geometry, report, runtime.arguments, checksums
-        )
+        ),
+    }
     save_features(runtime, [feature])
     staging_seconds = acquisition['source_staging_seconds']
     download_seconds = acquisition.get('download_seconds', 0.0)

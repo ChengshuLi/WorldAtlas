@@ -32,11 +32,11 @@ ARGUMENTS = {
     "assembled_boundary": dict(
         feature_id="boundary",
         sources={"terrain": "raw"},
-        lines={},
-        sections=[],
+        lines={"ridge": {"source": "terrain", "geojson_feature": 0}},
+        sections=[{"line": "ridge"}],
         joins=[],
-        start={"point": [0, 0]},
-        end={"point": [1, 1]},
+        start={"line": "ridge", "vertex": 0},
+        end={"line": "ridge", "vertex": 1},
     ),
     "selected_vector_features": dict(
         source_id="raw",

@@ -143,12 +143,6 @@ SourceLine = (
 )
 
 
-class CoordinatePoint(TypedDict, closed=True):
-    """Supply an explicit WGS84 longitude and latitude."""
-
-    point: Position
-
-
 class OsmNodePoint(TypedDict, closed=True):
     """Select a node in one OSM source."""
 
@@ -170,7 +164,9 @@ class IntersectionPoint(TypedDict, closed=True):
     near: Position
 
 
-type SourcePoint = CoordinatePoint | OsmNodePoint | LineVertexPoint | IntersectionPoint
+type SourcePoint = OsmNodePoint | LineVertexPoint | IntersectionPoint
+# Grid lookups can use a hint. Only a source selection can supply a boundary vertex.
+type GridReference = Position | SourcePoint
 
 
 def _polygon_ring_arc(
@@ -434,27 +430,40 @@ class Sources:
             )
         return self.networks[key]
 
+    def resolve_grid_reference(
+        self, reference: GridReference, lines: Mapping[str, LineString]
+    ) -> tuple[float, float]:
+        """Locate a terrain cell or corner using a hint or a source point.
+
+        Args:
+            reference: WGS84 coordinate hint or named point selection.
+            lines: Source lines available to the selection.
+
+        Returns:
+            Longitude and latitude used to select a grid location.
+        """
+        if isinstance(reference, dict):
+            return self.resolve_recipe_point(reference, lines)
+        longitude, latitude = reference
+        return longitude, latitude
+
     def resolve_recipe_point(
         self, specification: SourcePoint, lines: Mapping[str, LineString]
     ) -> tuple[float, float]:
         """Find the longitude and latitude of a point named in the recipe.
 
         Args:
-            specification: Literal coordinates, an OSM node, a named line and
-                zero-based vertex index, or an intersection of two lines.
+            specification: An OSM node, a named line and zero-based vertex
+                index, or an intersection of two lines.
             lines: Resolved lines by recipe name, before boundary clipping.
 
         Returns:
             The selected longitude and latitude in degrees.
 
         Raises:
-            ValueError: The selection is unsupported, a PBF point is missing,
-                duplicated, or invalid, a vertex reference is invalid, or the
-                selected lines never meet.
+            ValueError: A PBF point is missing, duplicated, or invalid, a vertex
+                reference is invalid, or the selected lines never meet.
         """
-        if 'point' in specification:
-            longitude, latitude = specification['point']
-            return longitude, latitude
         if 'vertex' in specification:
             name = specification['line']
             line = lines.get(name)
@@ -477,16 +486,14 @@ class Sources:
             if key not in self.points:
                 self.points[key] = _read_pbf_node(path, int(node))
             return self.points[key]
-        if 'intersection' in specification:
-            first, second = specification['intersection']
-            # When a river meets a coastline twice, near tells us which
-            # of the two meeting points the recipe intends to use.
-            (left, right), _ = continuous_longitudes((lines[first], lines[second]))
-            longitude, latitude = choose_intersection_join(
-                left, right, specification['near']
-            ).point
-            return longitude_in_range(longitude, -180), latitude
-        raise ValueError('unknown source point selection')
+        first, second = specification['intersection']
+        # When a river meets a coastline twice, near tells us which
+        # of the two meeting points the recipe intends to use.
+        (left, right), _ = continuous_longitudes((lines[first], lines[second]))
+        longitude, latitude = choose_intersection_join(
+            left, right, specification['near']
+        ).point
+        return longitude_in_range(longitude, -180), latitude
 
     def read_source_lines(
         self, selections: Mapping[str, SourceLine]

@@ -174,11 +174,11 @@ class SourceGeometryTests(unittest.TestCase):
             },
             sections=[{'line': 'ridge'}, {'line': 'river'}],
             joins=[{'near': (1.4, 0.1)}],
-            start={'point': (0.5, 0.0)},
-            end={'point': (1.5, 1.0)},
+            start={'line': 'ridge', 'vertex': 0},
+            end={'line': 'river', 'vertex': 1},
         )
         self.assertEqual(geometry['coordinates'], [
-            [.5, 0.], [1.0000000000000002, 0.], [1.5, 0.], [1.5, 1.],
+            [0., 0.], [1.0000000000000002, 0.], [1.5, 0.], [1.5, 1.],
         ])
         self.assertEqual(report['joins'], [[1.5, 0.]])
 
@@ -241,7 +241,7 @@ class SourceGeometryTests(unittest.TestCase):
     def test_boundary_recipe_selects_an_arc_of_a_vector_polygon(self):
         path = self.root / 'area.geojson'
         path.write_text(json.dumps({'type': 'Polygon', 'coordinates': [
-            [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+            [[0, 0], [1, 0], [2, 0], [2, 2], [1, 2], [0, 2], [0, 0]]
         ]}))
         geometry, _ = construct_boundary(
             {'provider': path},
@@ -251,8 +251,8 @@ class SourceGeometryTests(unittest.TestCase):
             }},
             sections=[{'line': 'rim', 'arc_through': (0., 1.)}],
             joins=[],
-            start={'point': (1., 0.)},
-            end={'point': (1., 2.)},
+            start={'line': 'rim', 'vertex': 1},
+            end={'line': 'rim', 'vertex': 4},
         )
         self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
 
@@ -355,7 +355,7 @@ class SourceGeometryTests(unittest.TestCase):
                 sections=[{'line': 'edge'}, {'line': 'exit'}],
                 joins=[{'near': (1., 1.7)}],
                 start={'intersection': ('entry', 'edge'), 'near': (1., .2)},
-                end={'point': (2., 1.75)},
+                end={'line': 'exit', 'vertex': 1},
             )
         read.assert_called_once()
         self.assertEqual(report['joins'], [[1., 1.75]])
@@ -393,7 +393,7 @@ class SourceGeometryTests(unittest.TestCase):
             [
                 [[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]],
                 [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
-                [[4, 2], [6, 2], [6, 4], [4, 4], [4, 2]],
+                [[4, 2], [5, 2], [6, 2], [6, 4], [5, 4], [4, 4], [4, 2]],
             ],
         ]}))
         selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
@@ -403,8 +403,8 @@ class SourceGeometryTests(unittest.TestCase):
             line_selections={'shore': selection},
             sections=[{'line': 'shore', 'arc_through': (4., 3.)}],
             joins=[],
-            start={'point': (5., 2.)},
-            end={'point': (5., 4.)},
+            start={'line': 'shore', 'vertex': 1},
+            end={'line': 'shore', 'vertex': 4},
         )
         self.assertEqual(geometry['coordinates'], [[5., 2.], [4., 2.], [4., 4.], [5., 4.]])
         first_ring = read_line(Sources({'provider': path}), dict(selection, interior_ring=0))
@@ -482,8 +482,6 @@ class SourceGeometryTests(unittest.TestCase):
                         '<member type="way" ref="20" role="main_stream"/></relation></osm>')
         sources = Sources({'river': path})
         self.assertEqual(sources.resolve_recipe_point({'source': 'river', 'node': 1}, {}), (1., 0.))
-        with self.assertRaisesRegex(ValueError, 'unknown source point selection'):
-            sources.resolve_recipe_point({}, {})
         self.assertEqual(list(read_line(sources, {'source': 'river', 'way': 10}).coords),
                          [(1., 0.), (2., 0.)])
         selection = {'source': 'river', 'relation': 30, 'role': 'main_stream'}

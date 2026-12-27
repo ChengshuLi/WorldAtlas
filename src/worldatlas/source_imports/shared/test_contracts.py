@@ -152,7 +152,10 @@ class DatabaseContractTests(unittest.TestCase):
         cases = (
             {"lines": {"river": {"source": "raw", "geojson_feature": -1}}},
             {"lines": {"river": {"source": "raw", "ways": 42}}},
-            {"start": {"point": [0, 0], "coords": [0, 0]}},
+            {"start": {"point": [0, 0]}},
+            {"end": {"nearest_divide": "ridge", "near": {"point": [1, 1]}}},
+            {"sections": [{"unknown": "ridge"}]},
+            {"sections": [{"divide": "ridge", "via": [{"point": [1, 1]}], "max_step_m": 10}]},
         )
         for changes in cases:
             with self.subTest(changes=changes), self.assertRaises(psycopg.errors.CheckViolation):

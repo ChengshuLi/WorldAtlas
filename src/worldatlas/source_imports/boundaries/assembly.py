@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any, Literal, TypedDict, cast
+from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 import numpy as np
 from shapely import get_coordinates, linestrings, remove_repeated_points
@@ -28,10 +28,7 @@ from worldatlas.geodesy.wgs84 import (
 )
 
 if TYPE_CHECKING:
-    from worldatlas.source_imports.watersheds.boundary import (
-        Divide,
-        StreamHeadConnection,
-    )
+    from worldatlas.source_imports.watersheds.boundary import Divide
 
 
 @dataclass
@@ -46,11 +43,13 @@ class Join:
         edges: Optional mapping from each participating divide to its edge ID.
     """
 
-    point: tuple[float, ...]
-    edges: dict = field(default_factory=dict)
+    point: tuple[float, float]
+    edges: dict[Divide, tuple[tuple[int, int], tuple[int, int]]] = field(
+        default_factory=dict
+    )
 
 
-def _join_candidate_points(geometry: BaseGeometry) -> list[tuple[float, ...]]:
+def _join_candidate_points(geometry: BaseGeometry) -> list[tuple[float, float]]:
     """Collect possible meeting points from an intersection.
 
     Args:
@@ -62,9 +61,11 @@ def _join_candidate_points(geometry: BaseGeometry) -> list[tuple[float, ...]]:
     if geometry.is_empty:
         return []
     if geometry.geom_type == 'Point':
-        return [tuple(geometry.coords[0])]
+        x, y = geometry.coords[0]
+        return [(x, y)]
     if geometry.geom_type == 'LineString':
-        return [tuple(geometry.coords[0]), tuple(geometry.coords[-1])]
+        start, end = geometry.coords[0], geometry.coords[-1]
+        return [(x, y) for x, y in (start, end)]
     return [
         point
         for part in cast(BaseMultipartGeometry, geometry).geoms
@@ -398,7 +399,7 @@ def _lines_on_grid(
     return aligned
 
 
-def _point_on_grid(
+def point_on_grid(
     point: Sequence[float], section: LineString | Divide, origin: LongitudeOrigin
 ) -> tuple[float, float]:
     """Use the same representation of a meridian as the line being trimmed.
@@ -424,8 +425,8 @@ def _point_on_grid(
 
 def _split_dateline(
     points: list[list[float]],
-    start: Sequence[float] | Join,
-    end: Sequence[float] | Join,
+    start: Join,
+    end: Join,
 ) -> BoundaryGeometry:
     """Return a line traced in 0–360 degrees as standard WGS84 GeoJSON.
 
@@ -441,25 +442,45 @@ def _split_dateline(
     # A 360° round trip can change the last digit and break an exact join.
     # At ±180° the adjoining line part determines which sign to keep.
     for source, saved in ((start, parts[0][0]), (end, parts[-1][-1])):
-        if not isinstance(source, Join) and -180 < source[0] < 0:
-            saved[0] = source[0]
+        if -180 < source.point[0] < 0:
+            saved[0] = source.point[0]
     if len(parts) == 1:
         return {'type': 'LineString', 'coordinates': parts[0]}
     return {'type': 'MultiLineString', 'coordinates': parts}
 
 
+class Waypoints(NamedTuple):
+    """Locate the source points and sampling interval for a divide detour."""
+
+    points: list[tuple[float, float]]
+    max_step_m: float
+
+
+@dataclass
+class Section:
+    """Keep a resolved path with its source name, ring hint or divide waypoints."""
+
+    path: LineString | Divide
+    source: str | None = None
+    arc_through: Sequence[float] | None = None
+    waypoints: Waypoints | None = None
+
+
+class AssembledLine(NamedTuple):
+    """Return the finished geometry, followed source lines and divide detours."""
+
+    geometry: BoundaryGeometry
+    followed_sources: list[LineString]
+    connections: dict[str, WaypointConnection]
+
+
 def assemble_boundary_line(
-    sections: Sequence[LineString | Divide],
+    sections: Sequence[Section],
     joins: Sequence[Join],
-    start: Sequence[float] | Join,
-    end: Sequence[float] | Join,
-    *,
-    waypoints: dict[int, dict[str, Any]] | None = None,
-    arc_points: Mapping[int, Sequence[float]] | None = None,
-    connections: dict[str, StreamHeadConnection | WaypointConnection] | None = None,
-    source_sections: Collection[int] = (),
-    longitude_origin: LongitudeOrigin = -180,
-) -> tuple[BoundaryGeometry, list[LineString]]:
+    start: Join,
+    end: Join,
+    longitude_origin: LongitudeOrigin,
+) -> AssembledLine:
     """Trim each section at its joins and put the pieces together.
 
     If the source line is A–B–C–D and the joins are B and C, keep B–C.
@@ -469,45 +490,38 @@ def assemble_boundary_line(
     Args:
         sections: Ordered source lines, connectors, or divide graphs.
         joins: One resolved join for each consecutive pair of sections.
-        start: First point, supplied as coordinates or a resolved join.
-        end: Last point, supplied as coordinates or a resolved join.
-        waypoints: Points to include and connector spacing for each selected section.
-        arc_points: Position hints for choosing between two arcs of closed lines,
-            keyed by section index.
-        connections: Optional report. Add the waypoint attachment points and lengths.
-        source_sections: Indices of sections that deliberately follow a source line.
+        start: First endpoint before shifting to the working grid.
+        end: Last endpoint before shifting to the working grid.
         longitude_origin: Western edge of the continuous longitude grid in degrees.
 
     Returns:
-        The completed WGS84 boundary and trimmed sections in the working grid.
+        The WGS84 boundary, trimmed source lines and waypoint measurements.
 
     Raises:
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
-    if not sections or len(joins) != len(sections) - 1:
-        raise ValueError('one join is required between each pair of sections')
-    # Interior joins were computed on this grid. Endpoints can come from
-    # a different pair of source lines or a named vertex on another grid.
+    # Interior joins already use the working grid. Preserve the original
+    # endpoints for exact signed longitudes after splitting at the date line.
     ends = [
-        start
-        if isinstance(start, Join)
-        else Join(_point_on_grid(start, sections[0], longitude_origin)),
+        Join(
+            point_on_grid(start.point, sections[0].path, longitude_origin), start.edges
+        ),
         *joins,
-        end
-        if isinstance(end, Join)
-        else Join(_point_on_grid(end, sections[-1], longitude_origin)),
+        Join(point_on_grid(end.point, sections[-1].path, longitude_origin), end.edges),
     ]
     coordinates, followed_sources = [], []
-    for index, section in enumerate(sections):
+    connections: dict[str, WaypointConnection] = {}
+    for index, selected in enumerate(sections):
+        section = selected.path
         first, last = ends[index], ends[index + 1]
         if not isinstance(section, LineString):
             cut = section.shortest_divide_path(first, last)
         else:
             start_distance = section.project(Point(first.point))
             end_distance = section.project(Point(last.point))
-            through = arc_points.get(index) if arc_points else None
+            through = selected.arc_through
             if through is not None:
-                through = _point_on_grid(through, section, longitude_origin)
+                through = point_on_grid(through, section, longitude_origin)
             cut = (
                 substring(section, start_distance, end_distance)
                 if through is None
@@ -517,17 +531,15 @@ def assemble_boundary_line(
             )
         if cut.geom_type != 'LineString' or cut.is_empty:
             raise ValueError('boundary section has coincident or invalid joins')
-        if waypoints and index in waypoints:
-            choice = waypoints[index]
+        if selected.waypoints:
             cut, receipts = route_line_through_waypoints(
-                cast(LineString, cut), choice['points'], choice['max_step_m']
+                cast(LineString, cut), *selected.waypoints
             )
-            if connections is not None:
-                connections[str(index)] = {'waypoints': receipts}
+            connections[str(index)] = {'waypoints': receipts}
         points = list(cut.coords)
         points[0], points[-1] = first.point, last.point
         coordinates.extend(points)
-        if index in source_sections:
+        if selected.source is not None:
             followed_sources.append(LineString(points))
     # Both sections contribute the same shared point. Keep it once.
     line = remove_repeated_points(LineString(coordinates), tolerance=0)
@@ -544,6 +556,9 @@ def assemble_boundary_line(
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
-    if longitude_origin == 0:
-        return _split_dateline(values.tolist(), start, end), followed_sources
-    return {'type': 'LineString', 'coordinates': values.tolist()}, followed_sources
+    geometry: BoundaryGeometry = (
+        _split_dateline(values.tolist(), start, end)
+        if longitude_origin == 0
+        else {'type': 'LineString', 'coordinates': values.tolist()}
+    )
+    return AssembledLine(geometry, followed_sources, connections)

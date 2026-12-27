@@ -200,7 +200,8 @@ class SelectionTests(unittest.TestCase):
             lines={k: dict(source="raw", geojson_feature=i)
                    for i, k in enumerate(("first", "last"))},
             sections=[dict(line="first"), dict(line="last")],
-            joins=[dict(near=[2, 2])], start=dict(point=[1, 1]), end=dict(point=[3, 3]),
+            joins=[dict(near=[2, 2])],
+            start=dict(line="first", vertex=0), end=dict(line="last", vertex=1),
         )
         # Deliberately stale review data. Map compilation only uses the line.
         breaks = dict(after_edges=[9], connector_m={}, sha256="0" * 64)
