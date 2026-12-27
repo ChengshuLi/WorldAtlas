@@ -931,12 +931,11 @@ class LandFacesTests(TestCase):
                 owned.crop(88, 120, 136).tolist(), [0] * 5 + [11] * 3 + [12] * 8
             )
 
-    def test_dry_components_use_inland_water_and_reuse_pins_the_cut_surface(self):
+    def test_dry_components_use_inland_water(self):
 
         import pyarrow as pa
         import pyarrow.parquet as pq
 
-        from worldatlas.map_build.division.hierarchy import parent_division_reuse_inputs
         from worldatlas.shared import r2
 
         root = self.root
@@ -1000,21 +999,6 @@ class LandFacesTests(TestCase):
             rule['features'] = dict(
                 scope_component=[self.left, self.right],
                 boundary_line=[feature(shp.LineString([(-55.5, -5), (-55.5, 7)]))],
-            )
-            args = parent_division_reuse_inputs(
-                0,
-                self.grid,
-                root / 'physical',
-                None,
-                compiled=CompiledDivision(self.context.children_by_id, [rule]),
-                files=self.context.file_checksums,
-            )
-            self.assertEqual(
-                args[0]['physical']['inland_water'], pin_file(water)['sha256']
-            )
-            self.assertEqual(
-                args[0]['physical']['landmass.zip'],
-                pin_file(root / 'components' / 'landmass.zip')['sha256'],
             )
             result = execute_rule(self.context, rule, root / 'empty', root / 'dry-cut')
             with open_grid(result['directory'], self.grid) as owned:

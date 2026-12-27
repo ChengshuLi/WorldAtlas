@@ -26,7 +26,6 @@ from worldatlas.map_build.division.contracts import (
     DivisionChild,
     DivisionReuseInputs,
     ParentDivisionDefinition,
-    cuts_landmass,
 )
 from worldatlas.map_build.division.engine import (
     OwnershipReceipt,
@@ -39,11 +38,6 @@ from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
 from worldatlas.map_build.execution.timing import TaskTiming, Timing
 from worldatlas.map_build.inputs.selection_types import GeographicSelection
-from worldatlas.map_build.physical.land_tiles import (
-    DRY_LAND_ARCHIVE,
-    LANDMASS_ARCHIVE,
-    SOURCE_INDEX,
-)
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
@@ -94,7 +88,7 @@ def read_parent_receipts(directory: Path) -> dict[str, ParentDivisionReceipt]:
 def parent_division_reuse_inputs(
     parent: int,
     grid: Grid,
-    physical: Path | str,
+    physical_inputs: dict[str, str],
     membership: Path | str | None,
     *,
     compiled: CompiledDivision,
@@ -105,7 +99,7 @@ def parent_division_reuse_inputs(
     Args:
         parent: Entity to divide.
         grid: Grid used by this parent.
-        physical: Directory with the physical row-run grid.
+        physical_inputs: Physical checksums shared by all parents.
         membership: Directory marking the parent's cells, or None for the whole
             grid.
         compiled: This parent's child entities and assembled rules.
@@ -119,31 +113,6 @@ def parent_division_reuse_inputs(
         DivisionChild(id=child_id, physical_class=child["physical_class"])
         for child_id, child in sorted(compiled.children_by_id.items())
     ]
-    physical_inputs = {
-        Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
-    }
-    roles = {role for rule in compiled.rules for role in rule["features"]}
-    uses_landmass = bool({"scope_landmass", "reference_landmass"} & roles) or any(
-        cuts_landmass(rule) for rule in compiled.rules
-    )
-    if uses_landmass or any(
-        rule["physical_class"] != "water"
-        and (rule["unit"] == "component" or "scope_component" in rule["features"])
-        for rule in compiled.rules
-    ):
-        archives = [SOURCE_INDEX, DRY_LAND_ARCHIVE]
-        if uses_landmass:
-            archives.append(LANDMASS_ARCHIVE)
-        for name in archives:
-            physical_inputs[name] = files.pin(
-                Path(physical).parent / "components" / name
-            )["sha256"]
-        # Polygon outlines can change without moving any map cell centre.
-        # A local clip or landmass cut depends on the original source pins too.
-        if parent or uses_landmass:
-            report = read_json(Path(physical).parent / "report.json")
-            physical_inputs["coastline"] = report["land_config"]["sha256"]
-            physical_inputs["inland_water"] = report["inland_water"]["sha256"]
     shared_reuse_inputs = DivisionReuseInputs(
         parent_id=parent,
         grid=vars(grid),
@@ -349,6 +318,7 @@ class ParentJob:
     compiled: CompiledDivision
     grid: Grid
     physical: Path
+    physical_inputs: dict[str, str]
     directory: Path
     ancestor_receipt: ParentDivisionReceipt | None
     previous_run_receipt: ParentDivisionReceipt | None
@@ -462,7 +432,7 @@ def divide_parent(
     shared_reuse_inputs, parent_definition = parent_division_reuse_inputs(
         job.parent_id,
         job.grid,
-        job.physical,
+        job.physical_inputs,
         membership_directory,
         compiled=job.compiled,
         files=files,
@@ -584,6 +554,7 @@ class HierarchyDivision:
         physical: Path | str,
         directory: Path | str,
         *,
+        physical_inputs: dict[str, str],
         division_workers: int,
         compiled_divisions: dict[int, CompiledDivision],
         checkpoints: Checkpoints,
@@ -598,6 +569,7 @@ class HierarchyDivision:
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
+            physical_inputs: Physical checksums shared by all parents.
             division_workers: Limit on concurrent parents, rules or tiles.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
@@ -606,6 +578,7 @@ class HierarchyDivision:
             reuse: Directory containing earlier division results.
         """
         self.geography, self.grid, self.physical = geography, grid, Path(physical)
+        self.physical_inputs = physical_inputs
         self.division_directory = Path(directory)
         self.division_directory.mkdir(exist_ok=True)
         self.division_workers = division_workers
@@ -757,6 +730,7 @@ class HierarchyDivision:
                         compiled=self.compiled_divisions[parent_id],
                         grid=self.grid,
                         physical=self.physical,
+                        physical_inputs=self.physical_inputs,
                         directory=self.division_directory / f"parent-{parent_id}",
                         ancestor_receipt=None
                         if ancestor_id is None
