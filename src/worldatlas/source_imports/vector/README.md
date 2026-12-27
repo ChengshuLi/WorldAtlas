@@ -8,7 +8,7 @@ Beyond [recipe validation](../README.md#argument-validation), the importer check
 
 ### Vector selections
 
-The construction arguments contain `source_id`, `id_field`, and `selections`. Set `id_field` to the identifying attribute, or to `@fid` for GDAL’s native feature ID. Follow the [source selection guidance](../../../../docs/geography.md#default-sources) when choosing an identifier. A single-record selection supplies the ID to look up in `source_feature_id` and the ID to save in `feature_id`. Different output IDs can select the same provider feature. Provider attributes stay in the raw file.
+Supply `source_id`, `id_field` and at least one entry in `selections`. Set `id_field` to the identifying attribute, or to `@fid` for GDAL’s native feature ID. Follow the [source selection guidance](../../../../docs/geography.md#default-sources) when choosing an identifier. A single-record selection supplies the ID to look up in `source_feature_id` and the ID to save in `feature_id`. Each output `feature_id` must be unique within the recipe. Several outputs can select the same provider feature. Provider attributes stay in the raw file.
 
 - For a ZIP, set `member` to the dataset path inside the archive. You can omit it when the archive contains exactly one `.shp` file. Set `layer` when the selected dataset contains multiple layers.
 - For GeoParquet, use a standalone `.parquet` file and a provider ID column such as `id` in Overture Base Water. The reader rejects `@fid`, `member` and `layer` for this format. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted CRS uses GeoParquet's default OGC:CRS84.
@@ -25,11 +25,11 @@ For a label point, set `"interior_point": {}` on a Polygon selection. For a Mult
 
 To identify an island enclosed by water polygons, supply `feature_id`, `enclosed_by` (the provider IDs on this layer) and `land_containing` (a longitude and latitude strictly inside the island). Include all surrounding arms and any lakes within the island. The importer combines the water polygons, finds the enclosed land containing the hint and calculates its interior point. Moving the hint within that land preserves the result. Hints in water, on a bank or in a gap open to the exterior fail.
 
-Verify the point on the physical grid. A source shoreline can be more detailed than the grid. Check which piece the point labels after the cut. A [distance reference](../../map_build/division/README.md#how-it-works) is a separate use of the point.
+Verify the point on the physical grid. A source shoreline can be more detailed than the grid. Check which piece the point labels after the cut. A [distance reference](../../map_build/division/README.md#land-selectors) is a separate use of the point.
 
 ## Code and tests
 
-[`features.py`](features.py) defines the selections, reads GDAL layers and derives labels. [`geoparquet.py`](geoparquet.py) checks spatial metadata and reads geometries only from row groups containing requested IDs. The shared source workflow verifies inputs and saves the results in one transaction.
+[`features.py`](features.py) defines the selections, reads GDAL layers and derives labels. [`geoparquet.py`](geoparquet.py) checks spatial metadata and reads geometries only from row groups containing requested IDs.
 
 [`test_features.py`](test_features.py) checks selection, archive handling, coordinate conversion, and malformed geometry. The [shared storage tests](../shared/test_storage.py) check transactional saves and preserved relationships in disposable PostgreSQL.
 
