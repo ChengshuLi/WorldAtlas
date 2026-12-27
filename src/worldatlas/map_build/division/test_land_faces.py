@@ -133,14 +133,18 @@ class LandFacesTests(TestCase):
             physical_class='land',
             unit='component',
             unassigned_only=True,
-            features=dict(reference_landmass=[self.left]),
             targets=[],
         )
-        claim = execute_rule(
-            self.context, nearest, result['directory'], root / 'nearest'
-        )
-        with open_grid(claim['directory'], self.grid) as owned:
-            self.assertEqual(owned.crop(91, 138, 139).tolist(), [12])
+        # The same western point selects only the west bank as a component.
+        # As a landmass it also includes the east bank, closer to the islet.
+        for role, owner in (("reference_component", 11), ("reference_landmass", 12)):
+            with self.subTest(role=role):
+                claim = execute_rule(
+                    self.context, dict(nearest, features={role: [self.left]}),
+                    result['directory'], root / role,
+                )
+                with open_grid(claim['directory'], self.grid) as owned:
+                    self.assertEqual(owned.crop(91, 138, 139).tolist(), [owner])
 
     def test_component_majority_uses_the_same_cut_across_a_river(self):
         # The west label reaches six of the east bank's eleven columns

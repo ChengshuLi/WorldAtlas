@@ -29,11 +29,11 @@ class BasinClaimReport(LayerReport, total=False):
 def nearest_land(
     context: ParentDivision, scope: Scope, directory: Path | str
 ) -> LayerReport:
-    """Assign land components using the shores of selected reference components.
+    """Assign land components using owned shores on selected landmasses and components.
 
     Args:
         context: Parent's land components and physical shores.
-        scope: Scope and distance reference points for the rule.
+        scope: Eligible land and the points that select reference shores.
         directory: New output directory.
 
     Returns:
@@ -46,11 +46,12 @@ def nearest_land(
     if not query_component_ids:
         # Only look up reference shores when there is a land component to assign.
         return write_layer(directory, scope.grid, ())
-    reference_component_ids: set[int] = set()
-    if landmasses := scope.rule["features"].get("reference_landmass"):
-        reference_component_ids.update(scope.components_on_landmasses(landmasses))
+    features = scope.rule["features"]
+    reference_component_ids = scope.components_on_landmasses(
+        features.get("reference_landmass", ())
+    )
     components = context.physical_component_grid("land")
-    for feature in scope.rule["features"].get("reference_component", ()):
+    for feature in features.get("reference_component", ()):
         lon, lat = feature["geometry"]["coordinates"]
         component_id = components.component_id_at_point(lon, lat)
         if component_id is None:
