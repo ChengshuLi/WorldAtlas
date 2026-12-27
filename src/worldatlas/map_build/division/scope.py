@@ -243,7 +243,9 @@ class Scope:
             cells, such as basin water that already has an owner.
         """
         for row_index in self.assignment_row_range:
-            physical_runs, eligible_runs = self._prepare_scope_row(row_index)
+            area = self._select_assignment_area_row(row_index)
+            physical_runs = self._filter_row_by_physical_class(row_index, area)
+            eligible_runs = self._apply_assignment_filters(row_index, physical_runs)
             physical_spans = nonzero_row_spans(*physical_runs)
             if not physical_spans:
                 continue
@@ -265,26 +267,18 @@ class Scope:
         Returns:
             Two uint32 arrays of exclusive run ends and 0 or 1 cell values.
         """
-        _, eligible_runs = self._prepare_scope_row(row_index)
-        return eligible_runs
-
-    def _prepare_scope_row(
-        self, row_index: int
-    ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
-        """Select the area, keep its physical class, then filter claims.
-
-        Args:
-            row_index: Global row number.
-
-        Returns:
-            (physical_runs, eligible_runs). Each contains two uint32 arrays
-            of exclusive run ends and 0 or 1 cell values.
-        """
-        check_cancelled()
         area = self._select_assignment_area_row(row_index)
-        physical_runs = self._filter_row_by_physical_class(row_index, area)
-        eligible_runs = self._apply_assignment_filters(row_index, physical_runs)
-        return physical_runs, eligible_runs
+        if self.rule["features"].get("connected_to"):
+            # The connectivity grid already excludes cells of the wrong class
+            # and any prior assignments the rule must preserve.
+            runs = (
+                self._polygon_mask_row_to_runs(area)
+                if isinstance(area, np.ndarray)
+                else area
+            )
+        else:
+            runs = self._filter_row_by_physical_class(row_index, area)
+        return self._apply_assignment_filters(row_index, runs)
 
     def _select_assignment_area_row(
         self, row_index: int
@@ -303,6 +297,7 @@ class Scope:
             Full-row runs marking the area, or a bool mask restricted to
             the polygon column window.
         """
+        check_cancelled()
         if self._expands_polygons_to_components:
             return self._component_mask_runs_for_row(
                 row_index, self.selected_component_ids_by_class
@@ -360,43 +355,41 @@ class Scope:
         )
 
     def _apply_assignment_filters(
-        self, row_index: int, physical_scope_runs: tuple[np.ndarray, np.ndarray]
+        self, row_index: int, runs: tuple[np.ndarray, np.ndarray]
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Apply ownership and connectivity to a row already limited by class and area.
+        """Restrict area runs to reachable cells or remove existing owners.
 
         Args:
             row_index: Global row number.
-            physical_scope_runs: Exclusive run ends and 0 or 1 cell values.
+            runs: Area mask, already filtered by physical class unless
+                the connectivity grid supplies that filter.
 
         Returns:
-            Two uint32 arrays. A run's value is 1 if its cells can be assigned.
+            Exclusive run ends and a 0 or 1 eligibility mask.
         """
-        run_ends, eligible_cells = physical_scope_runs
-        unassigned_only = self.rule["unassigned_only"]
-        if unassigned_only:
-            _, run_ends, (in_physical_scope, starting_owners) = overlay(
-                physical_scope_runs, self.starting_ownership.row(row_index)
+        if self.rule["features"].get("connected_to"):
+            components = self._eligible_component_grid.row(row_index)
+            # Use one-based row positions so zero means a gap even when
+            # component ID zero is a valid destination.
+            numbered = components.copy()
+            numbered[:, 2] = np.arange(1, len(components) + 1)
+            _, ends, (inside, positions) = overlay(
+                runs, complete_row(self.grid.width, numbered)
             )
-            eligible_cells = (in_physical_scope != 0) & (starting_owners == 0)
-        if self.rule["features"].get("connected_to") and eligible_cells.any():
-            # Check reachability in the parent-wide component grid. A path can
-            # leave the polygon and return to reach another cell inside it.
-            component_runs = self._eligible_component_grid.row(row_index)
-            connected_runs = component_runs[
-                selected(component_runs[:, 2], self._reference_component_ids)
-            ].copy()
-            connected_runs[:, 2] = 1
-            _, run_ends, (eligible_cells, is_connected) = overlay(
-                (run_ends, eligible_cells),
-                complete_row(self.grid.width, connected_runs),
+            eligible = (inside != 0) & (positions != 0)
+            # A rule with no eligible cells never needs a reference point.
+            if eligible.any():
+                ids = components[positions[eligible] - 1, 2]
+                eligible[eligible] = selected(ids, self._reference_component_ids)
+        elif self.rule["unassigned_only"]:
+            _, ends, (inside, owners) = overlay(
+                runs, self.starting_ownership.row(row_index)
             )
-            eligible_cells = (eligible_cells != 0) & (is_connected != 0)
-        elif not unassigned_only:
-            # Neither filter changed the row. Its runs are already merged.
-            return physical_scope_runs
+            eligible = (inside != 0) & (owners == 0)
+        else:
+            return runs
         return merge_adjacent_runs(
-            run_ends.astype(np.uint32, copy=False),
-            eligible_cells.astype(np.uint32, copy=False),
+            ends.astype(np.uint32, copy=False), eligible.astype(np.uint32)
         )
 
     @cached_property

@@ -41,9 +41,18 @@ def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport
         Layer report with bounds, run count, and cell count for the child.
     """
 
-    return write_single_owner_claims(
-        scope.grid, scope.iter_eligible_cell_rows(), target, directory
-    )
+    def rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        """Reuse the eligibility runs without converting them to spans.
+
+        Yields:
+            Row number, exclusive run ends and target IDs with zero in gaps.
+        """
+        for y in scope.assignment_row_range:
+            ends, eligible = scope.eligible_cell_runs_for_row(y)
+            if eligible.any():
+                yield y, ends, eligible * target
+
+    return write_run_rows(directory, scope.grid, rows(), trim_empty_rows=True)
 
 
 def write_single_owner_claims(

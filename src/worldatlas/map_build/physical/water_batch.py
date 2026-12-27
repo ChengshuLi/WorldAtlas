@@ -6,7 +6,6 @@ gdal_array.OpenArray shares the existing NumPy tile with the rasterizer.
 
 import hashlib
 import math
-import struct
 import time
 from collections.abc import Iterable
 from enum import IntEnum
@@ -52,85 +51,6 @@ def finite_points(
             )
             result[indices[slots]] = np.all(np.isfinite(coordinates), axis=1)
     return result
-
-
-def strip_wkb(
-    source: ogr.Geometry,
-    top: float,
-    bottom: float,
-    step: float,
-    coordinates: dict[tuple[int, ...], tuple[np.ndarray, np.ndarray, np.ndarray]],
-    key: tuple[int, ...],
-) -> bytes | None:
-    """Keep the polygon edges that can affect a tile-row strip.
-
-    Edges removed from a ring can be replaced by a bridge outside the visible
-    rows. This preserves the original coordinates used at each visible row.
-
-    Args:
-        source: Polygon or multipolygon read from the source.
-        top: Top latitude of the strip in degrees.
-        bottom: Bottom latitude of the strip in degrees.
-        step: One cell's height in degrees, used as padding.
-        coordinates: Cache of ring coordinates and minimum and maximum edge
-            latitudes.
-        key: Cache key identifying this geometry or child polygon.
-
-    Returns:
-        WKB bytes for the polygon pieces that reach the strip, or None if empty.
-
-    Raises:
-        ValueError: The geometry is neither a polygon nor a multipolygon.
-    """
-    kind = ogr.GT_Flatten(source.GetGeometryType())
-    if kind == ogr.wkbMultiPolygon:
-        parts = [
-            strip_wkb(
-                cast(ogr.Geometry, source.GetGeometryRef(i)),
-                top,
-                bottom,
-                step,
-                coordinates,
-                (*key, i),
-            )
-            for i in range(source.GetGeometryCount())
-        ]
-        parts = [part for part in parts if part is not None]
-        return (
-            struct.pack('<BII', 1, 6, len(parts)) + b''.join(parts) if parts else None
-        )
-    if kind != ogr.wkbPolygon:
-        raise ValueError('unexpected strip geometry type')
-    rings = []
-    for i in range(source.GetGeometryCount()):
-        ring_key = (*key, i)
-        if ring_key not in coordinates:
-            values = np.asarray(
-                cast(ogr.Geometry, source.GetGeometryRef(i)).GetPoints(2),
-                dtype=np.float64,
-            ).reshape(-1, 2)
-            ys = values[:, 1]
-            following = np.roll(ys, -1)
-            coordinates[ring_key] = (
-                values,
-                np.minimum(ys, following),
-                np.maximum(ys, following),
-            )
-        values, low, high = coordinates[ring_key]
-        edges = (low <= top + step) & (high >= bottom - step)
-        keep = edges | np.roll(edges, 1)
-        if not np.any(keep):
-            if i == 0:
-                return None
-            continue
-        retained = values[keep]
-        if not np.array_equal(retained[0], retained[-1]):
-            retained = np.vstack((retained, retained[0]))
-        rings.append(
-            struct.pack('<I', len(retained))
-            + retained.astype('<f8', copy=False).tobytes()
-        )
-    return struct.pack('<BII', 1, 3, len(rings)) + b''.join(rings)
 
 
 class GeometryStatus(IntEnum):
@@ -293,19 +213,20 @@ def _index_water_tiles(
 
         # Tiles in the same row share one reduced shape for this polygon.
         strip_indices: dict[int, int | None] = {}
-        ring_coordinates = {}
+        strips = (
+            geometry_io.PolygonStrips(shape)
+            if first_tile_row != last_tile_row
+            else None
+        )
         for tile_row, tile_column in candidate_tiles:
             geometry_row: int | None = index
-            if first_tile_row != last_tile_row:
+            if strips is not None:
                 if tile_row not in strip_indices:
-                    wkb = strip_wkb(
-                        shape,
+                    wkb = strips.wkb(
                         grid.north - tile_row * tile * grid.step,
                         grid.north
                         - min(grid.height, (tile_row + 1) * tile) * grid.step,
                         grid.step,
-                        ring_coordinates,
-                        (),
                     )
                     strip_indices[tile_row] = (
                         len(geometry) + len(strip_shapes) if wkb is not None else None

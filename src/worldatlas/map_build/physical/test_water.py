@@ -15,6 +15,7 @@ import pyarrow.parquet as pq
 from pydantic import TypeAdapter
 from osgeo import gdal, ogr
 from shapely import contains_xy, from_wkb
+from worldatlas.geodesy.ogr import PolygonStrips
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.inputs.configuration import WaterSettings
 from worldatlas.map_build.execution.runtime import RunFilePins
@@ -435,7 +436,7 @@ class WaterShardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must be a binary WKB array'):
             kernel.burn(raster, pa.array(['POINT (12 34)']), [1], grid, 4)
         with self.assertRaisesRegex(ValueError, 'unexpected strip geometry type'):
-            water_batch.strip_wkb(point, 45, 0, 45, {}, ())
+            PolygonStrips(point)
 
     def test_tile_setup_and_rasterization_errors_do_not_write_water(self):
         kernel = WaterBatch()
@@ -465,7 +466,7 @@ class WaterShardTests(unittest.TestCase):
             '((190 45,200 45,200 0,190 0,190 45)))'
         )
         geometry = pa.array([bytes(polygon.ExportToWkb())])
-        with mock.patch.object(water_batch, 'strip_wkb', return_value=None):
+        with mock.patch.object(PolygonStrips, 'wkb', return_value=None):
             status, failure = kernel.burn(raster, geometry, [1], grid, 1)
         self.assertEqual((status.tolist(), failure), ([1], None))
         self.assertFalse(raster.ReadAsArray().any())
