@@ -66,7 +66,14 @@ The builder joins tiles wherever interior paths cross a shared edge, including a
 
 A standalone build keeps [checkpoints, timing and code snapshots](../execution/README.md#checkpoints-and-attempts) in its output directory and prints timing with the grid report. In a full build these records live at the run root.
 
-The physical build report's `directory` field points to the finished grid. That directory contains `physical-dry.tif`, `rows.u32le`, `runs.u32le` and `report.json`. Physical streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
+The physical build writes two reports. Paths below are relative to the standalone output directory (`$base/physical` in the example) or `RUN/physical` in a full build that creates the grid.
+
+| Report | Contents |
+| --- | --- |
+| `report.json` | Settings, stage reports and checksums for the whole physical build. Its `directory` field points to the finished grid. |
+| `physical/report.json` | Grid dimensions, cell counts and checksums for `physical-dry.tif`, `rows.u32le` and `runs.u32le` in the same directory. |
+
+The row streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
 The physical stage reads coastline files and water shards through the [shared input cache](../../source_assets/README.md#how-it-works). The physical report’s `downloaded_shard_count` counts water files downloaded during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
 
@@ -88,4 +95,4 @@ The physical stage reads coastline files and water shards through the [shared in
 
 Tests beside the code check the raster cells produced from small GeoJSON and Parquet files. They also cover land and water composition, source integrity, checkpoint reuse, interruption and timing.
 
-Run the [map-building suite](../README.md#code-and-tests).
+Run the [map-building suite](../README.md#run-the-tests).
