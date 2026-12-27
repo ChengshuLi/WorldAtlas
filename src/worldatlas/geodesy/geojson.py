@@ -132,6 +132,18 @@ type GeoJSONGeometry[PointCoordinates = list[float]] = Annotated[
 _GEOMETRY = TypeAdapter(GeoJSONGeometry[Position])
 
 
+def read_geometry(geometry: Mapping[str, JSONValue]) -> BaseGeometry:
+    """Check GeoJSON structure and WGS84 coordinates before planar operations.
+
+    Args:
+        geometry: GeoJSON with longitude and latitude in degrees.
+
+    Returns:
+        The source shape in provider order. Check topology on a continuous grid.
+    """
+    return shape(dict(_GEOMETRY.validate_python(geometry)))
+
+
 def validate_geometry(geometry: Mapping[str, JSONValue]) -> BaseGeometry:
     """Read two-dimensional WGS84 GeoJSON and check the resulting shape.
 
@@ -145,7 +157,7 @@ def validate_geometry(geometry: Mapping[str, JSONValue]) -> BaseGeometry:
     Raises:
         ValueError: The input fields, coordinates, or geometry are invalid.
     """
-    result = shape(dict(_GEOMETRY.validate_python(geometry)))
+    result = read_geometry(geometry)
     if not result.is_valid:
         raise ValueError("expected valid geometry")
     return result

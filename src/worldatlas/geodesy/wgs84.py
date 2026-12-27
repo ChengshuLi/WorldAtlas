@@ -9,6 +9,7 @@ import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
 from shapely.geometry import LineString, Point
+from shapely.geometry.base import BaseGeometry
 
 _GEOD = Geod(ellps="WGS84")
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
@@ -66,29 +67,68 @@ def longitude_shift(first: float, last: float) -> int:
     return 0
 
 
-def has_longitude_jump(
-    x: NDArray[np.float64], source: NDArray[np.float64] | None = None
-) -> bool:
-    """Check whether a working grid preserves the path between source vertices.
+def fits_signed_grid(geometry: BaseGeometry) -> bool:
+    """Check whether the bounds alone rule out a longitude shift.
 
     Args:
-        x: Aligned longitude values in degrees.
-        source: Original values before moving vertices to this grid.
+        geometry: Source line or polygon before alignment.
 
     Returns:
-        Whether a segment takes the long way around or reverses a half-turn.
+        True when no edge can reach half a turn or touch either copy of 180°.
+        Wider shapes need a decision for each edge.
     """
-    # Short spans need no further checks. At a half-turn the two directions
-    # are equally long, so the original coordinates decide which one to use.
+    west, _, east, _ = geometry.bounds
+    return -180 < west and east < 180 and east - west < 180
+
+
+def longitude_offsets(x: NDArray[np.float64]) -> NDArray[np.int64]:
+    """Follow a path without rounding its longitudes.
+
+    Args:
+        x: Source longitudes in degrees, in path order.
+
+    Returns:
+        Cumulative whole turns in degrees, starting at zero. Only spans
+        that could reach half a turn need a scalar direction decision.
+    """
+    offsets = np.zeros(len(x), dtype=np.int64)
     for i in np.flatnonzero(np.abs(np.diff(x)) >= 180):
-        if longitude_shift(x[i], x[i + 1]):
-            return True
-        if source is not None:
-            a, b = source[i : i + 2]
-            eastward = b + longitude_shift(a, b) > a
-            if eastward != (x[i + 1] > x[i]):
-                return True
-    return False
+        offsets[i + 1] = longitude_shift(x[i], x[i + 1])
+    return offsets.cumsum()
+
+
+def align_longitudes(
+    paths: Sequence[NDArray[np.float64]],
+) -> tuple[LongitudeOrigin, list[NDArray[np.int64]]]:
+    """Place lines or polygon rings on one continuous longitude grid.
+
+    Args:
+        paths: Source longitude arrays in vertex order, one per path.
+
+    Returns:
+        Western grid edge and whole-turn offsets to add to each path.
+        An entire path moves together, including any run on a meridian.
+
+    Raises:
+        ValueError: Neither supported grid keeps every path continuous.
+    """
+    turns = [longitude_offsets(x) for x in paths]
+    # Test the two equivalent copies of a grid edge. Use the same copy
+    # for all paths so that a shared meridian stays shared.
+    for origin in (-180, 0):
+        for edge in (origin, origin + 360):
+            result = []
+            for x, offsets in zip(paths, turns, strict=True):
+                target = longitude_in_range(x, origin)
+                target[(target == origin) | (target == origin + 360)] = edge
+                # Recover only the integer turn, never the source longitude.
+                shifts = np.rint((target - x) / 360).astype(np.int64) * 360
+                if not np.array_equal(shifts - shifts[0], offsets):
+                    break
+                result.append(shifts)
+            else:
+                return origin, result
+    raise ValueError('a date-line boundary cannot also cross Greenwich')
 
 
 def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:

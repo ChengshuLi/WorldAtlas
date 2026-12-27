@@ -126,7 +126,9 @@ For `via` points, the constructor recalculates and reports the attachment points
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns all sections once for joins and trimming. On the date-line grid, a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and exact whole-turn shifts. This preserves a real contact on a sloping edge and keeps a tiny gap open. If shifting would collapse two distinct retained vertices, the import fails.
+The [shared longitude helpers](../../geodesy/README.md#work-with-distances-and-paths) align source lines, polygon arcs and basin groups before planar operations. Polygon shells and holes share the same grid. If a whole polygon cannot be moved to that grid without rounding a vertex, import stops before the overlay can create or erase a shared edge.
+
+On the date-line grid a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and integer offsets. Each contact retains its position along both edges so trimming can distinguish even very close cuts. If shifting would collapse two distinct retained vertices, the import fails. The assembler records each join’s vertex index as it appends the sections. These indices supply both the reported joins and the saved `after_edges`.
 
 The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. An exact half-turn needs a midpoint only when signing its longitudes would reverse its direction, as in 90° to 270°.
 

@@ -16,10 +16,7 @@ from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.wgs84 import (
-    geodesic,
-    longitude_in_range,
-)
+from worldatlas.geodesy.wgs84 import geodesic
 from worldatlas.shared.files import JSONValue, sha256_file
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
@@ -96,6 +93,7 @@ class BoundaryReport(BoundaryDetails):
 
     river_checks: list[RiverCrossingReport]
     joins: list[list[float]]
+    after_edges: list[int]
     assembly_seconds: float
     construction_seconds: float
 
@@ -207,7 +205,7 @@ def construct_boundary(
     )
     details['terrain'] = watersheds.terrain
     phase = time.monotonic()
-    assembled, chosen_joins, connectors = _assemble_sections(
+    assembled, connectors = _assemble_sections(
         sources, lines, watersheds, sections, joins, start, end
     )
     geometry = assembled.geometry
@@ -229,10 +227,8 @@ def construct_boundary(
     return geometry, {
         **details,
         'river_checks': river_checks,
-        'joins': [
-            [longitude_in_range(x, -180), y]
-            for x, y in (join.point for join in chosen_joins)
-        ],
+        'after_edges': assembled.after_edges,
+        'joins': [geometry['coordinates'][i] for i in assembled.after_edges],
         'assembly_seconds': time.monotonic() - phase,
         'construction_seconds': time.monotonic() - started,
     }
@@ -246,7 +242,7 @@ def _assemble_sections(
     joins: Sequence[JoinSelection],
     start: BoundaryPoint,
     end: BoundaryPoint,
-) -> tuple[AssembledLine, list[Join], dict[str, ConnectorReport]]:
+) -> tuple[AssembledLine, dict[str, ConnectorReport]]:
     """Resolve the sections and joins, then cut and connect the selected lines.
 
     Args:
@@ -259,7 +255,7 @@ def _assemble_sections(
         end: Selection for the last boundary point.
 
     Returns:
-        The assembled line, selected joins and geodesic connector measurements.
+        The assembled line and geodesic connector measurements.
 
     Raises:
         ValueError: The selected sections cannot form one boundary.
@@ -355,7 +351,7 @@ def _assemble_sections(
             'intersection' in specification
             and selected.source in specification['intersection']
         ):
-            if not covers_point(selected, join.point, longitude_origin):
+            if not covers_point(selected, join, longitude_origin):
                 raise ValueError('boundary endpoint is not on its selected section')
         return join
 
@@ -371,15 +367,16 @@ def _assemble_sections(
     )
     # Only the retained span belongs in the report and saved measurements.
     connectors: dict[str, ConnectorReport] = {}
-    ends = [first_join, *chosen_joins, last_join]
+    points = assembled.geometry["coordinates"]
+    ends = [0, *assembled.after_edges, len(points) - 1]
     for index, length in assembled.connector_lengths.items():
         if 'geodesic' in sections[index]:
             connectors[str(index)] = {
-                'start': list(ends[index].point),
-                'end': list(ends[index + 1].point),
+                'start': points[ends[index]],
+                'end': points[ends[index + 1]],
                 'length_m': length,
             }
-    return assembled, chosen_joins, connectors
+    return assembled, connectors
 
 
 def section_breaks(
@@ -388,7 +385,7 @@ def section_breaks(
     arguments: dict[str, JSONValue],
     checksums: dict[str, str],
 ) -> SectionBreaks:
-    """Locate each calculated join in the final geometry for offline review.
+    """Fingerprint the section indices and connector lengths recorded during assembly.
 
     Args:
         geometry: Ordered, unsplit vertices of the assembled line.
@@ -398,21 +395,8 @@ def section_breaks(
 
     Returns:
         Cumulative edge counts, connector lengths and their input fingerprint.
-
-    Raises:
-        ValueError: A join is missing or leaves a section without edges.
     """
-    points = geometry['coordinates']
-    ends: list[int] = []
-    previous = 0
-    for join in report['joins']:
-        try:
-            previous = points.index(join, previous + 1, len(points) - 1)
-        except ValueError as error:
-            raise ValueError(
-                'Boundary joins must be interior vertices in section order'
-            ) from error
-        ends.append(previous)
+    ends = report['after_edges']
     lengths = {
         index: connection['point_snap_m']
         if 'point_snap_m' in connection

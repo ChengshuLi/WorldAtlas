@@ -145,6 +145,7 @@ class AssemblyTests(unittest.TestCase):
             (90., -90., False),
             (90., 270., True),
             (90., -just_over, True),
+            (89.99999999999999, -90.00000000000003, True),
             (just_over, -90., True),
             (0., 180., False),
             (0., -180., False),
@@ -299,6 +300,12 @@ class AssemblyTests(unittest.TestCase):
         b = LineString([(1, 0), (3, 0), (5, 0)])
         for x in (1, 2, 3, 4):
             self.assertEqual(choose_intersection_join(a, b, (x + .1, 0)).point, (x, 0))
+
+    def test_distinct_source_indices_cannot_form_a_zero_length_section(self):
+        path = LineString([(0,0),(0,0),(1,0)])
+        with self.assertRaisesRegex(ValueError, 'coincident'):
+            assemble_boundary_line(
+                [Section(path)], [], Join((0,0),vertex=0), Join((0,0),vertex=1), -180)
 
     def test_assembly_rejects_coincident_joins(self):
         line = LineString([(0., 0.), (.01, 0.)])

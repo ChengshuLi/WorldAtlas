@@ -12,9 +12,13 @@ Use `validate_geometry()` to read a WGS84 GeoJSON shape. Use the geodesic helper
 
 Positions contain two numbers in degree units, in longitude then latitude order. For example, `[-122.4, 37.8]` is a point near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
 
+For a polygon that may cross the date line, use `read_geometry()` to check the source structure and coordinate ranges. Align its rings before checking planar validity. A ring from 179° E to 179° W can otherwise appear to cover Greenwich.
+
 ### Work with distances and paths
 
-`longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°. The [boundary assembler](../source_imports/boundaries/README.md#crossing-the-date-line) aligns sections before joining them and saves the original edges.
+`longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°.
+
+`longitude_shift()` decides the direction of an edge from the original coordinates. `longitude_offsets()` accumulates these whole turns along a path. `align_longitudes()` places several paths on a common grid while preserving those decisions. Keep the offsets separate from the source. For example, subtracting 360 from a rounded working longitude can change the last digit of the source vertex.
 
 Use `split_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
 

@@ -8,16 +8,28 @@ from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
+import numpy as np
 import osmium
 from osmium.filter import IdFilter
 from osmium.osm import NODE, Node
 from pydantic import Field, FiniteFloat
-from shapely import line_merge, union_all
+from shapely import (
+    get_coordinates,
+    get_parts,
+    get_rings,
+    line_merge,
+    set_coordinates,
+    union_all,
+)
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position, validate_geometry
-from worldatlas.geodesy.wgs84 import longitude_in_range
+from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
+from worldatlas.geodesy.wgs84 import (
+    align_longitudes,
+    fits_signed_grid,
+    longitude_in_range,
+)
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
@@ -168,6 +180,41 @@ type SourcePoint = OsmNodePoint | LineVertexPoint | IntersectionPoint
 type GridReference = Position | SourcePoint
 
 
+def _aligned_polygons(
+    polygons: list[Polygon | MultiPolygon],
+) -> tuple[list[Polygon | MultiPolygon], int]:
+    """Place all shells and holes on a common grid before planar operations.
+
+    Args:
+        polygons: Provider shapes with validated WGS84 coordinates.
+
+    Returns:
+        Aligned shapes and the longitude of the working grid's centre.
+
+    Raises:
+        ValueError: The shapes cannot be placed exactly or are invalid.
+    """
+    centre = 0
+    if not all(map(fits_signed_grid, polygons)):
+        rings = get_rings(get_parts(polygons))
+        origin, offsets = align_longitudes(
+            [get_coordinates(ring)[:, 0] for ring in rings]
+        )
+        centre = origin + 180
+        xy = get_coordinates(polygons)
+        shifts = np.concatenate(offsets) - centre
+        # Centring at 180 keeps nearby longitudes exact on both sides.
+        # A rounded vertex could manufacture a shared basin boundary.
+        moved = xy[:, 0] + shifts
+        if not np.array_equal(moved - shifts, xy[:, 0]):
+            raise ValueError('cannot align polygon vertices exactly')
+        xy[:, 0] = moved
+        polygons = list(set_coordinates(polygons, xy))
+    if not all(p.is_valid for p in polygons):
+        raise ValueError('expected valid geometry')
+    return polygons, centre
+
+
 def _polygon_ring_arc(
     geometry: dict[str, Any], interior_ring: int | None, vertices: tuple[int, int]
 ) -> LineString:
@@ -209,7 +256,13 @@ def _polygon_ring_arc(
         LineString,
         validate_geometry({'type': 'LineString', 'coordinates': coordinates}),
     )
-    if line.is_closed or not line.is_simple:
+    aligned = line
+    if not fits_signed_grid(line):
+        xy = get_coordinates(line)
+        origin, (offsets,) = align_longitudes([xy[:, 0]])
+        xy[:, 0] += offsets - (origin + 180)
+        aligned = LineString(xy)
+    if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
     return line
 
@@ -242,15 +295,17 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
         # leave this arc intact.
         return _polygon_ring_arc(geometry, interior_ring, selection['arc_vertices'])
     # Whole-ring selection still requires a valid polygon.
-    shape = validate_geometry(geometry)
     if exterior or interior_ring is not None:
+        shape = read_geometry(geometry)
         if not isinstance(shape, Polygon):
             raise ValueError('selecting a ring requires a polygon part')
+        _aligned_polygons([shape])
         if interior_ring is None:
             return LineString(shape.exterior.coords)
         if not 0 <= interior_ring < len(shape.interiors):
             raise ValueError('select a valid zero-based interior_ring')
         return LineString(shape.interiors[interior_ring].coords)
+    shape = validate_geometry(geometry)
     if not isinstance(shape, LineString):
         raise ValueError('select a vector line or set exterior or interior_ring')
     return shape
@@ -273,25 +328,29 @@ def _shared_basin_edge(
         ValueError: A selected feature is invalid, the sides overlap in area,
             or the groups do not share one continuous, unbranched line.
     """
-    group_areas = []
-    for group in basin_groups:
-        polygons = [
-            validate_geometry(geometries[feature_id])
-            for feature_id in sorted(set(map(str, group)))
-        ]
-        if any(
-            not isinstance(polygon, (Polygon, MultiPolygon)) for polygon in polygons
-        ):
-            raise ValueError('basin groups require Polygon or MultiPolygon features')
-        # Dissolving each side removes edges between basins in the same group.
-        group_areas.append(union_all(polygons))
-    first, second = group_areas
+    groups = [sorted(set(map(str, group))) for group in basin_groups]
+    polygons: list[Polygon | MultiPolygon] = []
+    for group in groups:
+        for feature_id in group:
+            shape = read_geometry(geometries[feature_id])
+            if not isinstance(shape, (Polygon, MultiPolygon)):
+                raise ValueError(
+                    'basin groups require Polygon or MultiPolygon features'
+                )
+            polygons.append(shape)
+    aligned, centre = _aligned_polygons(polygons)
+    split = len(groups[0])
+    first, second = union_all(aligned[:split]), union_all(aligned[split:])
     shared = first.intersection(second)
     if shared.area > 0:
         raise ValueError('basin groups must not overlap in area')
     edge = line_merge(shared)
     if not isinstance(edge, LineString):
         raise ValueError('basin groups must share one continuous, unbranched line')
+    if centre:
+        xy = get_coordinates(edge)
+        xy[:, 0] += np.where(xy[:, 0] > 0, -180, 180)
+        return LineString(xy)
     return edge
 
 

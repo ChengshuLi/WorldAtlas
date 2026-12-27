@@ -157,17 +157,13 @@ class ConstructionTests(unittest.TestCase):
         geometry = dict(type='LineString', coordinates=[
             [179, 1], [-180, 2], [-179, 3], [-178, 3], [-177, 4],
         ])
-        report = dict(joins=[[-180, 2], [-179, 3]], connections={
+        report = dict(after_edges=[1, 2], connections={
             '0': {'point_snap_m': 15.0},
             '1': {'waypoints': [{'length_m': 2.5}, {'length_m': 3.0}]},
         })
         breaks = section_breaks(geometry, report, {}, {})
         self.assertEqual(breaks['after_edges'], [1, 2])
         self.assertEqual(breaks['connector_m'], {'0': 15.0, '1': 5.5})
-        for joins in [[[-179, 4]], [[-177, 4]], [[-179, 3], [180, 2]]]:
-            with self.subTest(joins=joins), self.assertRaisesRegex(ValueError, 'interior'):
-                section_breaks(geometry, dict(report, joins=joins), {}, {})
-
     def test_numeric_and_text_waterway_reversals_produce_the_same_result(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
@@ -994,6 +990,39 @@ class StorageTests(unittest.TestCase):
             'end': {'line': last, 'vertex': len(lines[last]) - 1},
         }
         return raw
+
+    def test_close_intersections_keep_edge_order_after_a_discarded_crossing(self):
+        a, b = -100.10000000000002, -100.1
+        self.assertEqual(a + 360, b + 360)
+        self.vector_recipe({
+            'left': [[a, 0.], [a, 2.]],
+            'coast': [[179., -1.], [-102., 0.], [-98., 2.]],
+            'right': [[b, 0.], [b, 2.]],
+        })
+        cuts = [[a, (a + 102) / 2], [b, (b + 102) / 2]]
+        self.recipe['joins'] = [dict(near=p) for p in cuts]
+        self.store()
+        report = self.build()
+        self.assertEqual(report['joins'], cuts)
+        self.assertEqual(report['after_edges'], [1, 2])
+        self.assertEqual(self.row()[0]['coordinates'], [[a, 0.], *cuts, [b, 2.]])
+        # The same intersections can be endpoints, in either order.
+        first = dict(intersection=['coast','left'], near=cuts[0])
+        last = dict(intersection=['right','coast'], near=cuts[1])
+        for start,end,expected in [(first,last,cuts), (last,first,cuts[::-1])]:
+            self.recipe.update(sections=[{'line':'coast'}], joins=[], start=start, end=end)
+            self.store()
+            self.build()
+            self.assertEqual(self.row()[0]['coordinates'], expected)
+
+    def test_breaks_count_only_emitted_edges_when_sources_repeat_vertices(self):
+        self.vector_recipe({
+            'first': [[179,0], [179,0], [180,1], [180,1]],
+            'second': [[-180,1], [-179,2], [-179,2], [-178,3]],
+        })
+        self.store()
+        self.assertEqual(self.build()['after_edges'], [1])
+        self.assertEqual(self.row()[0]['coordinates'], [[179,0], [180,1], [-179,2], [-178,3]])
 
     def test_sloping_date_line_edge_meets_a_source_vertex(self):
         contact = [179.5, .5]

@@ -327,6 +327,60 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'simple open line'):
             _select_vector_line(dict(polygon, coordinates=[ring_with_loop]), dict(selection, arc_vertices=(0, 3)))
 
+    def test_polygon_arc_and_ring_are_checked_on_their_continuous_grid(self):
+        # In signed degrees the first edge would cross the third one.
+        ring = [[179, 0], [-179, 2], [-178, 2], [-178, 0], [-177, 0],
+                [-177, 3], [179, 3], [179, 0]]
+        polygon = dict(type='Polygon', coordinates=[ring])
+        for vertices in (None, (0, 3)):
+            selection = dict(exterior=True)
+            if vertices:
+                selection['arc_vertices'] = vertices
+            line = _select_vector_line(polygon, selection)
+            self.assertEqual(list(map(list, line.coords)), ring[:4] if vertices else ring)
+
+    def test_date_line_polygon_keeps_its_hole_in_the_provider_order(self):
+        shell = [[178, 0], [-178, 0], [-178, 4], [178, 4], [178, 0]]
+        hole = [[-179, 1], [179, 1], [179, 3], [-179, 3], [-179, 1]]
+        for ring in (hole, hole[::-1]):
+            selected = _select_vector_line(
+                dict(type='Polygon', coordinates=[shell, ring]), dict(interior_ring=0))
+            self.assertEqual(list(map(list, selected.coords)), ring)
+
+    def test_basin_groups_meet_on_the_date_line_and_never_at_greenwich(self):
+        path = self.root / 'basins.geojson'
+        rings = [
+            [[179, 0], [180, 0], [180, 1], [179, 1], [179, 0]],
+            [[-180, 0], [-179, 0], [-179, 1], [-180, 1], [-180, 0]],
+            [[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]],
+            [[-1, 1], [1, 1], [1, 2], [-1, 2], [-1, 1]],
+            [[179, 1], [-179, 1], [-179, 2], [179, 2], [179, 1]],
+        ]
+        path.write_text(json.dumps(dict(type='FeatureCollection', features=[
+            dict(type='Feature', properties={'key': i},
+                 geometry=dict(type='Polygon', coordinates=[ring]))
+            for i, ring in enumerate(rings)
+        ])))
+        def boundary(a, b):
+            selector = dict(source='data', id_field='key', basin_groups=[[a], [b]])
+            return construct_boundary(
+                {'data': path}, line_selections={'edge': selector},
+                sections=[{'line': 'edge'}], joins=[],
+                start=dict(line='edge', vertex=0), end=dict(line='edge', vertex=1)
+            )[0]['coordinates']
+        for a, b in [(0, 1), (1, 0)]:
+            self.assertEqual(sorted((abs(x), y) for x, y in boundary(a,b)), [(180,0), (180,1)])
+        for a,b in [(2,4), (4,2)]:
+            self.assertEqual(sorted(boundary(a,b)), [[-179,1],[179,1]])
+        for a,b in [(2,3), (3,2)]:
+            with self.assertRaisesRegex(ValueError, 'Greenwich'):
+                boundary(a,b)
+
+    def test_polygon_alignment_must_not_round_a_vertex_onto_another(self):
+        ring = [[179., 0.], [-10.1, 0.], [-10.1, 1.], [179., 1.], [179., 0.]]
+        with self.assertRaisesRegex(ValueError, 'align polygon vertices exactly'):
+            _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
+
     def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):
         path = self.root / 'basins.geojson'
         shapes = {
