@@ -8,7 +8,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, MultiPoint, Point
 from shapely.geometry.base import BaseGeometry
 
 _GEOD = Geod(ellps="WGS84")
@@ -43,6 +43,20 @@ def longitude_in_range[T: (float, Fraction, NDArray[np.float64])](
     if longitude > origin + 360:
         return longitude - 360
     return longitude
+
+
+def longitude_copies(point: Sequence[float]) -> MultiPoint:
+    """Represent a signed geographic hint on either longitude grid.
+
+    Args:
+        point: Signed WGS84 longitude and latitude in degrees.
+
+    Returns:
+        The point and its neighbors one turn west and east. For any path
+        within −360° to 360°, one of these copies is the nearest in degrees.
+    """
+    lon, lat = point
+    return MultiPoint([(lon - 360, lat), (lon, lat), (lon + 360, lat)])
 
 
 def longitude_shift(first: float, last: float) -> int:

@@ -9,14 +9,15 @@ from typing import Annotated, NotRequired
 import numpy as np
 from osgeo import gdal, ogr
 from pydantic import Field, FiniteFloat
-from pyproj import Transformer
+from pyproj import CRS, Transformer
 from scipy.ndimage import gaussian_filter
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, MultiPoint, Point
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
-from worldatlas.geodesy.wgs84 import LongitudeOrigin, longitude_in_range
+from worldatlas.geodesy.wgs84 import LongitudeOrigin, longitude_copies
 from worldatlas.shared.text import NonEmptyText
+from worldatlas.source_imports.boundaries.proximity import nearest_line
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     wrap_array_as_raster,
@@ -35,18 +36,21 @@ class OceanContourSettings(TypedDict, closed=True):
 
 
 def _nearest_contour(
-    raster: gdal.Dataset, level: float, hint: Point, *, unit: str = ''
+    raster: gdal.Dataset, level: float, hint: Point | MultiPoint, *, unit: str = ''
 ) -> LineString:
     """Trace one level and select its connected line nearest the hint.
 
     Args:
         raster: Single-band grid with an affine transform and optional nodata.
         level: Value in the band's native units.
-        hint: Selection point in the raster coordinate system.
+        hint: Selection point in native units, repeated for longitude grids.
         unit: Unit to display if the selected level is absent.
 
     Returns:
         The selected line in raster coordinates.
+
+    Raises:
+        ValueError: No line exists at this level or the nearest lines tie.
     """
     band = raster.GetRasterBand(1)
     options = [f'FIXED_LEVELS={level}']
@@ -56,10 +60,7 @@ def _nearest_contour(
     layer = vectors.CreateLayer('contours', geom_type=ogr.wkbLineString)
     gdal.ContourGenerateEx(band, layer, options)
     contours = (LineString(feature.GetGeometryRef().GetPoints()) for feature in layer)
-    contour = min(contours, key=hint.distance, default=None)
-    if contour is None:
-        raise ValueError(f'no contour at {level:g} {unit}'.rstrip())
-    return contour
+    return nearest_line(contours, hint, f'contour at {level:g} {unit}'.rstrip())
 
 
 def trace_elevation_contour(
@@ -81,19 +82,19 @@ def trace_elevation_contour(
         The selected line in WGS84 longitude and latitude.
 
     Raises:
-        ValueError: The crop contains no contour at the requested elevation.
+        ValueError: The hint does not select a unique contour at this elevation.
     """
     heights = grid.elevation
     if smoothing_sigma_cells is not None:
         heights = gaussian_filter(heights, smoothing_sigma_cells)
     raster = wrap_array_as_raster(heights, grid)
-    from_wgs84 = Transformer.from_crs(4326, grid.crs, always_xy=True)
-    lon, lat = near
-    # Choose the longitude before projecting into native raster units.
-    lon = longitude_in_range(lon, grid.longitude_origin)
-    hint = Point(from_wgs84.transform(lon, lat, errcheck=True))
+    crs = CRS.from_user_input(grid.crs)
+    if crs.equals(CRS.from_epsg(4326), ignore_axis_order=True):
+        return _nearest_contour(raster, elevation_m, longitude_copies(near), unit='m')
+    from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True)
+    hint = Point(from_wgs84.transform(*near, errcheck=True))
     contour = _nearest_contour(raster, elevation_m, hint, unit='m')
-    to_wgs84 = Transformer.from_crs(grid.crs, 4326, always_xy=True)
+    to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
     x, y = contour.xy
     longitude, latitude = to_wgs84.transform(x, y, errcheck=True)
     return LineString(zip(longitude, latitude, strict=True))
@@ -213,7 +214,6 @@ def trace_ocean_contours(
         band = raster.GetRasterBand(1)
         band.SetNoDataValue(np.nan)
         band.WriteArray(values)
-        lon, lat = item['near']
-        hint = Point(longitude_in_range(lon, west), lat)
+        hint = longitude_copies(item['near'])
         lines[name] = _nearest_contour(raster, item['level'], hint)
     return lines

@@ -133,6 +133,7 @@ class AssemblyTests(unittest.TestCase):
             (LineString([(0., 0.), (2., 2.)]), end, (0., 1.)),
             (ring, start, (0., 1.)),
             (ring, end, start),
+            (ring, end, (1., 1.)),  # Equally close to both arcs.
         ):
             with self.subTest(last=last, through=through), self.assertRaisesRegex(ValueError, 'arc_through'):
                 assemble_boundary_line(
@@ -243,14 +244,20 @@ class AssemblyTests(unittest.TestCase):
             )
             self.assertEqual(line.geometry['coordinates'][-1], [west, 3])
 
-    def test_ring_hint_uses_the_nearby_copy_of_the_meridian(self):
-        ring = LineString([(178, 0), (179, 0), (179, 1), (178, 1), (178, 0)])
-        for hint in (-180, 180):
-            result = assemble_boundary_line(
-                [Section(ring, arc_through=(hint, .5))], [],
-                Join((178.5, 0)), Join((178.5, 1)), -180,
-            ).geometry
-            self.assertEqual(result['coordinates'], [[178.5, 0], [179, 0], [179, 1], [178.5, 1]])
+    def test_ring_selection_is_independent_of_meridian_and_source_direction(self):
+        for sign in (-1, 1):
+            near, far, mid = 179 * sign, 177 * sign, 178 * sign
+            points = [(far, 0), (near, 0), (near, 2), (far, 2), (far, 0)]
+            for hint in (-180, -179.9, 179.9, 180):
+                for path in (points, points[::-1]):
+                    with self.subTest(side=sign, hint=hint, path=path):
+                        result = assemble_boundary_line(
+                            [Section(LineString(path), arc_through=(hint, 1))], [],
+                            Join((mid, 0)), Join((mid, 2)), -180,
+                        ).geometry
+                        self.assertEqual(result['coordinates'], [
+                            [mid, 0], [near, 0], [near, 2], [mid, 2],
+                        ])
 
     def test_ring_hint_on_the_western_side_selects_the_intended_arc(self):
         west = -110.877

@@ -26,6 +26,15 @@ def selector(depth=0, west=-180, near=(0., 0.)):
 
 
 class ElevationTests(unittest.TestCase):
+    def test_geographic_crop_selects_across_the_date_line_and_rejects_a_tie(self):
+        cells = np.tile([2., 8., 8., 2.], (4, 1))
+        grid = TerrainGrid(cells, (-180, 1, 0, 2, 0, -1), 'EPSG:4326')
+        for lon in (-180, -179.9, 179.9, 180):
+            line = contours.trace_elevation_contour(grid, 5, (lon, 0), None)
+            self.assertAlmostEqual(line.centroid.x, -179, places=6)
+        with self.assertRaisesRegex(ValueError, 'unique contour'):
+            contours.trace_elevation_contour(grid, 5, (-178, 0), None)
+
     def test_signed_hint_selects_the_western_peak_on_a_projected_grid(self):
         cells = np.zeros((7, 11))
         cells[3, [2, 8]] = 10
@@ -71,6 +80,23 @@ class OceanTests(unittest.TestCase):
                        for lon in (-.5, .5, 1.5) if (lat, lon) != (.5, .5))
         with self.assertRaisesRegex(ValueError, 'no contour at 5'):
             self.write(data).read_source_lines({'surface': selector()})
+
+    def test_ocean_selection_agrees_on_both_grids_across_either_seam(self):
+        for center in (0, 180):
+            samples = [(.5, 2), (1.5, 8), (-20.5, 2), (-19.5, 8)]
+            src = self.write(''.join(
+                f'{lat},{(lon + center + 180) % 360 - 180},{value}\n'
+                for lat in (-.5, .5) for lon, value in samples
+            ))
+            for west in (-180, 0):
+                for sign in (-1, 1):
+                    for hint in (center, center - .1):
+                        with self.subTest(west=west, lon=sign * hint):
+                            line = src.read_source_lines({
+                                'water': selector(0, west, (sign * hint, 0)),
+                            })['water']
+                            expected = -179 if center and west == -180 else center + 1
+                            self.assertAlmostEqual(line.centroid.x, expected, places=6)
 
     def test_quarter_degree_grid_and_western_hint(self):
         data = ''.join(f'{lat},{lon},{v}\n' for lat in (-.125, .125)

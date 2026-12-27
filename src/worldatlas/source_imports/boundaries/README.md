@@ -50,7 +50,7 @@ Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4
 
 Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
 
-Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler follows the provider's stored positions. On a square A–B–C–D–A, selecting vertices 3 and 4 follows D–A. Selecting 3 and 0 follows D–C–B–A.
+Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The assembler compares the two arcs between those cuts and keeps the closer arc with its original vertices. A hint at a cut belongs to both arcs and cannot choose between them. Without a hint, the assembler follows the provider's stored positions. On a square A–B–C–D–A, selecting vertices 3 and 4 follows D–A. Selecting 3 and 0 follows D–C–B–A.
 
 To follow a published drainage divide across several basins, put the provider IDs for each side in `basin_groups` on a named line selector.
 
@@ -128,6 +128,8 @@ Keep each continuous feature in one section. For example, to follow an ocean con
 
 The [shared longitude helpers](../../geodesy/README.md#work-with-distances-and-paths) align source lines, polygon arcs and basin groups before planar operations. Polygon shells and holes share the same grid. If a whole polygon cannot be moved to that grid without rounding a vertex, import stops before the overlay can create or erase a shared edge.
 
+For `arc_through` and contour `near` hints, the closest path must be unique. The importer compares distances in degrees on a longitude grid using the [neighboring copies of the hint](../../geodesy/README.md#work-with-distances-and-paths). On a projected raster it compares distances in native units after projecting the hint once.
+
 On the date-line grid a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and integer offsets. Each contact retains its position along both edges so trimming can distinguish even very close cuts. If shifting would collapse two distinct retained vertices, the import fails. The assembler records each join’s vertex index as it appends the sections. These indices supply both the reported joins and the saved `after_edges`.
 
 The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. An exact half-turn needs a midpoint only when signing its longitudes would reverse its direction, as in 90° to 270°.
@@ -142,6 +144,7 @@ Touching or following a meridian is fine. If a construction crosses both Greenwi
 | [`recipe.py`](recipe.py) | Define section, endpoint and join choices. |
 | [`sources.py`](sources.py) | Resolve files, select published lines and locate source points. |
 | [`contours.py`](contours.py) | Trace elevation and ocean contours. |
+| [`proximity.py`](proximity.py) | Select the nearest arc or connected contour. |
 | [`assembly.py`](assembly.py) | Align longitudes, resolve intersections, trim and validate the finished line. |
 | [`sections.py`](sections.py) | Define and fingerprint section measurements for review. |
 

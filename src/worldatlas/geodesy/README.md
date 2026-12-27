@@ -20,6 +20,8 @@ For a polygon that may cross the date line, use `read_geometry()` to check the s
 
 `longitude_shift()` decides the direction of an edge from the original coordinates. `longitude_offsets()` accumulates these whole turns along a path. `align_longitudes()` places several paths on a common grid while preserving those decisions. Keep the offsets separate from the source. For example, subtracting 360 from a rounded working longitude can change the last digit of the source vertex.
 
+For a planar distance in degrees, use `longitude_copies()` on the signed hint. It gives Shapely the point and its two neighbors one turn away. A hint at 179.9° E can then select a line at 179° W even if the line stays entirely west of the date line.
+
 Use `split_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
 
 The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic_length(points)` measures the full path through an ordered sequence of vertices. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.

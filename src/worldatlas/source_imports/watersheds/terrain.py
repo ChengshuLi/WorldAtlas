@@ -9,8 +9,6 @@ import numpy as np
 from osgeo import gdal, gdal_array
 from pyproj import CRS, Transformer
 
-from worldatlas.geodesy.wgs84 import LongitudeOrigin
-
 gdal.UseExceptions()
 
 type Bounds = tuple[float, float, float, float]
@@ -186,8 +184,6 @@ class TerrainGrid:
         secondary_cells: Number of primary heights filled from secondary terrain.
         native_origin: The transform for the full grid, when known.
         window_offset: Row and column where this crop starts in the full grid.
-        longitude_origin: Western limit of the WGS84 longitude range for
-            lookup points. Crops crossing 180° use 0 to 360 degrees.
     """
 
     elevation: np.ndarray
@@ -196,7 +192,6 @@ class TerrainGrid:
     secondary_cells: int = 0
     native_origin: tuple[float, float, float, float, float, float] | None = None
     window_offset: tuple[int, int] = (0, 0)
-    longitude_origin: LongitudeOrigin = -180
 
     def geographic_bounds(self) -> tuple[float, float, float, float]:
         """Project the crop edges to WGS84.
@@ -409,7 +404,6 @@ def read_native_elevation_crop(
         crs,
         native_origin=origin,
         window_offset=(row0, col0),
-        longitude_origin=0 if crosses_dateline else -180,
     )
 
 

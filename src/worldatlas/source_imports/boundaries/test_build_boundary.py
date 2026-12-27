@@ -991,6 +991,33 @@ class StorageTests(unittest.TestCase):
         }
         return raw
 
+    def test_arc_hint_at_an_intersection_cannot_pick_a_side_by_rounding(self):
+        x = -100.1
+        self.vector_recipe({
+            'ring': [[179., 0.], [-98., 0.], [-98., 2.], [179., 2.], [179., 0.]],
+            'cut': [[x, -1.], [x, 1.]],
+        })
+        self.recipe.update(
+            sections=[dict(line='ring', arc_through=[x, 0])], joins=[],
+            start=dict(intersection=['ring', 'cut'], near=[x, 0]),
+            end=dict(line='ring', vertex=3),
+        )
+        self.store()
+        with self.assertRaisesRegex(ValueError, 'arc_through'):
+            self.build()
+        self.assertIsNone(self.row())
+
+        # One representable step away from the cut is already a unique choice.
+        for direction, interior in [
+            (-180, [[179, 0]]),
+            (0, [[-98, 0], [-98, 2]]),
+        ]:
+            hint = float(np.nextafter(x, direction))
+            self.recipe['sections'][0]['arc_through'] = [hint, 0]
+            self.store()
+            self.build()
+            self.assertEqual(self.row()[0]['coordinates'], [[x, 0], *interior, [179, 2]])
+
     def test_close_intersections_keep_edge_order_after_a_discarded_crossing(self):
         a, b = -100.10000000000002, -100.1
         self.assertEqual(a + 360, b + 360)

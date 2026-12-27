@@ -14,7 +14,6 @@ from shapely import distance, get_coordinates, linestrings
 from shapely import intersection as intersect_geometries
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
-from shapely.ops import nearest_points
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
@@ -26,10 +25,12 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     geodesic_distances,
     geodesic_length,
+    longitude_copies,
     longitude_in_range,
     longitude_offsets,
     longitude_shift,
 )
+from worldatlas.source_imports.boundaries.proximity import nearest_line
 
 if TYPE_CHECKING:
     from worldatlas.source_imports.watersheds.boundary import Divide
@@ -382,11 +383,11 @@ def _edge_position(
 
 
 def _line_position(xy: np.ndarray, point: tuple[float, float]) -> _LinePosition:
-    """Locate a projected hint or a GEOS contact without a source edge ID.
+    """Locate a GEOS contact without a source edge ID.
 
     Args:
         xy: N-by-2 array of aligned vertices.
-        point: Join or projected arc hint on that grid.
+        point: Join on that grid.
 
     Returns:
         The vertex or position along the nearest edge.
@@ -439,23 +440,21 @@ def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
     return origin
 
 
-def point_on_grid(
-    point: Sequence[float], section: LineString | Divide, origin: LongitudeOrigin
+def _point_on_grid(
+    point: Sequence[float], section: LineString, origin: LongitudeOrigin
 ) -> tuple[float, float]:
     """Use the same representation of a meridian as the line being trimmed.
 
     Args:
-        point: Source endpoint or arc hint as longitude and latitude.
-        section: Line or divide in the working grid.
+        point: Source endpoint as longitude and latitude.
+        section: Line in the working grid.
         origin: Western edge of that grid in degrees.
 
     Returns:
         Longitude and latitude on the section's side of the grid edge.
     """
     x = longitude_in_range(point[0], origin)
-    if isinstance(section, LineString) and x in (origin, origin + 360):
-        # An arc hint can lie just off the line. Use the closer copy of
-        # the meridian for the same planar projection used when trimming.
+    if x in (origin, origin + 360):
         x = min(
             (origin, origin + 360),
             key=lambda edge: section.distance(Point(edge, point[1])),
@@ -589,7 +588,7 @@ def _grid_contacts(
         queries = _line_edges(xy[:-1], xy[1:])
     else:
         right = None
-        point = point_on_grid(second, LineString(aligned), 0)
+        point = _point_on_grid(second, LineString(aligned), 0)
         queries = np.array([Point(point)])
         other = np.array([second, second])
         shifts = np.full(2, longitude_shift(point[0], second[0]))
@@ -631,7 +630,7 @@ def covers_point(section: Section, join: Join, origin: LongitudeOrigin) -> bool:
         join.positions.extend(hit.positions)
         return True
     path = cast(LineString, section.path)
-    return path.covers(Point(point_on_grid(point, path, origin)))
+    return path.covers(Point(_point_on_grid(point, path, origin)))
 
 
 class AssembledLine(NamedTuple):
@@ -685,8 +684,8 @@ def _trim_line(
                 return cut
         return _line_position(xy, point)
 
-    start_point = point_on_grid(first.point, line, origin)
-    end_point = point_on_grid(last.point, line, origin)
+    start_point = _point_on_grid(first.point, line, origin)
+    end_point = _point_on_grid(last.point, line, origin)
     start = position(first, start_point)
     end = position(last, end_point)
     through = section.arc_through
@@ -694,23 +693,33 @@ def _trim_line(
     # Include only vertices strictly between the two exact join points.
     left = low.vertex + 1
     right = high.vertex + int(bool(high.fraction))
-    wrap = False
+    indices = np.arange(left, right)
     if through is not None:
-        projected, _ = nearest_points(line, Point(point_on_grid(through, line, origin)))
-        hint = _line_position(xy, (projected.x, projected.y))
-        if not line.is_ring or start == end or hint in (start, end):
-            raise ValueError(
-                'arc_through must select one arc between two points on a ring'
-            )
-        wrap = not low < hint < high
+        if not line.is_ring or start == end:
+            raise ValueError('arc_through requires two distinct points on a ring')
+        # Use the copy containing the signed hint. Shifting both −100.1
+        # and its immediate western neighbor by 360 would make them equal.
+        ring = xy
+        cuts = np.array([start_point, end_point])
+        if section.offsets.size and through[0] < 0:
+            ring = get_coordinates(source)
+            ring[:, 0] += section.offsets - 360
+            for cut, join in zip(cuts, (first, last), strict=True):
+                x = join.point[0]
+                cut[0] = x + (longitude_shift(cut[0], x) - 360)
+        # Both arcs share the same cuts, including off-vertex intersections.
+        lo, hi = cuts if start < end else cuts[::-1]
+        around = np.concatenate((np.arange(right, len(xy)), np.arange(1, left)))
+        direct = LineString(np.vstack((lo, ring[left:right], hi)))
+        other = LineString(np.vstack((hi, ring[around], lo)))
+        arc = nearest_line(
+            (direct, other), longitude_copies(through), 'arc for arc_through'
+        )
+        if arc is other:
+            indices = around[::-1]
     elif start == end:
         raise ValueError('boundary section has coincident or invalid joins')
-    if wrap:
-        # The closing vertex and vertex zero denote the same point.
-        indices = np.concatenate((np.arange(right, len(xy)), np.arange(1, left)))
-    else:
-        indices = np.arange(left, right)
-    if (start > end) != wrap:
+    if start > end:
         indices = indices[::-1]
     if origin == -180:
         return [start_point, *map(tuple, xy[indices]), end_point], start, end
