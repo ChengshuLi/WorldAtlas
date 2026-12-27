@@ -6,7 +6,7 @@ from typing import NotRequired, TypedDict
 
 from psycopg.types.json import Jsonb
 
-from worldatlas.geodesy.geojson import validate_geometry
+from worldatlas.geodesy.geojson import SectionBreaks, validate_geometry
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import is_nonblank
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -17,6 +17,7 @@ class Feature(TypedDict):
 
     feature_id: str
     geometry: Mapping[str, JSONValue]
+    section_breaks: NotRequired[SectionBreaks]
 
 
 class ImportTiming(TypedDict):
@@ -69,8 +70,14 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
     for feature in features:
         geometry = feature["geometry"]
         validate_geometry(geometry)
+        breaks = feature.get("section_breaks")
         records.append(
-            (feature["feature_id"], Jsonb(dict(geometry)), runtime.recipe_id)
+            (
+                feature["feature_id"],
+                Jsonb(dict(geometry)),
+                runtime.recipe_id,
+                Jsonb(breaks) if breaks is not None else None,
+            )
         )
     with runtime.connect() as database, database.transaction():
         row = database.execute(
@@ -83,8 +90,11 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
             )
         with database.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO atlas.source_features (id,geometry,construction_id) VALUES (%s,%s,%s) "
-                "ON CONFLICT (id) DO UPDATE SET geometry=EXCLUDED.geometry "
+                "INSERT INTO atlas.source_features "
+                "(id,geometry,construction_id,section_breaks) "
+                "VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (id) DO UPDATE SET geometry=EXCLUDED.geometry, "
+                "section_breaks=EXCLUDED.section_breaks "
                 "WHERE atlas.source_features.construction_id=EXCLUDED.construction_id",
                 records,
             )

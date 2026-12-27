@@ -44,6 +44,15 @@ CREATE TABLE atlas.source_features (
     id text PRIMARY KEY CHECK (atlas.nonblank(id)),
     geometry jsonb NOT NULL,
     construction_id text NOT NULL REFERENCES atlas.construction_records(id),
+    section_breaks jsonb,
+    CONSTRAINT source_features_breaks_check CHECK (section_breaks IS NULL OR (
+        geometry->>'type' IN ('LineString', 'MultiLineString')
+        AND jsonb_typeof(section_breaks) = 'object'
+        AND section_breaks ?& ARRAY['after_edges', 'connector_m', 'sha256']
+        AND jsonb_typeof(section_breaks->'after_edges') = 'array'
+        AND jsonb_typeof(section_breaks->'connector_m') = 'object'
+        AND COALESCE(section_breaks->>'sha256' ~ '^[0-9a-f]{64}$', false)
+    )),
     CONSTRAINT source_features_geometry_check CHECK (atlas.valid_source_geometry(geometry))
 );
 

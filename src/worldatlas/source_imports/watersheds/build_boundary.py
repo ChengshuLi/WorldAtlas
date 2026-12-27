@@ -19,17 +19,18 @@ from pyproj import Transformer, datadir
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position
+from worldatlas.geodesy.geojson import Position, SectionBreaks
 from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     longitude_in_range,
 )
+from worldatlas.shared.files import JSONValue, compact_json_bytes
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources
-from worldatlas.source_imports.shared.storage import save_features
+from worldatlas.source_imports.shared.storage import Feature, save_features
 from worldatlas.source_imports.watersheds.basins import Basins, OutletCoverage
 from worldatlas.source_imports.watersheds.boundary import (
     BoundaryGeometry,
@@ -1081,6 +1082,59 @@ def _assemble_sections(
     return geometry, followed_sources, chosen_joins
 
 
+def section_breaks(
+    geometry: BoundaryGeometry,
+    report: BoundaryReport,
+    arguments: dict[str, JSONValue],
+    checksums: dict[str, str],
+) -> SectionBreaks:
+    """Locate each calculated join in the final geometry for offline review.
+
+    Args:
+        geometry: Assembled line after removing duplicates and splitting at 180°.
+        report: Joins and connection measurements from this construction.
+        arguments: Saved recipe arguments.
+        checksums: Verified SHA-256 by source ID.
+
+    Returns:
+        Cumulative edge counts, connector lengths and their input fingerprint.
+
+    Raises:
+        ValueError: A join is missing or leaves a section without edges.
+    """
+    parts = (
+        [geometry["coordinates"]]
+        if geometry["type"] == "LineString"
+        else geometry["coordinates"]
+    )
+    joins = report['joins']
+    ends: list[int] = []
+    offset = 0
+    for part in parts:
+        # At the date line the next part starts with the same vertex. Count
+        # only real edges, so a split there belongs to one join exactly once.
+        for i in range(1, len(part)):
+            if len(ends) == len(joins):
+                break
+            x, y = part[i]
+            lon, lat = joins[len(ends)]
+            if y == lat and (x == lon or abs(x) == abs(lon) == 180):
+                ends.append(offset + i)
+        offset += len(part) - 1
+    if len(ends) != len(joins) or (ends and ends[-1] == offset):
+        raise ValueError('Boundary joins must be interior vertices in section order')
+    lengths = {
+        index: connection['point_snap_m']
+        if 'point_snap_m' in connection
+        else sum(w['length_m'] for w in connection['waypoints'])
+        for index, connection in report['connections'].items()
+    }
+    digest = hashlib.sha256(
+        compact_json_bytes([arguments, checksums, geometry, ends, lengths])
+    ).hexdigest()
+    return SectionBreaks(after_edges=ends, connector_m=lengths, sha256=digest)
+
+
 def watershed_boundary(
     runtime: Runtime,
     *,
@@ -1120,10 +1174,12 @@ def watershed_boundary(
     # Neon checks the evidence links when the recipe is saved. Only calculation
     # inputs go through the file cache.
     acquisition = {}
+    checksums: dict[str, str] = {}
     paths = acquire_sources(
         runtime,
         list(sources.values()),
         timing=acquisition,
+        checksums=checksums,
     )
     # Turn the downloaded paths back into the file names the recipe uses.
     files = dict(zip(sources, paths, strict=True))
@@ -1140,7 +1196,12 @@ def watershed_boundary(
     versions = runtime_versions()
     started = time.monotonic()
     # Save only after the complete line passes the drainage and crossing checks.
-    save_features(runtime, [{"feature_id": feature_id, "geometry": geometry}])
+    feature: Feature = {"feature_id": feature_id, "geometry": geometry}
+    if report['joins'] or report['connections']:
+        feature['section_breaks'] = section_breaks(
+            geometry, report, runtime.arguments, checksums
+        )
+    save_features(runtime, [feature])
     staging_seconds = acquisition['source_staging_seconds']
     download_seconds = acquisition.get('download_seconds', 0.0)
     return {

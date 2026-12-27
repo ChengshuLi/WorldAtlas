@@ -148,14 +148,18 @@ def read_selection(
         features: list[GeographicFeature] = []
         with database.cursor(name="selected_features") as cursor:
             cursor.execute(
-                "SELECT id,geometry::text FROM atlas.source_features "
+                "SELECT id,geometry::text,section_breaks FROM atlas.source_features "
                 "WHERE id=ANY(%s) ORDER BY id",
                 (sorted(feature_refs),),
             )
-            for feature_id, geometry in cursor:
-                features.append(
-                    {**feature_refs[feature_id], "geometry": json.loads(geometry)}
-                )
+            for feature_id, geometry, breaks in cursor:
+                feature: GeographicFeature = {
+                    **feature_refs[feature_id],
+                    "geometry": json.loads(geometry),
+                }
+                if breaks is not None:
+                    feature["section_breaks"] = breaks
+                features.append(feature)
 
         # data["sources"] names the files behind the saved geometry and rule
         # citations. Keep their catalog rows so we can trace those records.

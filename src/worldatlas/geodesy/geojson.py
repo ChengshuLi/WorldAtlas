@@ -63,6 +63,19 @@ type Ring[PointCoordinates] = Annotated[
 ]
 
 
+class SectionBreaks(TypedDict):
+    """Index the joins of an assembled line by cumulative edge count.
+
+    Only edges within a GeoJSON part count. Connector lengths in metres use
+    zero-based section numbers. The digest binds both to the imported line,
+    recipe and file hashes.
+    """
+
+    after_edges: list[int]
+    connector_m: dict[str, float]
+    sha256: str
+
+
 class Geometry[Kind: str, Coordinates](TypedDict, closed=True):
     """Record the GeoJSON type and coordinate arrays for one geometry."""
 

@@ -4,7 +4,7 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import Field, JsonValue
 
-from worldatlas.geodesy.geojson import GeoJSONGeometry
+from worldatlas.geodesy.geojson import GeoJSONGeometry, SectionBreaks
 
 type PhysicalClass = Literal["land", "water"]
 type EligibleClass = Literal["land", "water", "mixed"]
@@ -99,6 +99,7 @@ class GeographicFeature(FeatureReference):
     """Hold an imported feature and its exact WGS84 GeoJSON geometry."""
 
     geometry: GeoJSONGeometry
+    section_breaks: NotRequired[SectionBreaks]
 
 
 class SourceReference(TypedDict):

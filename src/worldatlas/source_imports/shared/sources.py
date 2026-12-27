@@ -101,6 +101,7 @@ def acquire_sources(
     requests: Sequence[SourceId],
     *,
     timing: dict[str, Any] | None = None,
+    checksums: dict[str, str] | None = None,
 ) -> list[Path]:
     """Resolve every source together and stage the files needed for calculation.
 
@@ -111,6 +112,7 @@ def acquire_sources(
         runtime: The import's database connection factory and cache directory.
         requests: Source IDs for the files to acquire, in caller order.
         timing: Optional dictionary for catalog, staging, and transfer times.
+        checksums: If supplied, record the verified SHA-256 by source ID.
 
     Returns:
         Verified local paths in request order.
@@ -137,4 +139,6 @@ def acquire_sources(
         timing['download_seconds'] = sum(end - start for start, end in intervals)
     if timing is not None:
         timing['source_staging_seconds'] = time.monotonic() - started
+    if checksums is not None:
+        checksums.update({key: pin["sha256"] for key, pin in sources.items()})
     return paths

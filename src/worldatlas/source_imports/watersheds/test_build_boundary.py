@@ -1,6 +1,7 @@
 """Build a small boundary from files and check how the importer saves it."""
 from contextlib import nullcontext
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -19,12 +20,16 @@ from pyproj import CRS, Transformer
 from shapely import line_merge
 from shapely.geometry import MultiLineString, box, mapping
 
+from worldatlas.shared.files import compact_json_bytes, sha256_file
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.map_build.core.rle import complete_row
 from worldatlas.source_imports.run_import import run_import
-from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
+from worldatlas.source_imports.watersheds.build_boundary import (
+    construct_boundary,
+    section_breaks,
+)
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
 
 
@@ -120,6 +125,21 @@ def build_fixture(recipe, files):
 
 class ConstructionTests(unittest.TestCase):
     """Calculate small native-grid boundaries from local source files."""
+
+    def test_section_breaks_count_only_real_edges_at_the_date_line(self):
+        geometry = dict(type='MultiLineString', coordinates=[
+            [[179, 1], [180, 2]], [[-180, 2], [-179, 3], [-178, 3], [-177, 4]],
+        ])
+        report = dict(joins=[[-180, 2], [-179, 3]], connections={
+            '0': {'point_snap_m': 15.0},
+            '1': {'waypoints': [{'length_m': 2.5}, {'length_m': 3.0}]},
+        })
+        breaks = section_breaks(geometry, report, {}, {})
+        self.assertEqual(breaks['after_edges'], [1, 2])
+        self.assertEqual(breaks['connector_m'], {'0': 15.0, '1': 5.5})
+        for joins in [[[-179, 4]], [[-177, 4]], [[-179, 3], [180, 2]]]:
+            with self.subTest(joins=joins), self.assertRaisesRegex(ValueError, 'interior'):
+                section_breaks(geometry, dict(report, joins=joins), {}, {})
 
     def test_numeric_and_text_waterway_reversals_produce_the_same_result(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -638,6 +658,29 @@ class StorageTests(unittest.TestCase):
         return self.db.execute(
             "SELECT geometry,construction_id FROM atlas.source_features"
         ).fetchone()
+
+    def test_review_joins_match_the_exact_saved_line_and_inputs(self):
+        report = self.build()
+        geometry, breaks = self.db.execute(
+            'SELECT geometry, section_breaks FROM atlas.source_features'
+        ).fetchone()
+        pins = {self.recipe['sources'][alias]: sha256_file(path)
+                for alias, path in self.files.items()}
+        ends = [geometry['coordinates'].index(join) for join in report['joins']]
+        self.assertEqual(len(ends), 2)
+        key = hashlib.sha256(
+            compact_json_bytes([self.recipe, pins, geometry, ends, {}])
+        ).hexdigest()
+        self.assertEqual(breaks, dict(after_edges=ends, connector_m={}, sha256=key))
+
+        self.recipe.update(
+            sections=[{'line': 'before'}], joins=[], end={'point': [.005, .005]}
+        )
+        self.store()
+        self.build()
+        self.assertIsNone(self.db.execute(
+            'SELECT section_breaks FROM atlas.source_features'
+        ).fetchone()[0])
 
     def test_repeat_and_edit_recipe_preserve_geometry_and_sources(self):
         self.build()

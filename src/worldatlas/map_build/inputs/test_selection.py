@@ -169,7 +169,8 @@ class SelectionTests(unittest.TestCase):
                 "DELETE FROM atlas.geographic_rules WHERE id='__selection_rule'"
             )
             self.writer.execute(
-                "DELETE FROM atlas.source_features WHERE id='__selection_point'"
+                "DELETE FROM atlas.source_features "
+                "WHERE id IN ('__selection_point','__selection_line')"
             )
             self.writer.execute(
                 "DELETE FROM atlas.construction_records WHERE id='__selection_recipe'"
@@ -191,6 +192,31 @@ class SelectionTests(unittest.TestCase):
                 database.info.transaction_status, psycopg.pq.TransactionStatus.IDLE
             )
             return result
+
+    def test_selection_keeps_line_breaks_and_omits_absent_values(self):
+        line = dict(type='LineString', coordinates=[[1, 1], [2, 2], [3, 3]])
+        breaks = dict(after_edges=[1], connector_m={}, sha256='c' * 64)
+        with self.writer.transaction():
+            self.writer.execute(
+                "INSERT INTO atlas.source_features "
+                "VALUES ('__selection_line',%s,'__selection_recipe',%s)",
+                (Jsonb(line), Jsonb(breaks)),
+            )
+            self.writer.execute(
+                "UPDATE atlas.geographic_rules SET operation='divide_area',unit='cell' "
+                "WHERE id='__selection_rule'"
+            )
+            self.writer.execute(
+                "UPDATE atlas.geographic_rule_targets "
+                "SET label_point_id='__selection_point' WHERE rule_id='__selection_rule'"
+            )
+            self.writer.execute(
+                "INSERT INTO atlas.geographic_rule_features "
+                "VALUES ('__selection_rule','__selection_line','boundary_line')"
+            )
+        feature, point = self.read()['geography']['features']
+        self.assertEqual(feature['section_breaks'], breaks)
+        self.assertNotIn('section_breaks', point)
 
     def test_geometry_construction_raw_metadata_and_links_are_frozen(self):
         frozen = self.read()

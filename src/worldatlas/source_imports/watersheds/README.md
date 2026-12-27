@@ -8,6 +8,8 @@ Find and run the `watershed_boundary` recipe using the [common import command](.
 
 The importer checks joins and applicable river crossings before saving the line. The result reports source verification, calculation and database-write times, with R2 transfer time separate from local verification.
 
+The importer saves [section breaks](../../../../database/README.md#source-features) with the geometry so local review can recover each section without rerunning the construction.
+
 ## How it works
 
 ### Construction settings
