@@ -3,10 +3,21 @@
 import math
 import unittest
 
+import numpy as np
+
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.tiles import group_tile_indices
 
 
 class GridTests(unittest.TestCase):
+    def test_tile_groups_preserve_record_order_and_skip_empty_tiles(self):
+        self.assertEqual(list(group_tile_indices(np.array([], dtype=int))), [])
+        keys = np.array([5, 1, 5, 3, 1])
+        self.assertEqual(
+            [(k, ids.tolist()) for k, ids in group_tile_indices(keys)],
+            [(1, [1, 4]), (3, [3]), (5, [0, 2])],
+        )
+
     def test_grid_rejects_bad_origins_steps_and_dimensions(self):
         for change in (
             {"west": 0}, {"north": 80}, {"width": 0}, {"height": 3},

@@ -20,7 +20,10 @@ from worldatlas.map_build.core.partition import (
     split_grid_line,
 )
 from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
-from worldatlas.map_build.core.tiles import split_runs_into_tile_columns
+from worldatlas.map_build.core.tiles import (
+    group_tile_indices,
+    split_runs_into_tile_columns,
+)
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import task_scratch
@@ -88,9 +91,8 @@ def _parent_tiles(
         source, columns, starts, stops = split_runs_into_tile_columns(
             left, right, TILE_SIDE
         )
-        order = columns.argsort(kind="stable")
-        for ids in np.split(order, np.flatnonzero(np.diff(columns[order])) + 1):
-            key = band * tiles_per_row + int(columns[ids[0]])
+        for column, ids in group_tile_indices(columns):
+            key = band * tiles_per_row + column
             if key not in keys:
                 continue
             tile = windows[key]
@@ -142,12 +144,11 @@ class LandCut:
         cuts = cast(shp.MultiLineString, shp.multilinestrings(lines))
         network = shp.union(land.boundary, cuts)
         polygons = shp.get_parts(shp.polygonize([network]))
-        # A face can be too narrow for a representable interior point.
-        # If its sample lands on the coast, check the whole face so we
-        # keep narrow land connections and exclude adjacent holes.
-        samples = shp.point_on_surface(polygons)
-        inside = shp.contains(land, samples)
-        on_coast = ~inside & shp.intersects(land, samples)
+        # For a very narrow face the interior point can round onto the coast.
+        # Test the whole polygon in that case to distinguish land from a hole.
+        points = shp.point_on_surface(polygons)
+        inside = shp.contains(land, points)
+        on_coast = ~inside & shp.intersects(land, points)
         inside[on_coast] = shp.covers(land, polygons[on_coast])
         parts = polygons[inside]
         ties = {}
@@ -215,7 +216,8 @@ def _parent_land_mask(
         edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
         edges[rows, starts] += 1
         edges[rows, stops] -= 1
-        return edges[:, :-1].cumsum(axis=1, dtype=np.int8)
+        np.cumsum(edges, axis=1, dtype=np.int8, out=edges)
+        return edges[:, :-1]
 
     if key is None:
         mask = np.zeros((bottom - top, right - left), dtype=np.int8)
@@ -270,16 +272,15 @@ def scoped_components(
         for k, spans in _parent_tiles(parent, keys, windows):
             check_cancelled()
             selected.append(k)
-            tile = windows[k]
-            if cut is None and spans is None:
-                continue
-            if (
-                cut is not None
-                and k not in additions
-                and not len(cut.lines.query(tile.polygon(grid)))
-            ):
-                continue
-            pending.append((k, spans))
+            if cut is None:
+                # Only partial tiles can be changed by the parent outline.
+                rebuild = spans is not None
+            else:
+                rebuild = k in additions or bool(
+                    cut.lines.query(windows[k].polygon(grid)).size
+                )
+            if rebuild:
+                pending.append((k, spans))
 
         def render(job: tuple[int, np.ndarray | None]) -> tuple[int, Path] | None:
             """Rebuild only the tiles touched by the parent edge or this rule.

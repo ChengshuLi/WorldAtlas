@@ -4,7 +4,7 @@ import gzip
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, closing
 from functools import partial
-from itertools import batched, groupby, pairwise
+from itertools import batched, groupby
 from operator import itemgetter
 from pathlib import Path
 from threading import Lock
@@ -19,6 +19,7 @@ from osgeo import ogr
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import dense_run_ends
+from worldatlas.map_build.core.tiles import group_tile_indices
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunFilePins, RunLock
@@ -222,16 +223,11 @@ def _index_source(
             # Point features must not puncture land.
             polygons = shp.get_dimensions(shapes)[rows] == 2
             rows, keys = rows[polygons], keys[polygons]
-            order = keys.argsort(kind='stable')
-            cuts = np.flatnonzero(np.diff(keys[order])) + 1
-            for start, end in pairwise([0, *cuts, len(order)]):
-                if start == end:
-                    continue
-                key = int(keys[order[start]])
-                counts[key] = counts.get(key, 0) + int(end - start)
-                values = np.empty((end - start, 3), dtype='<i8')
+            for key, indices in group_tile_indices(keys):
+                counts[key] = counts.get(key, 0) + len(indices)
+                values = np.empty((len(indices), 3), dtype='<i8')
                 values[:, :2] = (file, group)
-                values[:, 2] = ids[rows[order[start:end]]]
+                values[:, 2] = ids[rows[indices]]
                 with gzip.open(directory / str(key), 'ab', compresslevel=1) as stream:
                     stream.write(values)
 
