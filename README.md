@@ -63,7 +63,9 @@ The [database guide](database/README.md) covers schema setup, upgrades, branch a
 
 ### Python checks
 
-From the project Python environment, run the same formatting, type and coverage checks as Linux CI. Set up local PostgreSQL first. [Database test setup](database/README.md#tests)
+Before running the Python checks, [set up local PostgreSQL](database/README.md#tests) and install the Node.js version in [`.node-version`](.node-version). Pyright runs through `npx`.
+
+From the project Python environment, run the same formatting, type and coverage checks as Linux CI.
 
 ```bash
 python -m pip install -e '.[checks]'
