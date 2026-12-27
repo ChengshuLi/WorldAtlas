@@ -79,15 +79,15 @@ The goal is to represent every important inhabited island and every island of hi
 
 Non-river-water locations are named and selectable. Land-continent groups include nearby seas, island-region waters, and lakes. Ocean groups cover the remaining ocean waters. Broad waters may be grouped with relevant continents. Adjacent groups may share large seas. Some lakes may be too small to appear at this resolution.
 
-The following rules govern World → continents. See [water assignment](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) for how the builder measures distances and selects eligible shores. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
+For World → continents, coastal and named-basin rules share [one assignment step](../src/worldatlas/map_build/README.md#inside-one-parent-division). Both use the same land assignments. The [water guide](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) explains how the builder selects eligible shores and measures distances. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
 
 **Bounded and shared seas.** Group these seas separately using documented geographic limits, including their bays, sounds, and passages. List the waters that belong to each sea group. A source dataset may draw the main sea, its bays, and its passages separately. Apply the chosen geographic boundary convention consistently when source conventions differ. Use `nearest_basin_water` for shared seas.
 
 **Open coasts.** Set the `nearest_coastal_water` limit to 12 nautical miles (22.224 km) worldwide. An island generates a buffer only if it appears on the land grid. The buffer defines a geographic grouping for this map.
 
-**Ocean assignments and connections.** Verify ocean labels and check which cells connect by shared edges, across all oceans and within each one. Include connections where the map’s left and right edges meet. Explain any expected separations.
+**Remaining water.** After coastal and named-basin assignments, use each ocean’s `connected_to` points to identify connected open water. Within that water, apply the [IHO S-130 polygons](../src/worldatlas/source_imports/iho/README.md) for the Arctic, Atlantic, Indian and Pacific oceans. Use `nearest_water` for the remaining pockets, including those near islands.
 
-**Remaining water.** After coastal and named-basin assignments, use each ocean’s `connected_to` points to identify connected open water. Within that water, apply the [IHO S-130 polygons](../src/worldatlas/source_imports/iho/README.md) for the Arctic, Atlantic, Indian and Pacific oceans. Use `nearest_water` for the remaining pockets, including those near islands. Review unexpected assignments against the source geography.
+**Review ocean assignments.** Verify ocean labels and check which cells connect by shared edges, across all oceans and within each one. Include connections where the map’s left and right edges meet. Explain expected separations and check unexpected assignments against the source geography.
 
 #### Editable records and published grid
 
