@@ -54,6 +54,61 @@ def wrapped_column_gap(
     return np.minimum(direct, wrapped)
 
 
+@njit(cache=True)
+def _reference_candidates(
+    query_latitude: float,
+    first_column: int,
+    end_column: int,
+    runs: np.ndarray,
+    grid_width: int,
+    north: float,
+    distance_upper_bound: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Discard reference runs beyond the current search radius in a single pass.
+
+    Returns:
+        Longitude gaps and latitudes in degrees, and the corresponding owners.
+    """
+    step = 360 / grid_width
+    limit = distance_upper_bound + DISTANCE_BOUND_ROUNDING_METRES
+    query_radians = math.radians(query_latitude)
+    cos_query = math.cos(query_radians)
+    sin_query = math.sin(query_radians)
+    gaps = np.empty(len(runs), np.float64)
+    latitudes = np.empty(len(runs), np.float64)
+    owners = np.empty(len(runs), np.int64)
+    n = 0
+    for i in range(len(runs)):
+        row, start, stop, owner = runs[i]
+        if row < 0 or not 0 <= start < stop <= grid_width or not 0 < owner < 2**32:
+            raise ValueError("invalid runs")
+        latitude = north - (row + 0.5) * step
+        if abs(latitude) > 90:
+            raise ValueError("invalid latitude")
+        # The latitude difference alone can already rule out this row.
+        if math.radians(abs(latitude - query_latitude)) * MIN_RADIUS > limit:
+            continue
+        gap = (
+            int(wrapped_column_gap(first_column, end_column, start, stop, grid_width))
+            * step
+        )
+        radians = math.radians(latitude)
+        cos_ref = math.cos(radians)
+        sin_ref = math.sin(radians)
+        arc = math.radians(gap)
+        projected = cos_ref * math.cos(arc)
+        east = cos_ref * math.sin(arc)
+        northward = cos_query * sin_ref - sin_query * projected
+        dot = sin_query * sin_ref + cos_query * projected
+        angle = math.atan2(math.hypot(east, northward), dot)
+        if angle * MIN_RADIUS <= limit:
+            gaps[n] = gap
+            latitudes[n] = latitude
+            owners[n] = owner
+            n += 1
+    return gaps[:n], latitudes[:n], owners[:n]
+
+
 def best_reference_run_match(
     query_row: int,
     first_column: int,
@@ -102,50 +157,20 @@ def best_reference_run_match(
         return None
     if runs.ndim != 2 or runs.shape[1] != 4:
         raise ValueError("invalid records")
-    reference_rows, reference_starts, reference_ends, owner_entity_ids = runs.astype(
-        np.int64
-    ).T
-    if (
-        np.any(reference_rows < 0)
-        or np.any(reference_starts < 0)
-        or np.any(reference_starts >= reference_ends)
-        or np.any(reference_ends > grid_width)
-        or np.any((owner_entity_ids <= 0) | (owner_entity_ids >= 2**32))
-    ):
-        raise ValueError("invalid runs")
-    step = 360 / grid_width
-    query_latitude = north - (query_row + 0.5) * step
-    reference_latitudes = north - (reference_rows + 0.5) * step
-    if abs(query_latitude) > 90 or np.any(np.abs(reference_latitudes) > 90):
+    query_latitude = north - (query_row + 0.5) * (360 / grid_width)
+    if not -90 <= query_latitude <= 90:
         raise ValueError("invalid latitude")
-    column_gaps = np.asarray(
-        wrapped_column_gap(
-            first_column, end_column, reference_starts, reference_ends, grid_width
-        )
-    )
-    longitude_gaps = np.deg2rad(column_gaps * step)
-    query_latitude_radians = math.radians(query_latitude)
-    reference_latitudes_radians = np.deg2rad(reference_latitudes)
-    cos_query = math.cos(query_latitude_radians)
-    sin_query = math.sin(query_latitude_radians)
-    cos_reference = np.cos(reference_latitudes_radians)
-    sin_reference = np.sin(reference_latitudes_radians)
-    cos_gap = np.cos(longitude_gaps)
-    east = cos_reference * np.sin(longitude_gaps)
-    northward = cos_query * sin_reference - sin_query * cos_reference * cos_gap
-    dot_product = sin_query * sin_reference + cos_query * cos_reference * cos_gap
-    angles = np.arctan2(np.hypot(east, northward), dot_product)
-    runs_to_measure = np.flatnonzero(
-        angles * MIN_RADIUS <= distance_upper_bound + DISTANCE_BOUND_ROUNDING_METRES
-    )
-    if not len(runs_to_measure):
-        return None
-    distances = geodesic_distances(
-        0.0,
+    gaps, latitudes, owners = _reference_candidates(
         query_latitude,
-        column_gaps[runs_to_measure] * step,
-        reference_latitudes[runs_to_measure],
+        first_column,
+        end_column,
+        runs.astype(np.int64, copy=False),
+        grid_width,
+        north,
+        distance_upper_bound,
     )
+    if not len(gaps):
+        return None
+    distances = geodesic_distances(0.0, query_latitude, gaps, latitudes)
     best_distance = float(distances.min())
-    tied_owners = owner_entity_ids[runs_to_measure[distances == best_distance]]
-    return best_distance, int(tied_owners.min())
+    return best_distance, int(owners[distances == best_distance].min())

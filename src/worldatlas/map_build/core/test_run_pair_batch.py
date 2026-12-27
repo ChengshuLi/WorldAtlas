@@ -51,6 +51,12 @@ class BestReferenceRunMatchTests(unittest.TestCase):
             best_reference_run_match(0, 0, 1, [], 360, distance_upper_bound=1e7)
         )
 
+    def test_rejects_query_outside_the_globe_before_comparing_shores(self):
+        with self.assertRaisesRegex(ValueError, "invalid latitude"):
+            best_reference_run_match(
+                180, 0, 1, [(0, 0, 1, 17)], 360, distance_upper_bound=1
+            )
+
     def test_distance_bound_can_prune_every_run(self):
         self.assertIsNone(
             best_reference_run_match(
