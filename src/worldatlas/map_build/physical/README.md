@@ -64,14 +64,14 @@ The builder joins tiles wherever interior paths cross a shared edge, including a
 
 ### Checkpoints and outputs
 
-A standalone build keeps [checkpoints, timing and code snapshots](../execution/README.md#checkpoints-and-attempts) in its output directory and prints timing with the grid report. In a full build these records live at the run root.
+A standalone build keeps [checkpoints, timing and code snapshots](../execution/README.md#checkpoints-and-attempts) in its output directory and prints the physical build report with timing. In a full build these records live at the run root.
 
 The physical build writes two reports. Paths below are relative to the standalone output directory (`$base/physical` in the example) or `RUN/physical` in a full build that creates the grid.
 
 | Report | Contents |
 | --- | --- |
 | `report.json` | Settings, stage reports and checksums for the whole physical build. Its `directory` field points to the finished grid. |
-| `physical/report.json` | Grid dimensions, cell counts and checksums for `physical-dry.tif`, `rows.u32le` and `runs.u32le` in the same directory. |
+| `physical/report.json` | Grid dimensions, the dry-cell count and checksums for `physical-dry.tif`, `rows.u32le` and `runs.u32le` in the same directory. |
 
 The row streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
