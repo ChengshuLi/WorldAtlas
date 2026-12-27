@@ -509,8 +509,7 @@ class Pipeline:
             ),
             timing=self.attempt.timing,
             inputs=[
-                *files.row_streams(final),
-                files.pin(final / "report.json"),
+                *files.layer(final),
                 files.pin(self.out / "input-selection.json"),
                 files.pin(self.out / "division/report.json"),
                 files.pin(self.saved_config),
@@ -587,10 +586,7 @@ class Pipeline:
                         attempt.checkpoints.verify_checkpoint_files(receipt)
                 with timing.stage("physical"):
                     physical = self.physical()
-                    physical_inputs = [
-                        *files.row_streams(physical),
-                        files.pin(physical / "report.json"),
-                    ]
+                    physical_inputs = files.layer(physical)
                 with timing.stage("division"):
                     division = self.divide(physical)
                 with timing.stage("package"):

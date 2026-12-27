@@ -118,6 +118,23 @@ class LandFacesTests(TestCase):
             ],
         )
 
+    def test_merge_rejects_a_snapshot_changed_after_the_land_cut(self):
+        prepare = self.context.prepare_group_claims
+
+        def change_snapshot(*args, **kwargs):
+            claims = prepare(*args, **kwargs)
+            # Replace the empty grid with a valid one that already owns the islet.
+            snapshot = self.context.current_ownership_directory
+            snapshot.rename(self.root / "original")
+            write_layer(snapshot, self.grid, [(91, [(138, 139, 11)])])
+            return claims
+
+        with (
+            patch.object(self.context, "prepare_group_claims", change_snapshot),
+            self.assertRaisesRegex(ValueError, "checkpoint/input hash mismatch"),
+        ):
+            self.context.run_rule_group("explicit", [self.rule])
+
     def test_cut_on_tile_edge_and_use_both_shores(self):
         root = self.root
         result = execute_rule(self.context, self.rule, root / 'empty', root / 'cut')

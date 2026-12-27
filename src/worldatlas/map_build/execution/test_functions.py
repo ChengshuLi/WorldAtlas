@@ -50,6 +50,18 @@ class RepositoryIdentityTests(unittest.TestCase):
 
 
 class FilePinsTests(unittest.TestCase):
+    def test_layer_pins_the_selected_row_index_runs_and_report_in_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pins = RunFilePins()
+            for index in ('rows.u32le', 'row-window.u32le'):
+                with self.subTest(index=index):
+                    files = [root / name for name in (index, 'runs.u32le', 'report.json')]
+                    for path in files:
+                        path.write_text(path.name)
+                    self.assertEqual(pins.layer(root), [pin_file(path) for path in files])
+                    files[0].unlink()
+
     def test_only_stable_files_receive_pins(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'source'

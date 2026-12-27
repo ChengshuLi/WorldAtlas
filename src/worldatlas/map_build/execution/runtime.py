@@ -172,6 +172,17 @@ class RunFilePins:
             self.pin(Path(directory) / "runs.u32le"),
         ]
 
+    def layer(self, directory: Path | str) -> list[FilePin]:
+        """Pin a completed row-run layer and its report.
+
+        Args:
+            directory: Directory containing the layer files.
+
+        Returns:
+            Pins for the row index, run data and report, in that order.
+        """
+        return [*self.row_streams(directory), self.pin(Path(directory) / "report.json")]
+
     def inventory(self, paths: Iterable[Path | str]) -> list[FilePin]:
         """List and hash the regular files in the supplied outputs.
 

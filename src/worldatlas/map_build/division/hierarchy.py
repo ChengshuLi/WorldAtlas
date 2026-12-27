@@ -495,18 +495,13 @@ def divide_parent(
             ownership_directory = parent_division.run_water_phase()
         finally:
             parent_division.close()
-        # Pin the row index, run data, and layer report for reuse.
-        ownership_file_pins = [
-            *files.row_streams(ownership_directory),
-            files.pin(ownership_directory / "report.json"),
-        ]
         parent_receipt = ParentDivisionReceipt(
             directory=str(ownership_directory),
             definition_sha256=definition_sha256,
             reused=False,
             # Each group records its merged grid and its claims by rule ID.
             groups=parent_division.rule_group_receipts,
-            outputs=ownership_file_pins,
+            outputs=files.layer(ownership_directory),
         )
     parent_receipt["membership"] = membership
     write_json(parent_receipt_path, parent_receipt)

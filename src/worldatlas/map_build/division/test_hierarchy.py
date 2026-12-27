@@ -126,9 +126,6 @@ class HierarchyTests(unittest.TestCase):
     def test_failed_rule_skips_queued_rules(self):
         calculate = Mock(side_effect=ValueError("invalid geography"))
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=1,
             run_checkpointed_task=calculate,
@@ -138,21 +135,18 @@ class HierarchyTests(unittest.TestCase):
             for ident in ("first", "second", "third")
         ]
         with self.assertRaisesRegex(ValueError, "invalid geography"):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
         self.assertEqual(calculate.call_count, 1)
 
     def test_parallel_rules_report_the_original_failure(self):
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=2,
             run_checkpointed_task=Mock(side_effect=ValueError("invalid geography")),
         )
         rules = [{"id": ident, "operation": "assign_area"} for ident in ("first", "second")]
         with self.assertRaisesRegex(ValueError, "invalid geography"):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
 
     def test_failed_rule_preserves_cause_when_a_peer_stops(self):
         peer_started = threading.Event()
@@ -167,9 +161,6 @@ class HierarchyTests(unittest.TestCase):
             raise ValueError("invalid geography")
 
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=2,
             run_checkpointed_task=calculate,
@@ -181,7 +172,7 @@ class HierarchyTests(unittest.TestCase):
             cancellation_context(cancelled),
             self.assertRaisesRegex(ValueError, "invalid geography"),
         ):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
 
     def test_coastal_rule_leaves_water_for_later_rules_when_no_shore_can_own_it(self):
         grid = Grid(24, 12, 15)
