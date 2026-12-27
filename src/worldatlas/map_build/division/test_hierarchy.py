@@ -21,6 +21,7 @@ from worldatlas.map_build.division.contracts import (
     RuleIndex,
 )
 from worldatlas.map_build.division.hierarchy import (
+    _worker_counts,
     assigned_rows,
     parent_division_reuse_inputs,
     assemble_ownership,
@@ -33,7 +34,11 @@ from worldatlas.map_build.division.engine import (
     rule_directory,
     water_phase_rule_groups,
 )
-from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
+from worldatlas.map_build.execution.control import (
+    cancellation_context,
+    check_cancelled,
+    run_threaded,
+)
 from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
@@ -62,6 +67,22 @@ def write_test_land(root: Path, physical: np.ndarray) -> None:
 
 
 class HierarchyTests(unittest.TestCase):
+    def test_parent_processes_and_threads_share_cpu_capacity(self):
+        for cpus, parents, limit, expected in [
+            (18, 10, 6, (6, 3)),
+            (18, 2, 6, (2, 6)),
+            (18, 1, 6, (1, 6)),
+            (18, 10, 1, (1, 1)),
+            (5, 2, None, (2, 2)),
+            (4, 10, 6, (4, 1)),
+            (None, 3, 6, (1, 1)),
+        ]:
+            with (
+                self.subTest(cpus=cpus, parents=parents, limit=limit),
+                patch("os.process_cpu_count", return_value=cpus),
+            ):
+                self.assertEqual(_worker_counts(parents, limit), expected)
+
     def test_every_allowed_rule_setting_is_scheduled_once(self):
         settings = tuple(
             product(
@@ -585,6 +606,9 @@ class HierarchyTests(unittest.TestCase):
 
             with (
                 cancellation_context() as cancelled,
+                # Leave one CPU per parent so the first rule checkpoints
+                # before we deliberately interrupt the second.
+                patch("os.process_cpu_count", return_value=2),
                 patch.object(initial, "start_interval", side_effect=interrupt_second_rule),
                 self.assertRaises(InterruptedError),
             ):
@@ -747,9 +771,14 @@ class HierarchyTests(unittest.TestCase):
                 compiled_divisions=RuleIndex(geography).compile_divisions([101]),
                 **self.hierarchy_arguments(root / "division"),
             )
-            self.assertIs(
-                build.get_physical_shore_geometry(), build.get_physical_shore_geometry()
-            )
+            together = threading.Barrier(2)
+
+            def read_shores(_):
+                together.wait(timeout=5)
+                return build.get_physical_shore_geometry()
+
+            first, second = run_threaded(read_shores, range(2), 2)
+            self.assertIs(first, second)
             child = root / "division/parent-101"
             original_land = ParentDivision.run_land_phase
 

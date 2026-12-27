@@ -3,6 +3,7 @@
 import os
 import signal
 import tempfile
+import threading
 import unittest
 from contextlib import closing
 from functools import partial
@@ -12,7 +13,7 @@ from pathlib import Path
 from time import monotonic, sleep
 from unittest.mock import patch
 
-from worldatlas.map_build.execution.control import cancellation_context
+from worldatlas.map_build.execution.control import cancellation_context, run_threaded
 from worldatlas.map_build.execution.journal import verify_anchor
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import RunLock
@@ -37,6 +38,18 @@ def finish_in_order(name, directory, timing):
         elif name == "second":
             wait_for_file(directory / "first")
     return name, os.getpid(), timing.anchor()
+
+
+def concurrent_rules(timing):
+    together = threading.Barrier(2)
+
+    def rule(name):
+        with timing.measure("division", name):
+            together.wait(timeout=5)
+            timing.event({"event": "rule-work", "name": name})
+            return timing.anchor()
+
+    return run_threaded(rule, ["west", "east"], 2)
 
 
 def mark_work_started(path, timing):
@@ -86,6 +99,24 @@ def launch_locked_worker(directory):
 
 
 class ProcessTests(unittest.TestCase):
+    def test_rule_threads_overlap_and_share_one_worker_pipe(self):
+        with (
+            tempfile.TemporaryDirectory() as work,
+            closing(Timing(Path(work) / "timing.jsonl")) as timing,
+            closing(RunLock(Path(work) / "run.lock")) as run_lock,
+        ):
+            (anchors,) = run_processes([concurrent_rules], 1, timing, run_lock=run_lock)
+            for anchor in anchors:
+                verify_anchor(anchor, timing.path)
+            self.assertCountEqual(
+                [e["name"] for e in timing.records if e["event"] == "rule-work"],
+                ["west", "east"],
+            )
+            self.assertCountEqual(
+                [e["id"] for e in timing.records if e["event"] == "complete"],
+                ["division/east", "division/west"],
+            )
+
     def test_worker_holds_run_lock_after_coordinator_is_killed(self):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)

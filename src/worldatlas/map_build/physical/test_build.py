@@ -668,7 +668,10 @@ b.run(sys.argv[1], sys.argv[2])
         self.config.write_text(json.dumps(self.cfg))
         output = self.root / 'parallel'
         worker = partial(fetch_overlapping_shards, self.raw, self.root)
-        with mock.patch.object(b, 'rasterize_water_shard_in_process', worker):
+        with (
+            mock.patch('os.process_cpu_count', return_value=2),
+            mock.patch.object(b, 'rasterize_water_shard_in_process', worker),
+        ):
             parallel = b.run(self.config, output)
         self.assertFalse(list(self.cache.glob('.physical-downloads-*')))
         self.assertEqual(parallel['downloaded_shard_count'], 2)
@@ -819,12 +822,16 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertEqual(
             json.loads((defaulted / 'report.json').read_text())['max_parallel_shards'], 2
         )
-        # No arbitrary worker ceiling: the actual pool is naturally limited by
-        # the number of independent shards, even when configuration is larger.
+        # Preserve the requested limit in the report. On a single CPU the
+        # work runs locally even when many shards could run independently.
         self.cfg['max_parallel_shards'] = 10000
         self.config.write_text(json.dumps(self.cfg))
         oversized = self.root / 'oversized-worker-setting'
-        b.run(self.config, oversized)
+        with (
+            mock.patch('os.process_cpu_count', return_value=1),
+            mock.patch.object(b, 'run_processes', side_effect=AssertionError),
+        ):
+            b.run(self.config, oversized)
         self.assertEqual(
             sha256_file(serial / 'physical/physical-dry.tif'),
             sha256_file(oversized / 'physical/physical-dry.tif'),
@@ -891,6 +898,7 @@ b.run(sys.argv[1], sys.argv[2])
 
             with (
                 ThreadPoolExecutor(max_workers=1) as controller,
+                mock.patch('os.process_cpu_count', return_value=2),
                 mock.patch.object(b, 'rasterize_water_shard_in_process', worker),
             ):
                 interruption = controller.submit(interrupt)

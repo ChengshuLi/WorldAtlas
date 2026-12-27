@@ -6,6 +6,7 @@ from multiprocessing import get_context
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pickle import PickleError
+from threading import Lock
 from traceback import format_exc
 from typing import Literal, cast
 
@@ -36,10 +37,14 @@ class ProcessTiming:
     def __init__(self, connection: Connection) -> None:
         """Keep the worker's connection to the journal owner."""
         self.connection = connection
+        # A process shares one pipe across rule threads. Keep each request
+        # and its reply together, but release the lock during the timed work.
+        self._lock = Lock()
 
     def event(self, value: dict[str, JSONValue]) -> None:
         """Send an event for the build to record."""
-        self.connection.send(("event", value))
+        with self._lock:
+            self.connection.send(("event", value))
 
     def anchor(self) -> JournalAnchor:
         """Wait until earlier events have been written and the prefix is sealed.
@@ -47,23 +52,25 @@ class ProcessTiming:
         Returns:
             The confirmed length and SHA-256 of the shared journal prefix.
         """
-        self.connection.send(("anchor",))
-        return cast(JournalAnchor, self.connection.recv())
+        with self._lock:
+            self.connection.send(("anchor",))
+            return cast(JournalAnchor, self.connection.recv())
 
     @contextmanager
     def measure(
         self, stage_name: str, work_name: str, *, timing_kind: TimingKind = "processing"
     ) -> Iterator[None]:
         """Measure work in the shared journal from the worker's process."""
-        self.connection.send(("start", stage_name, work_name, timing_kind))
-        token: str = self.connection.recv()
+        with self._lock:
+            self.connection.send(("start", stage_name, work_name, timing_kind))
+            token: str = self.connection.recv()
+        outcome: TimingOutcome = "failed"
         try:
             yield
-        except BaseException:
-            self.connection.send(("finish", token, "failed"))
-            raise
-        else:
-            self.connection.send(("finish", token, "complete"))
+            outcome = "complete"
+        finally:
+            with self._lock:
+                self.connection.send(("finish", token, outcome))
 
 
 def _execute[Result](

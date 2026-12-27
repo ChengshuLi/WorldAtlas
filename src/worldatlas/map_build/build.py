@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import threading
 from contextlib import closing
 from functools import partial
@@ -429,7 +428,7 @@ class Pipeline:
             physical,
             self.out / "division",
             physical_inputs=physical_inputs,
-            division_workers=self.cfg.get("division_workers") or os.cpu_count() or 1,
+            division_workers=self.cfg.get("division_workers"),
             compiled_divisions=self.compiled_divisions,
             reuse=reusable_division,
             checkpoints=self.attempt.checkpoints,

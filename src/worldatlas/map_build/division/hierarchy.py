@@ -1,13 +1,14 @@
 """Divide parents by hierarchy level and reuse verified outputs."""
 
 import hashlib
+import os
 import shutil
 import threading
 from collections import defaultdict
 from collections.abc import Callable, Iterator
 from contextlib import suppress
 from dataclasses import dataclass
-from functools import cache, cached_property, partial
+from functools import cached_property, partial
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -324,18 +325,33 @@ class ParentJob:
     previous_run_receipt: ParentDivisionReceipt | None
 
 
-def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
-    """Read the physical shore cells before assigning ownership.
+def _shared_shores(physical: Path, grid: Grid) -> Callable[[], ShoreGeometry]:
+    """Build the shore geometry once per process, only when requested.
 
     Args:
-        physical: Directory holding the physical land and water grid.
-        grid: Dimensions and position of that grid.
+        physical: Directory containing the physical grid.
+        grid: Grid dimensions and location.
 
     Returns:
-        Shore geometry shared by the rules that need it.
+        A reader shared by all rule threads in this process.
     """
-    with open_grid(physical, grid) as rows:
-        return ShoreGeometry(rows)
+    lock = threading.Lock()
+    shores = None
+
+    def read() -> ShoreGeometry:
+        """Wait for the first reader to finish before sharing its result.
+
+        Returns:
+            Physical shore runs without owner labels.
+        """
+        nonlocal shores
+        with lock:
+            if shores is None:
+                with open_grid(physical, grid) as rows:
+                    shores = ShoreGeometry(rows)
+            return shores
+
+    return read
 
 
 def get_or_build_parent_mask(
@@ -515,6 +531,7 @@ def divide_parent_in_process(
     checkpoint_root: Path,
     attempt_id: str,
     empty_ownership: Path,
+    threads: int,
     timing: TaskTiming,
 ) -> ParentDivisionReceipt:
     """Reopen the build inputs and divide one parent in a worker.
@@ -524,6 +541,7 @@ def divide_parent_in_process(
         checkpoint_root: Active build's checkpoint directory.
         attempt_id: Active build attempt used by all checkpoints.
         empty_ownership: Shared starting grid prepared by the coordinator.
+        threads: Maximum concurrent rules or tiles inside this process.
         timing: Connection to the build's journal.
 
     Returns:
@@ -533,10 +551,27 @@ def divide_parent_in_process(
         job,
         checkpoints=Checkpoints(checkpoint_root, attempt_id),
         timing=timing,
-        division_workers=1,
+        division_workers=threads,
         empty_ownership=lambda: empty_ownership,
-        physical_shores=cache(partial(read_physical_shores, job.physical, job.grid)),
+        physical_shores=_shared_shores(job.physical, job.grid),
     )
+
+
+def _worker_counts(parent_count: int, limit: int | None) -> tuple[int, int]:
+    """Share available CPUs between the parents running at one level.
+
+    Args:
+        parent_count: Number of parents at this level, at least one.
+        limit: Configured maximum for each pool, or None to use all CPUs.
+
+    Returns:
+        Concurrent parents and threads per parent. Divide by the number
+        that can run at once, excluding parents waiting in the queue.
+    """
+    cpus = os.process_cpu_count() or 1
+    workers = limit or cpus
+    parents = min(parent_count, workers, cpus)
+    return parents, min(workers, cpus // parents)
 
 
 class HierarchyDivision:
@@ -550,7 +585,7 @@ class HierarchyDivision:
         directory: Path | str,
         *,
         physical_inputs: dict[str, str],
-        division_workers: int,
+        division_workers: int | None,
         compiled_divisions: dict[int, CompiledDivision],
         checkpoints: Checkpoints,
         timing: Timing,
@@ -565,7 +600,8 @@ class HierarchyDivision:
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
             physical_inputs: Physical checksums shared by all parents.
-            division_workers: Limit on concurrent parents, rules or tiles.
+            division_workers: Maximum concurrent parents and upper limit on
+                threads within any one parent.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.
@@ -584,25 +620,7 @@ class HierarchyDivision:
         self.previous_run_parent_receipts: dict[str, ParentDivisionReceipt] = (
             {} if reuse is None else read_parent_receipts(Path(reuse))
         )
-        self._physical_shore_geometry = None
-        self._physical_shore_lock = threading.Lock()
-
-    def get_physical_shore_geometry(self) -> ShoreGeometry:
-        """Find the whole map's land cells that share an edge with water.
-
-        The first rule to ask builds the shore geometry. The lock lets other
-        rule workers wait for that one calculation and share the result across
-        all parents in the build.
-
-        Returns:
-            Shared shore geometry without owner labels.
-        """
-        with self._physical_shore_lock:
-            if self._physical_shore_geometry is None:
-                self._physical_shore_geometry = read_physical_shores(
-                    self.physical, self.grid
-                )
-            return self._physical_shore_geometry
+        self.get_physical_shore_geometry = _shared_shores(self.physical, grid)
 
     @cached_property
     def empty_ownership_directory(self) -> Path:
@@ -735,24 +753,23 @@ class HierarchyDivision:
                         ),
                     )
                 )
-            if self.division_workers == 1 or len(jobs) == 1:
-                # Run in the main process when there is only one parent or one
-                # worker slot. A lone parent can still run independent rules in
-                # threads when more than one worker slot is available.
+            processes, threads = _worker_counts(len(jobs), self.division_workers)
+            if processes == 1:
+                # A lone parent can use threads without spawning a process.
                 receipts = [
                     divide_parent(
                         job,
                         checkpoints=self.checkpoints,
                         timing=self.timing,
-                        division_workers=self.division_workers,
+                        division_workers=threads,
                         empty_ownership=lambda: self.empty_ownership_directory,
                         physical_shores=self.get_physical_shore_geometry,
                     )
                     for job in jobs
                 ]
             else:
-                # Run independent parents in separate processes up to the worker
-                # limit. Each process runs its own parent's rules sequentially.
+                # Each process owns its parent's grids. Its threads can share
+                # them across independent rules or tiles without copying them.
                 empty = self.empty_ownership_directory
                 receipts = run_processes(
                     [
@@ -762,10 +779,11 @@ class HierarchyDivision:
                             self.checkpoints.root,
                             self.checkpoints.build_attempt_id,
                             empty,
+                            threads,
                         )
                         for job in jobs
                     ],
-                    self.division_workers,
+                    processes,
                     self.timing,
                     run_lock=self.run_lock,
                 )

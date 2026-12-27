@@ -55,7 +55,10 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads in `--cache-dir` for future builds.
 
-`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
+Worker limits apply up to the number of CPUs available to the build.
+
+- `physical_controls.max_parallel_shards` limits processes for downloading and rasterizing inland water, indexing source files and building polygon tiles. These stages run in sequence.
+- `division_workers` limits simultaneous parents and the threads within each parent. The builder divides available CPUs evenly among concurrent parents at the start of each level. With 18 CPUs and a limit of six, ten parents run six at a time with up to three threads each. A lone parent can use six threads. Threads process independent rules or tiles within one rule, never both at once.
 
 #### Geographic assignments
 
