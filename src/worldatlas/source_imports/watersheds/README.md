@@ -19,9 +19,9 @@ Set the record's method to `watershed_boundary`. Put the geographic reasoning an
 | `feature_id` | Output ID in `atlas.source_features`. |
 | `sources` | Local aliases mapped to catalog IDs for files the calculation reads. |
 | `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
-| `sections` | Ordered lines, terrain divides, flow paths or justified geodesic connectors. All named lines use the same section and join settings, including grouped basin edges and contours. |
+| `sections` | Ordered lines, terrain divides, flow paths or [approved geodesic connectors](#connectors). All named lines use the same section and join settings, including grouped basin edges and contours. |
 | `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
-| `start`, `end` | Select the endpoints by source vertex, OSM node, intersection or divide corner. |
+| `start`, `end` | Select a source vertex, OSM node, intersection or divide corner. See [endpoints](#endpoints) for replay of saved `point` coordinates. |
 | `terrains` (optional) | Elevation files, height conversion, crop domains, drainage definition and pairs of groups to separate. |
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
@@ -148,23 +148,37 @@ Each item in a terrain's `domains` is an object with `bounds` in `[west, south, 
 
 ### Boundary assembly
 
-Construct the complete interface between selected drainage groups. Shapely finds intersections in batches and retains the original grid-edge IDs. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
-
-A stream-head connection follows a real drainage path and adds a geodesic to the exact selected source point. The result includes the connector length. The source point need not fall in the cell traversed by raster drainage. Explicit connectors are construction choices, assembled with the other sections in one pass. This also supports a selected mapped junction where streams assigned to different groups meet. List its source node in a divide section's ordered `via` points and set `max_step_m` for the geodesic connections. Attachments are derived from the current ordered divide, extending the replaced interval to enclose connector crossings of that divide. Nearby overlapping connections retain their declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged. The result includes the calculated attachments and lengths. The constructor recalculates the attachments on each run.
-
-Before saving, the constructor checks the complete line against the mapped rivers. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there. A mapped fork named in a divide section’s `via` can pass when its branches lead to the two groups being separated, one on each side. Explain why the fork was selected in the recipe’s `basis`. The result lists the approved contacts under `shared_drainage_contacts`.
-
-Where source grids have different native resolutions, a connector endpoint can select the nearest divide corner to a geographic anchor: `{"nearest_divide": "TERRAIN_NAME", "near": {"point": [longitude, latitude]}}`. The constructor measures the connector and retains both native grids. The same `nearest_divide` selection can start or end a boundary directly on a divide; its grid-edge identity is retained for routing.
+#### Endpoints
 
 To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. The names can refer to source lines or calculated terrain divides. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
 
-When replaying an explicit `point` endpoint, the assembler trims the source line at its nearest position and retains the supplied coordinate. For new work, select the endpoint from the source. If a gap requires a geodesic section, [justify the connector](../../../../docs/geography.md#choose-and-document-sources).
+Use `nearest_divide` to start or end at the divide corner nearest a source point, for example `{"nearest_divide": "TERRAIN_NAME", "near": {"line": "ridge", "vertex": 3}}`. The importer retains the corner’s grid-edge identity for routing.
+
+For new work, select endpoints from the source. When replaying a saved explicit `point` endpoint, the assembler trims the source line at its nearest position and retains the supplied coordinate.
+
+#### Routing a terrain divide
+
+The importer constructs the complete interface between selected drainage groups. Shapely finds intersections in batches and retains the original grid-edge IDs. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
+
+#### Connectors
+
+New geodesic connectors require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). The importer supports three ways to connect sections.
+
+- **Explicit geodesic.** A `geodesic` section joins two selected endpoints. For grids with different resolutions, `nearest_divide` can select a corner on each native grid. The constructor measures the connector and retains both grids.
+- **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
+- **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
+
+For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
+
+#### River crossings
+
+When the recipe includes a drainage network, the constructor checks the complete line against its mapped rivers before saving. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there. A mapped fork named in a divide section’s `via` can pass when its branches lead to the two groups being separated, one on each side. Explain why the fork was selected in the recipe’s `basis`. The result lists the approved contacts under `shared_drainage_contacts`.
 
 ### Crossing the date line
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns source lines and geodesic connectors before intersecting and trimming them. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. A real gap still needs a justified connector. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
+The constructor aligns source lines and geodesic connectors before intersecting and trimming them. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
 
 Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
 
@@ -187,12 +201,11 @@ Touching or following a meridian is fine. If a construction crosses both Greenwi
 
 Start with `watershed_boundary()` in `build_boundary.py` to follow the work in code. It reads the files, prepares the terrain, works out where water goes, and joins the boundary sections. Its typed arguments describe the construction fields that Neon checks.
 
-Each test file covers a distinct responsibility:
-
 | File | What it verifies |
 | --- | --- |
 | `test_contours.py` | Elevation and ocean contours, missing samples, smoothing, intersections and date-line crossings. |
 | `test_terrain.py` | Native cell alignment, missing heights, secondary data and height conversion. |
+| `test_coastline.py` | Coastal and inland terrain coverage, including projected crops across the date line. |
 | `test_drainage.py` | Flow directions, flat terrain, distances, known/shared/unknown destinations and cycles. |
 | `test_lakes.py` | Outlet direction, ambiguous drainage, island holes and conflicting destinations. |
 | `test_waterways.py` | OSM versions and connections, missing routes, river seeds and the crossing check. |
@@ -202,5 +215,3 @@ Each test file covers a distinct responsibility:
 | `test_build_boundary.py` | The steps working together, shared and distinct drainage definitions, early failures, database writes and rollback. |
 
 [Run the source-import tests](../README.md#code-and-tests).
-
-The runner creates a disposable database for the SQL, source-link and rollback tests.
