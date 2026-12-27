@@ -55,9 +55,9 @@ If none fits, revisit the boundary and its sources. Do not preassign inland isla
 
 1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Follow [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to find or add the exact file. Cite the returned source ID.
 
-2. **Compare complete routes.** Try a longer original arc or the shared edge of basin groups before stitching fragments. Choose the route that best follows the intended physical feature, even when it is longer or more irregular. Use fewer sources and segments to break a tie. Explain where you draw the line through a gradual transition.
+2. **Compare complete routes.** For a multi-segment boundary, test the strongest simpler route, such as a continuous source arc or the shared edge of basin groups. Compare both routes on the same map at close and regional scales. Prefer fewer sources and segments when the geographic fit is equally good. If the more complex route wins, identify the physical feature the simpler route misses. Explain where you draw the line through a gradual transition.
 
-3. **Prove each source exception.** Name the default and show why the alternative fits the same feature substantially better. For a boundary, compare the strongest available default route on the same stretch. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
+3. **Prove each source exception.** Compare the exception with the strongest applicable default at the same location. Verify both against independent geographic evidence. Record the default tested, the feature it misses and the substantial improvement in the viewer’s justification. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
 
 4. **Reject geodesic connectors by default.** A gap between chosen endpoints, fewer segments or faster builds cannot justify a connector. Try other junctions, published sources and supported calculations. Never follow an unrelated feature or tune parameters solely to avoid a connector.
 
@@ -117,7 +117,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
    - **Island anchors.** Verify that each point selects the intended island. Check which region would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
-   - **Island groups.** Check which group each island belongs to, even when all its cells have one owner. Compare distances to competing shores. A narrow land bridge can connect pieces that look separate on the grid. Keep an island whole unless geography justifies a split at this scale.
+   - **Island groups.** Review each flagged OSM group against the actual islands and the regional definition. Check uncovered groups independently. An island can be intact and still belong to the wrong region. Compare distances to competing shores and keep an island whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
 
