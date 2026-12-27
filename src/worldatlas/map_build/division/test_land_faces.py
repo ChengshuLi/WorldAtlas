@@ -562,6 +562,14 @@ class LandFacesTests(TestCase):
             self.assertIsNotNone(east)
             self.assertEqual(west == east, together)
 
+    def test_only_dry_land_and_water_precompute_component_sizes(self):
+        # Inspect the cache without triggering the calculation.
+        landmass = self.context.physical_component_grid("landmass")
+        self.assertNotIn("cell_counts_by_component", vars(landmass))
+        for kind in ("land", "water"):
+            components = self.context.physical_component_grid(kind)
+            self.assertIn("cell_counts_by_component", vars(components))
+
     def test_unknown_component_class_cannot_select_a_landmass(self):
         with self.assertRaisesRegex(KeyError, "mixed"):
             self.context.physical_component_grid("mixed")
