@@ -5,7 +5,6 @@ gdal_array.OpenArray shares the existing NumPy tile with the rasterizer.
 """
 
 import hashlib
-import math
 import time
 from collections.abc import Iterable
 from enum import IntEnum
@@ -15,10 +14,12 @@ from typing import cast
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import shapely as shp
 from osgeo import gdal, gdal_array, ogr
 
 import worldatlas.geodesy.ogr as geometry_io
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.tiles import group_tile_indices
 
 
 def finite_points(
@@ -65,24 +66,21 @@ class GeometryStatus(IntEnum):
     NONFINITE = 6
 
 
-type ParsedPolygon = tuple[int, ogr.Geometry, int, tuple[float, float, float, float]]
 type TileGeometryRows = dict[tuple[int, int], list[int]]
 
 
 def _read_polygons(
     geometry: pa.Array, selected: np.ndarray
-) -> tuple[list[ParsedPolygon], np.ndarray, int | None]:
-    """Read the polygons in one batch and record each row's status.
+) -> tuple[np.ndarray, np.ndarray, int | None]:
+    """Validate selected polygon rows and collect their bounding boxes.
 
     Args:
-        geometry: Arrow binary array of WKB shapes.
-        selected: Boolean array indicating which rows passed the subtype check.
+        geometry: Arrow column of WKB shapes.
+        selected: Rows that passed the subtype check.
 
     Returns:
-        A list of (row index, shape, GDAL geometry type, extent), an array of
-        uint8 status codes, and the index of the first fatal error or None.
-        Extents are in (west, south, east, north) order, in degrees. A fatal
-        error returns an empty polygon list and marks later rows as skipped.
+        Bounds (west, south, east, north) for each valid polygon in source
+        order, status per input row, and the first fatal error row or None.
     """
     valid_bits, byte_offsets, geometry_bytes = geometry.buffers()
     count = len(geometry)
@@ -110,80 +108,113 @@ def _read_polygons(
     # A finite point needs no GDAL object because it cannot fill an area.
     points = finite_points(data, starts, lengths, selected & has_geometry)
     status[points] = GeometryStatus.NON_POLYGON
-    polygons: list[ParsedPolygon] = []
-    max_wkb_size = np.iinfo(np.int32).max
-    for index in np.flatnonzero(selected & ~points):
+    # GEOS validates ordinary polygon records in a single batch. Leave other
+    # encodings to GDAL, which also decides how to classify malformed records.
+    remaining = selected & ~points
+    lengths_ok = (lengths >= 5) & (lengths <= np.iinfo(np.int32).max)
+    candidates = np.flatnonzero(remaining & has_geometry & lengths_ok)
+    headers = data[starts[candidates, None] + np.arange(5)]
+    little = (headers[:, 0] == 1) & np.all(headers[:, 2:] == 0, axis=1)
+    big = np.all(headers[:, :4] == 0, axis=1)
+    kinds = (ogr.wkbPolygon, ogr.wkbMultiPolygon)
+    standard = (little & np.isin(headers[:, 1], kinds)) | (
+        big & np.isin(headers[:, 4], kinds)
+    )
+    candidates = candidates[standard]
+    shapes = shp.from_wkb(
+        geometry.take(pa.array(candidates)).to_numpy(zero_copy_only=False),
+        on_invalid='ignore',
+    )
+    decoded = ~shp.is_missing(shapes) & ~shp.is_empty(shapes)
+    valid = decoded & shp.is_valid(shapes)
+    status[candidates[decoded]] = GeometryStatus.INVALID_POLYGON
+    status[candidates[valid]] = GeometryStatus.POLYGON
+    bounds = np.empty((count, 4), dtype=np.float64)
+    bounds[candidates[valid]] = shp.bounds(shapes[valid])
+    for index in np.flatnonzero(remaining & (status == GeometryStatus.SKIPPED)):
         if not has_geometry[index]:
-            failure = GeometryStatus.MISSING
+            status[index] = GeometryStatus.MISSING
             break
-        if not 0 < lengths[index] <= max_wkb_size:
-            failure = GeometryStatus.MALFORMED
+        if not lengths_ok[index]:
+            status[index] = GeometryStatus.MALFORMED
             break
         try:
             shape = ogr.CreateGeometryFromWkb(geometry[index].as_py())
         except RuntimeError:
-            failure = GeometryStatus.MALFORMED
-            break
+            shape = None
         if shape is None or shape.IsEmpty():
-            failure = GeometryStatus.MALFORMED
+            status[index] = GeometryStatus.MALFORMED
             break
-        kind = ogr.GT_Flatten(shape.GetGeometryType())
-        if kind not in (ogr.wkbPolygon, ogr.wkbMultiPolygon):
+        if ogr.GT_Flatten(shape.GetGeometryType()) not in kinds:
             status[index] = GeometryStatus.NON_POLYGON
-            continue
-        if not shape.IsValid():
+        elif shape.IsValid():
+            status[index] = GeometryStatus.POLYGON
+            west, east, south, north = shape.GetEnvelope()
+            bounds[index] = west, south, east, north
+        else:
             status[index] = GeometryStatus.INVALID_POLYGON
-            continue
-        west, east, south, north = shape.GetEnvelope()
-        extent = (west, south, east, north)
-        if not all(map(math.isfinite, extent)):
-            failure = GeometryStatus.NONFINITE
-            break
-        status[index] = GeometryStatus.POLYGON
-        polygons.append((int(index), shape, kind, extent))
-    else:
-        return polygons, status, None
-
-    # The point scan ran in advance. Clear any results beyond the first failure.
-    status[index] = failure
-    status[index + 1 :] = GeometryStatus.SKIPPED
-    return [], status, int(index)
+    rows = np.flatnonzero(status == GeometryStatus.POLYGON)
+    bounds = bounds[rows]
+    status[rows[~np.isfinite(bounds).all(axis=1)]] = GeometryStatus.NONFINITE
+    errors = np.flatnonzero(
+        (status == GeometryStatus.MALFORMED)
+        | (status == GeometryStatus.MISSING)
+        | (status == GeometryStatus.NONFINITE)
+    )
+    if len(errors):
+        first = int(errors[0])
+        status[first + 1 :] = GeometryStatus.SKIPPED
+        return bounds, status, first
+    return bounds, status, None
 
 
 def _index_water_tiles(
-    geometry: pa.Array, polygons: list[ParsedPolygon], grid: Grid, tile: int
+    geometry: pa.Array, rows: np.ndarray, bounds: np.ndarray, grid: Grid, tile: int
 ) -> tuple[pa.Array, TileGeometryRows]:
-    """List the geometry rows to draw for each tile.
+    """Group single-tile polygons directly and reduce larger ones by strip.
 
     Args:
-        geometry: Arrow binary array of the original WKB shapes.
-        polygons: Valid polygon rows, in source order.
+        geometry: Original WKB column.
+        rows: Valid polygon row numbers.
+        bounds: Polygon extents in the same order.
         grid: Shared physical build grid.
-        tile: Tile width and height in cells before clipping to the grid.
+        tile: Tile side in cells.
 
     Returns:
-        An Arrow array with reduced shapes appended, and a mapping from
-        (tile column, tile row) to indices into that array.
-        For example, if there are three original rows, the first reduced
-        shape is at row index 3.
+        Original geometry with strip shapes appended, and indices to draw
+        per (tile column, tile row).
     """
     tiles: TileGeometryRows = {}
     strip_shapes = []
-    for index, shape, kind, extent in polygons:
-        window = grid.window_for_extent(extent)
+    west, south, east, north = bounds.T
+    left = np.floor((west - grid.west) / grid.step / tile)
+    right = np.floor((east - grid.west) / grid.step / tile)
+    top = np.floor((grid.north - north) / grid.step / tile)
+    bottom = np.floor((grid.north - south) / grid.step / tile)
+    single = (
+        (left == right)
+        & (top == bottom)
+        & (left >= 0)
+        & (top >= 0)
+        & (west < grid.west + grid.width * grid.step)
+        & (north > grid.north - grid.height * grid.step)
+    )
+    across = (grid.width + tile - 1) // tile
+    keys = (top[single] * across + left[single]).astype(np.int64)
+    simple_rows = rows[single]
+    for key, indices in group_tile_indices(keys):
+        y, x = divmod(key, across)
+        tiles[x, y] = simple_rows[indices].tolist()
+    for row, extent in zip(rows[~single], bounds[~single], strict=True):
+        index = int(row)
+        window = grid.window_for_extent(tuple(extent))
         if window is None:
             continue
+        shape = ogr.CreateGeometryFromWkb(geometry[index].as_py())
+        kind = ogr.GT_Flatten(shape.GetGeometryType())
         first_column, end_column, first_row, end_row = window
         first_tile_row = first_row // tile
         last_tile_row = (end_row - 1) // tile
-        # A geometry confined to one tile needs neither per-part indexing
-        # nor strip clipping. GDAL still draws the original WKB.
-        if (
-            first_tile_row == last_tile_row
-            and first_column // tile == (end_column - 1) // tile
-        ):
-            tiles.setdefault((first_column // tile, first_tile_row), []).append(index)
-            continue
         candidate_tiles: Iterable[tuple[int, int]]
         if kind == ogr.wkbMultiPolygon:
             # Index each piece separately so gaps between pieces add no tiles.
@@ -335,11 +366,16 @@ class WaterBatch:
             raise ValueError('GeoParquet geometry must be a binary WKB array')
 
         started = time.perf_counter()
-        polygons, status, failed_row = _read_polygons(geometry, selected)
+        bounds, status, failed_row = _read_polygons(geometry, selected)
         if failed_row is not None:
             return status, failed_row
-        geometry, tiles = _index_water_tiles(geometry, polygons, grid, tile)
-        del polygons
+        geometry, tiles = _index_water_tiles(
+            geometry,
+            np.flatnonzero(status == GeometryStatus.POLYGON),
+            bounds,
+            grid,
+            tile,
+        )
         ready_to_draw = time.perf_counter()
         self.timings['parse_validate_index_seconds'] += ready_to_draw - started
         _draw_water_tiles(raster, geometry, tiles, grid, tile)

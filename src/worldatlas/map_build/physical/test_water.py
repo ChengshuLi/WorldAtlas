@@ -376,14 +376,14 @@ class WaterShardTests(unittest.TestCase):
             ).ExportToWkb()
         )
         created = []
-        create = ogr.CreateGeometryFromWkb
+        create = water_batch.shp.from_wkb
 
-        def tracked(value):
-            geometry = create(value)
+        def tracked(value, **kwargs):
+            geometry = create(value, **kwargs)
             created.append(weakref.ref(geometry))
             return geometry
 
-        with mock.patch.object(ogr, 'CreateGeometryFromWkb', side_effect=tracked):
+        with mock.patch.object(water_batch.shp, 'from_wkb', side_effect=tracked):
             status, failed = kernel.burn(
                 raster, pa.array([polygon, None, polygon]), [1, 1, 1], Grid(8, 4, 45), 4
             )
@@ -476,13 +476,30 @@ class WaterShardTests(unittest.TestCase):
         expected[:2, 0] = 1
         np.testing.assert_array_equal(raster.ReadAsArray(), expected)
 
+    def test_nonstandard_polygons_and_bad_headers_keep_gdal_status(self):
+        def encode(wkt):
+            return bytes(ogr.CreateGeometryFromWkt(wkt).ExportToWkb())
+
+        batch = pa.array([
+            encode("POLYGON Z ((0 0 2, 0 3 1, 3 3 1, 3 0 1, 0 0 2))"),
+            encode("POLYGON Z ((0 0 2, 3 3 1, 0 3 1, 3 0 1, 0 0 2))"),
+            b"abcde",
+            encode("POLYGON ((0 0, 0 3, 3 3, 3 0, 0 0))"),
+        ])
+        raster = gdal.GetDriverByName("MEM").Create("", 8, 4, 1, gdal.GDT_Byte)
+        status, failure = WaterBatch().burn(
+            raster, batch, [1] * 4, Grid(8, 4, 45), 1
+        )
+        self.assertEqual((status.tolist(), failure), ([1, 4, 2, 0], 2))
+        self.assertFalse(raster.ReadAsArray().any())
+
     def test_nonfinite_polygon_envelope_aborts_before_rasterization(self):
         raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         polygon = ogr.CreateGeometryFromWkt(
             'POLYGON ((-180 90,-135 90,-135 45,-180 45,-180 90))'
         )
         geometry = pa.array([bytes(polygon.ExportToWkb())])
-        with mock.patch.object(ogr.Geometry, 'GetEnvelope', return_value=(np.nan, 0, 0, 0)):
+        with mock.patch.object(water_batch.shp, 'bounds', return_value=np.array([[np.nan,0,0,0]])):
             status, failure = WaterBatch().burn(
                 raster, geometry, [1], Grid(8, 4, 45), 1
             )
