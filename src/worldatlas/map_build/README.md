@@ -60,7 +60,9 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the ID inside `archive`. A direct R2 reference supplies the bucket, key, byte size and SHA-256 in the configuration. [File verification and caching](../source_assets/README.md#how-it-works)
 
-`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
+`physical_controls.max_parallel_shards` limits how many water shards can run at once. Each worker acquires and verifies a file before rasterizing it. One process can download while another rasterizes. The same limit applies when the physical build indexes source files and calculates polygon connectivity across tiles.
+
+`division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
 
 #### Geographic assignments
 
