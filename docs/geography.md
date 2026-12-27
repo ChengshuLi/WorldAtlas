@@ -59,7 +59,9 @@ If none fits, revisit the boundary and its sources. Do not preassign inland isla
 
 3. **Prove each source exception.** Name the default and show why the alternative fits the same feature substantially better. For a boundary, compare the strongest available default route on the same stretch. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
 
-4. **Use zero geodesic connectors by default.** Try continuous routes through published geometry and supported calculations, including alternative junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. If a gap remains, obtain Main’s explicit approval before adopting a connector. Show its source-derived endpoints, length and the strongest alternative on a map. Explain why the alternative is geographically inadequate. Keep the connector short and reproducible.
+4. **Reject geodesic connectors by default.** A gap between chosen endpoints, fewer segments or faster builds cannot justify a connector. Try other junctions, published sources and supported calculations. Never follow an unrelated feature or tune parameters solely to avoid a connector.
+
+   A rare exception requires Main’s explicit approval. Map the proposed connector, its source-derived endpoints, its length and the strongest alternative. Main must independently verify that no geographically sound continuous route exists and that physical evidence supports the short, reproducible crossing. If either conclusion is uncertain, reject it.
 
 ### Default sources
 
