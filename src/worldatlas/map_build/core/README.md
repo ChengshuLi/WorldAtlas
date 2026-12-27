@@ -36,7 +36,7 @@ The component grid keeps the rows from the first occupied row through the last. 
 | [`geometry.py`](geometry.py) | Find which grid cells a polygon covers. |
 | [`partition.py`](partition.py) | Split a grid area along boundary lines. |
 | [`distances.py`](distances.py) | Calculate shortest WGS84 distances between cell runs. |
-| [`tiles.py`](tiles.py) | Split runs at tile column boundaries. |
+| [`tiles.py`](tiles.py) | Find tile bounds, split runs at tile boundaries and group records by tile. |
 | [`comparison.py`](comparison.py) | Find and count cells whose assignment changed between two finished maps. |
 
 The shared geodesy package documents coordinate validation, WGS84 distance helpers, and GDAL layers. [Geodesy guide](../../geodesy/README.md)

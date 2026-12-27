@@ -66,8 +66,11 @@ def tile_center_and_angular_radius(
 def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
     """Group record indices by tile, preserving input order within each tile.
 
+    Args:
+        keys: One integer per record, identifying its tile or group within a tile.
+
     Yields:
-        Tile number in ascending order and the indices of its records.
+        Each distinct key in ascending order and its original record indices.
     """
     if not len(keys):
         return
