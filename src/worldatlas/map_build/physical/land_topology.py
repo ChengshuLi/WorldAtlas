@@ -182,17 +182,19 @@ def _coverage(
     shapes = tree.geometries[tree.query(box)]
     if masked_land is not None and len(shapes):
         # A hole-free lake strictly inside the land cannot split it unless
-        # it touches other water. Require even its bounding box to be isolated.
+        # it touches other water. A winding river can enclose thousands of
+        # lakes in its bounding box without touching them.
         # The physical mask still removes every water cell in the lake.
         lakes = np.flatnonzero(
             (shp.get_type_id(shapes) == shp.GeometryType.POLYGON)
             & (shp.get_num_interior_rings(shapes) == 0)
         )
-        hits, _ = tree.query(shapes[lakes])
-        isolated = lakes[np.bincount(hits, minlength=len(lakes)) == 1]
         shp.prepare(masked_land)
-        inside = shp.contains_properly(masked_land, shapes[isolated])
-        shapes = np.delete(shapes, isolated[inside])
+        inside = lakes[shp.contains_properly(masked_land, shapes[lakes])]
+        # An isolated lake intersects only itself.
+        _, hits = shp.STRtree(shapes[inside]).query(shapes, predicate="intersects")
+        isolated = inside[np.bincount(hits, minlength=len(inside)) == 1]
+        shapes = np.delete(shapes, isolated)
     clipped = shp.clip_by_rect(shapes, *box.bounds)
     # Fast rectangle clipping can produce invalid rings at a tile edge.
     invalid = ~shp.is_valid(clipped)

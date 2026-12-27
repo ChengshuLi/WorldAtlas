@@ -200,6 +200,14 @@ class LandTopologyTests(unittest.TestCase):
             _coverage(shp.STRtree([island]), land, masked_land=land).equals(island)
         )
 
+    def test_river_envelope_does_not_make_an_isolated_lake_a_channel(self):
+        land = shp.box(0, 0, 10, 10)
+        river = shp.Polygon([(0, 0), (1, 0), (10, 9), (10, 10)])
+        lake = shp.box(6, 2, 7, 3)
+        water = shp.STRtree([river, lake])
+        self.assertTrue(_coverage(water, land, masked_land=land).equals(river))
+        self.assertTrue(_coverage(water, land).covers(lake))
+
     def test_invalid_fast_clip_retries_original_geometry(self):
         box = shp.box(0, 0, 4, 4)
         source = shp.box(-1, -1, 2, 3)

@@ -80,7 +80,12 @@ def build_owner_shore_indexes(
             longitudes=longitudes,
             sample_index=(sample_cell_indices, cKDTree(points[sample_cell_indices])),
         )
-        indexes[entity_id] = (coordinates, cKDTree(points))
+        # Midpoint splits avoid sorting millions of coastal cells into equal
+        # halves. Exact distance comparisons still decide the winner.
+        indexes[entity_id] = (
+            coordinates,
+            cKDTree(points, balanced_tree=False, compact_nodes=False),
+        )
     return indexes
 
 

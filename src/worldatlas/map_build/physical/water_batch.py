@@ -256,6 +256,14 @@ def _index_water_tiles(
         first_column, end_column, first_row, end_row = window
         first_tile_row = first_row // tile
         last_tile_row = (end_row - 1) // tile
+        # A geometry confined to one tile needs neither per-part indexing
+        # nor strip clipping. GDAL still draws the original WKB.
+        if (
+            first_tile_row == last_tile_row
+            and first_column // tile == (end_column - 1) // tile
+        ):
+            tiles.setdefault((first_column // tile, first_tile_row), []).append(index)
+            continue
         candidate_tiles: Iterable[tuple[int, int]]
         if kind == ogr.wkbMultiPolygon:
             # Index each piece separately so gaps between pieces add no tiles.
