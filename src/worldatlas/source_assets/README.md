@@ -71,7 +71,7 @@ Cite the ID printed by the command. If the bytes match an existing file, the com
 Neon validates the dataset and generates the key in the `worldatlas` bucket.
 
 ```text
-sources/<provider>/<dataset>/<full-sha256>/<original-filename>
+sources/<dataset_id>/<sha256>/<filename>
 ```
 
 The command uploads only if absent and verifies the stored size and SHA-256 before committing to the shared catalog. Registration alone leaves the published map unchanged.
@@ -95,7 +95,9 @@ The command saves the approved entry on `main`, fills missing dataset entries on
 
 ## How it works
 
-In Python, `catalog_sources(database, source_ids)` returns the R2 location, size and checksum for each source ID. The map builder saves these records in its selection. Create a `SourceCache(input_directory)`, call `acquire(pin)` for each file and call `close()` when finished.
+Source imports use `catalog_sources(database, source_ids)` to look up each file’s R2 location, size and checksum. The map builder uses `read_source_assets()` to include attribution and licensing details in the [frozen selection](../map_build/inputs/README.md#how-it-works).
+
+To read the files, create a `SourceCache(input_directory)`, call `acquire(pin)` for each file and call `close()` when finished.
 
 With the shared `inputs/` directory, whole files are kept at `inputs/<sha256>/<filename>`. ZIP members are kept at `inputs/zip-members/<archive-sha256>/<member-path>`. Members from the same archive retain their relative paths so GDAL can find Shapefile companions. A cache instance checks the size and SHA-256 the first time it uses each file. Downloads and extractions become visible at their final paths after verification. Failed transfers leave no completed cache file.
 
