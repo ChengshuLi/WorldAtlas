@@ -1,17 +1,18 @@
 """Exercise lake outlet selection, network direction and terrain masks."""
 
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import numpy as np
 from shapely.geometry import LineString, Polygon, box, mapping
 
+from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds.lakes import (
-    read_lake_destinations, seed_lake_outlets,
+    read_lake_destinations,
+    seed_lake_outlets,
 )
-from worldatlas.source_imports.watersheds.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import Waterways
 

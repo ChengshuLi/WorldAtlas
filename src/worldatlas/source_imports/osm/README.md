@@ -10,7 +10,7 @@ Use the [common import command](../README.md#run-one-construction) to replay a s
 | --- | --- | --- |
 | OSM extract with nodes, ways or relations | Point or area | `selected_osm_features` |
 | Individual OSM way responses in JSON | One open line | `osm_way_chain` |
-| River relation members, a clipped way or a route joined to other sources | Boundary line | [`watershed_boundary`](../watersheds/README.md#construction-settings) |
+| River relation members, a clipped way or a route joined to other sources | Boundary line | [`assembled_boundary`](../boundaries/README.md#construction-settings) |
 | Nominatim GeoJSON | Selected provider geometry | [`selected_vector_features`](../vector/README.md#vector-selections) |
 
 ## How it works

@@ -2,20 +2,19 @@
 
 import gzip
 import json
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from shapely.geometry import LineString
 
-from worldatlas.source_imports.watersheds import contours
-from worldatlas.source_imports.watersheds.boundary import assemble_boundary_line
-from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
-from worldatlas.source_imports.watersheds.sources import Sources
+from worldatlas.source_imports.boundaries import contours
+from worldatlas.source_imports.boundaries.assembly import assemble_boundary_line
+from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
-
 
 HEADER = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
           '#COMMA SEPARATED LATITUDE, LONGITUDE, AND VALUES AT DEPTHS (M):0,100\n')

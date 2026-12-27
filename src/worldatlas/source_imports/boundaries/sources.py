@@ -1,4 +1,4 @@
-"""Find the files, points, and lines named in a watershed recipe."""
+"""Find the files, points, and lines named in a boundary recipe."""
 
 import json
 from collections import defaultdict
@@ -21,19 +21,19 @@ from worldatlas.geodesy.wgs84 import longitude_in_range
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
+from worldatlas.source_imports.boundaries.assembly import (
+    choose_intersection_join,
+    continuous_longitudes,
+)
+from worldatlas.source_imports.boundaries.contours import (
+    OceanContourSettings,
+    trace_elevation_contour,
+    trace_ocean_contours,
+)
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
 from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
-)
-from worldatlas.source_imports.watersheds.boundary import (
-    choose_intersection_join,
-    continuous_longitudes,
-)
-from worldatlas.source_imports.watersheds.contours import (
-    OceanContourSettings,
-    trace_elevation_contour,
-    trace_ocean_contours,
 )
 from worldatlas.source_imports.watersheds.terrain import prepare_elevation_grid
 from worldatlas.source_imports.watersheds.waterways import Waterways

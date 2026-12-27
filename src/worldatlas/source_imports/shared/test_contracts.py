@@ -148,7 +148,7 @@ class DatabaseContractTests(unittest.TestCase):
         ).fetchall(), [("raw",)])
 
     def test_invalid_nested_watershed_settings_are_rejected_in_neon(self):
-        base = ARGUMENTS["watershed_boundary"]
+        base = ARGUMENTS["assembled_boundary"]
         cases = (
             {"lines": {"river": {"source": "raw", "geojson_feature": -1}}},
             {"lines": {"river": {"source": "raw", "ways": 42}}},
@@ -159,7 +159,7 @@ class DatabaseContractTests(unittest.TestCase):
                 with self.database.transaction():
                     self.database.execute(
                         "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
-                        "VALUES ('__bad_recipe','watershed_boundary',%s,'Invalid test input')",
+                        "VALUES ('__bad_recipe','assembled_boundary',%s,'Invalid test input')",
                         (Jsonb(base | changes),),
                     )
 
@@ -167,7 +167,7 @@ class DatabaseContractTests(unittest.TestCase):
         for ident in ("other", "evidence"):
             insert_source(self.database, ident, ident, ident.encode())
         arguments = dict(
-            ARGUMENTS["watershed_boundary"],
+            ARGUMENTS["assembled_boundary"],
             sources={
                 "single": "raw",
                 "same": "raw",
@@ -179,7 +179,7 @@ class DatabaseContractTests(unittest.TestCase):
         )
         self.database.execute(
             "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
-            "VALUES ('__links','watershed_boundary',%s,'Test drainage divide')",
+            "VALUES ('__links','assembled_boundary',%s,'Test drainage divide')",
             (Jsonb(arguments),),
         )
 
@@ -229,7 +229,7 @@ class DatabaseContractTests(unittest.TestCase):
         self.assertEqual(links(), [])
 
     def test_watershed_source_requires_a_catalog_id(self):
-        method = "watershed_boundary"
+        method = "assembled_boundary"
         split_file = dict(
             parts=["raw"], sha256="a" * 64, size_bytes=1, filename="terrain.tif"
         )
@@ -270,7 +270,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.assertIs(actual, expected)
 
     def test_watershed_lines_and_crops_require_the_new_object_format(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         line = {'source': 'raw', 'way': 42}
         bounds = [0, 0, 1, 1]
         drainage = dict(basins=['raw'], basin_attribute='ID', groups={'1': [40], '2': [50]})
@@ -290,7 +290,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.check(method, dict(arguments, terrains={'divide': dict(terrain, domains=[domain])}), False)
 
     def test_watershed_contours_use_elevation_file_aliases(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         contour = {'rasters': ['raw'], 'bounds': [0, 0, 1, 1],
                    'elevation_m': 200, 'near': [0.5, 0.5]}
         arguments = dict(ARGUMENTS[method], lines={'rim': {'contour': contour}})
@@ -299,7 +299,7 @@ class DatabaseContractTests(unittest.TestCase):
         self.check(method, arguments, False)
 
     def test_shared_basin_edge_requires_two_nonempty_groups_of_provider_ids(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         edge = {'source': 'raw', 'member': 'basins.shp', 'id_field': 'HYBAS_ID',
                 'basin_groups': [[41, 42], ['99']]}
         arguments = dict(ARGUMENTS[method], lines={'edge': edge})
@@ -314,7 +314,7 @@ class DatabaseContractTests(unittest.TestCase):
         }), False)
 
     def test_lake_selection_requires_provider_and_outlet_ids(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         layer = {'source': 'water', 'id_field': 'id', 'outlets': {'A': 42, 'B': '43'}}
         for item, valid in (
             (layer, True),
@@ -329,7 +329,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.check(method, dict(ARGUMENTS[method], drainage={'local': drainage}), valid)
 
     def test_watershed_interior_ring_requires_a_nonnegative_integer(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         line = {'source': 'raw', 'id_field': 'id', 'source_feature_id': 'water'}
         for index, expected in [(0, True), (42, True), (-1, False), ('0', False)]:
             with self.subTest(index=index):
@@ -339,7 +339,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.check(method, arguments, expected)
 
     def test_watershed_arc_vertices_requires_two_nonnegative_integers(self):
-        method = "watershed_boundary"
+        method = "assembled_boundary"
         line = dict(source="raw", id_field="id", source_feature_id="area", exterior=True)
         for vertices, expected in (
             ([0, 2], True),
@@ -373,7 +373,7 @@ class DatabaseContractTests(unittest.TestCase):
                 )
 
     def test_watershed_vertex_requires_a_line_and_a_nonnegative_index(self):
-        method = 'watershed_boundary'
+        method = 'assembled_boundary'
         for point, expected in [
             ({'line': 'ridge', 'vertex': 0}, True),
             ({'line': 'ridge', 'vertex': -1}, False),
@@ -389,9 +389,9 @@ class DatabaseContractTests(unittest.TestCase):
             ("osm_way_chain", dict(start_node_id=1), False),
             ("osm_way_chain", dict(way_source_ids=[1]), False),
             ("osm_way_chain", dict(way_source_ids=[" \t"]), False),
-            ("watershed_boundary", dict(sources={" ": "raw"}), False),
-            ("watershed_boundary", dict(sources={"\u00a0": "raw"}), False),
-            ("watershed_boundary", dict(sources={"valid": None}), False),
+            ("assembled_boundary", dict(sources={" ": "raw"}), False),
+            ("assembled_boundary", dict(sources={"\u00a0": "raw"}), False),
+            ("assembled_boundary", dict(sources={"valid": None}), False),
             (
                 "selected_vector_features",
                 dict(member="source.shp", layer="points"),

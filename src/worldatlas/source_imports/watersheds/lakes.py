@@ -10,8 +10,8 @@ from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.text import NonEmptyText
+from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
-from worldatlas.source_imports.watersheds.sources import Sources, VectorSelection
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways,

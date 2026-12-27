@@ -6,7 +6,7 @@
 
 Replay `geodesic_trace` using the [common import command](../README.md#run-one-construction).
 
-A standalone trace reconstructs a reviewed interpretation of a source figure. A [connector](../watersheds/README.md#boundary-assembly) joins sections of a constructed boundary. Count them separately in [division review](../../../../docs/geography.md#what-the-division-viewer-should-show). For new boundaries, use [source-derived coordinates](../../../../docs/geography.md#build-with-production-methods).
+A standalone trace reconstructs a reviewed interpretation of a source figure. A [connector](../boundaries/README.md#boundary-assembly) joins sections of a constructed boundary. Count them separately in [division review](../../../../docs/geography.md#what-the-division-viewer-should-show). For new boundaries, use [source-derived coordinates](../../../../docs/geography.md#build-with-production-methods).
 
 ## How it works
 

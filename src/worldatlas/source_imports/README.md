@@ -45,7 +45,7 @@ After editing a recipe, rerun the same construction ID and check the feature IDs
 
 The [import registry](run_import.py) maps each method to a typed constructor. Imports and builds share [verified downloads](../source_assets/README.md) and [GeoJSON validation](../geodesy/README.md#validate-geojson).
 
-Each feature links to its producing recipe by `construction_id`. The importer and builder use [the same definition and fingerprint](shared/boundary_sections.py) for [boundary section measurements](../../../database/README.md#source-features). A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
+Each feature links to its producing recipe by `construction_id`. The importer and builder use [the same definition and fingerprint](boundaries/sections.py) for [boundary section measurements](../../../database/README.md#source-features). A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
 
 ### Argument validation
 
@@ -67,7 +67,7 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 | `selected_osm_features` | [`osm/`](osm/README.md) | Select features from an archived OpenStreetMap extract. | Yes |
 | `osm_way_chain` | [`osm/`](osm/README.md) | Join archived OpenStreetMap ways into a boundary. | Yes |
 | `s130_areas` | [`iho/`](iho/README.md) | Import complete IHO S-130 sea areas. | Yes |
-| `watershed_boundary` | [`watersheds/`](watersheds/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
+| `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
 | `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |
 | `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Import reviewed coordinates stored in the recipe. | No |
 

@@ -11,13 +11,13 @@ import osmium
 from osgeo import ogr, osr
 from shapely.geometry import LineString, MultiPolygon, Point, box, mapping
 
-from worldatlas.source_imports.vector.features import read_provider_geometries
-from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
-from worldatlas.source_imports.watersheds.sources import (
+from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.sources import (
     SourceLine,
     Sources,
     _select_vector_line,
 )
+from worldatlas.source_imports.vector.features import read_provider_geometries
 
 
 def read_line(sources: Sources, selection: SourceLine) -> LineString:
@@ -217,7 +217,7 @@ class SourceGeometryTests(unittest.TestCase):
         sources = Sources({'provider': path, 'same_file': path})
         selection = {'source': 'provider', 'id_field': 'id', 'source_feature_id': 'area'}
         with patch(
-            'worldatlas.source_imports.watersheds.sources.read_provider_geometries',
+            'worldatlas.source_imports.boundaries.sources.read_provider_geometries',
             wraps=read_provider_geometries,
         ) as read:
             lines = sources.read_source_lines({
@@ -341,7 +341,7 @@ class SourceGeometryTests(unittest.TestCase):
             for feature_id, geometry in shapes.items()
         ]}))
         with patch(
-            'worldatlas.source_imports.watersheds.sources.read_provider_geometries',
+            'worldatlas.source_imports.boundaries.sources.read_provider_geometries',
             wraps=read_provider_geometries,
         ) as read:
             geometry, report = construct_boundary(

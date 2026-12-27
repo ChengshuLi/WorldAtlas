@@ -29,7 +29,7 @@ ARGUMENTS = {
         way_source_ids=["raw"],
         feature_id="boundary",
     ),
-    "watershed_boundary": dict(
+    "assembled_boundary": dict(
         feature_id="boundary",
         sources={"terrain": "raw"},
         lines={},

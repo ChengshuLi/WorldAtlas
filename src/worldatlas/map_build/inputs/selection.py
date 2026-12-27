@@ -3,7 +3,6 @@
 import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
-from itertools import pairwise
 from pathlib import Path
 from typing import LiteralString, cast
 
@@ -20,7 +19,7 @@ from worldatlas.map_build.inputs.selection_types import (
     SourceAsset,
 )
 from worldatlas.shared.files import read_json
-from worldatlas.source_imports.shared.boundary_sections import section_breaks_digest
+from worldatlas.source_imports.boundaries.sections import validate_section_breaks
 
 HERE = Path(__file__).resolve().parent
 
@@ -97,81 +96,34 @@ def read_source_assets(database: Connection, references: set[str]) -> list[Sourc
 
 
 def _validate_section_breaks(selection: BuildSelection) -> None:
-    """Check saved joins and connector lengths before any map calculation.
+    """Match each selected feature to its recipe and verify its section measurements.
 
     Args:
         selection: Database snapshot or saved selection with its source pins.
 
     Raises:
-        ValueError: A feature has missing, invalid or stale measurements.
+        ValueError: A construction is missing or its measurements are invalid.
     """
     recipes = {r["id"]: r for r in selection["construction_records"]}
-    pins = {s["source_id"]: s["sha256"] for s in selection["raw_sources"]}
+    assets = {s["source_id"]: s for s in selection["raw_sources"]}
     for feature in selection["geography"]["features"]:
         recipe_id = feature["construction_id"]
-        error = (
-            f"Missing, invalid or stale section_breaks for {feature['id']}. "
-            f"Reimport {recipe_id} and refresh the selection."
-        )
         recipe = recipes.get(recipe_id)
         if recipe is None:
             raise ValueError(f"Missing construction {recipe_id} for {feature['id']}")
-        breaks = feature.get("section_breaks")
-        if recipe["method"] != "watershed_boundary":
-            if breaks is not None:
-                raise ValueError(error)
-            continue
-
-        args = recipe["arguments"]
-        sections = args.get("sections")
-        if not isinstance(sections, list) or not sections:
-            raise ValueError(error)
-        connectors = set()
-        for index, section in enumerate(sections):
-            if not isinstance(section, dict):
-                raise ValueError(error)
-            if "flow" in section or section.get("via"):
-                connectors.add(str(index))
-        if len(sections) == 1 and not connectors:
-            if breaks is not None:
-                raise ValueError(error)
-            continue
-
-        geometry = feature["geometry"]
-        sources = args.get("sources")
-        if not isinstance(breaks, dict) or not isinstance(sources, dict):
-            raise ValueError(error)
-        # A split at 180° contributes no edge between consecutive parts.
-        if geometry["type"] == "LineString":
-            edges = len(geometry["coordinates"]) - 1
-        elif geometry["type"] == "MultiLineString":
-            edges = sum(len(part) - 1 for part in geometry["coordinates"])
-        else:
-            raise ValueError(error)
-        ends = breaks.get("after_edges")
-        lengths = breaks.get("connector_m")
-        if (
-            not isinstance(ends, list)
-            or len(ends) != len(sections) - 1
-            or any(type(end) is not int for end in ends)
-            or any(a >= b for a, b in pairwise([0, *ends, edges]))
-            or not isinstance(lengths, dict)
-            or lengths.keys() != connectors
-            or any(
-                type(m) not in (int, float) or not 0 <= m < float("inf")
-                for m in lengths.values()
+        try:
+            validate_section_breaks(
+                feature["geometry"],
+                recipe["method"],
+                recipe["arguments"],
+                assets,
+                feature.get("section_breaks"),
             )
-        ):
-            raise ValueError(error)
-        checksums = {}
-        for sid in sources.values():
-            if not isinstance(sid, str) or sid not in pins:
-                raise ValueError(error)
-            checksums[sid] = pins[sid]
-        if section_breaks_digest(
-            args, checksums, geometry, ends, lengths
-        ) != breaks.get("sha256"):
-            raise ValueError(error)
+        except ValueError as exc:
+            raise ValueError(
+                f"Missing, invalid or stale section_breaks for {feature['id']}. "
+                f"Reimport {recipe_id} and refresh the selection."
+            ) from exc
 
 
 def read_selection(

@@ -1,35 +1,35 @@
 """Build a small boundary from files and check how the importer saves it."""
-from contextlib import nullcontext
 import gzip
 import hashlib
 import io
 import json
 import os
-from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
 import zipfile
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
-from osgeo import gdal
 import psycopg
+from osgeo import gdal
 from psycopg.types.json import Jsonb
 from pyproj import CRS, Transformer
 from shapely import line_merge
 from shapely.geometry import MultiLineString, box, mapping
 
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import complete_row
+from worldatlas.map_build.division.areas import divide_area
 from worldatlas.shared.files import compact_json_bytes, sha256_file
 from worldatlas.source_assets.test_support import insert_source
-from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.division.areas import divide_area
-from worldatlas.map_build.core.rle import complete_row
-from worldatlas.source_imports.run_import import run_import
-from worldatlas.source_imports.watersheds.build_boundary import (
+from worldatlas.source_imports.boundaries.build_boundary import (
     construct_boundary,
     section_breaks,
 )
+from worldatlas.source_imports.run_import import run_import
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
 
 
@@ -107,7 +107,7 @@ def fixtures(directory):
 
 
 def build_fixture(recipe, files):
-    """Run the watershed calculation with the fixture's construction settings.
+    """Build a boundary from the fixture settings.
 
     Args:
         recipe: Fixture recipe containing the selected sections and terrain.
@@ -176,7 +176,7 @@ class ConstructionTests(unittest.TestCase):
                              '<way id="30"><nd ref="2"/><nd ref="4"/><tag k="waterway" v="stream"/></way></osm>')
             files['rivers'] = river
             recipe['drainage']['local'].update(waterways=['rivers'], waterway_groups={3: ['20']})
-            with patch('worldatlas.source_imports.watersheds.build_boundary.prepare_elevation_grid') as terrain:
+            with patch('worldatlas.source_imports.watersheds.calculation.prepare_elevation_grid') as terrain:
                 with self.assertRaisesRegex(ValueError, 'unresolved downstream route'):
                     build_fixture(recipe, files)
                 terrain.assert_not_called()
@@ -405,6 +405,7 @@ class ConstructionTests(unittest.TestCase):
                 end={'line': 'west', 'vertex': 1},
             )
             self.assertEqual(report['joins'], [[179.5, 0], [-179.5, 0]])
+            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1, 3])
             self.assertEqual(geometry, {'type': 'MultiLineString', 'coordinates': [
                 [[179, 1], [179.5, 0], [180, 0]], [[-180, 0], [-179.5, 0], [-179, 1]],
             ]})
@@ -632,7 +633,7 @@ class StorageTests(unittest.TestCase):
         """Store the current fixture recipe in the disposable database."""
         self.db.execute(
             "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
-            "VALUES ('watershed','watershed_boundary',%s,'Test drainage divide') "
+            "VALUES ('watershed','assembled_boundary',%s,'Test drainage divide') "
             "ON CONFLICT(id) DO UPDATE SET arguments=EXCLUDED.arguments",
             (Jsonb(self.recipe),),
         )
@@ -681,6 +682,44 @@ class StorageTests(unittest.TestCase):
         self.assertIsNone(self.db.execute(
             'SELECT section_breaks FROM atlas.source_features'
         ).fetchone()[0])
+
+    def test_published_front_and_bank_rejoin_without_terrain(self):
+        # Like Huasteca, follow the same front before and after a river bank.
+        raw = json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"name": "front"}, "geometry": {
+                "type": "LineString", "coordinates": [[0, 0], [2, 0], [4, 0]],
+            }},
+            {"type": "Feature", "properties": {"name": "bank"}, "geometry": {
+                "type": "Polygon", "coordinates": [[[1, 0], [2, 1], [3, 0], [2, -1], [1, 0]]],
+            }},
+        ]}).encode()
+        self.data["front.geojson"] = raw
+        insert_source(self.db, "__front", "front.geojson", raw)
+        self.recipe = {
+            "feature_id": "test-divide",
+            "sources": {"published": "__front"},
+            "lines": {
+                "front": dict(source="published", id_field="name", source_feature_id="front"),
+                "bank": dict(source="published", id_field="name", source_feature_id="bank", exterior=True),
+            },
+            "sections": [{"line": name} for name in ("front", "bank", "front")],
+            "joins": [{"near": [1, 0]}, {"near": [3, 0]}],
+            "start": {"line": "front", "vertex": 0},
+            "end": {"line": "front", "vertex": 2},
+        }
+        self.store()
+        with patch("worldatlas.source_imports.boundaries.build_boundary.calculate_watersheds") as terrain:
+            report = self.build()
+        terrain.assert_not_called()
+        self.assertEqual(report["terrain"], {})
+        self.assertEqual(report["river_checks"], [])
+        self.assertEqual(report["joins"], [[1, 0], [3, 0]])
+        geometry, breaks = self.db.execute(
+            "SELECT geometry, section_breaks FROM atlas.source_features"
+        ).fetchone()
+        self.assertEqual(geometry["coordinates"], [[0, 0], [1, 0], [2, 1], [3, 0], [4, 0]])
+        self.assertEqual(breaks["after_edges"], [1, 3])
+        self.assertEqual(breaks["connector_m"], {})
 
     def test_section_fingerprint_survives_jsonb_signed_zero_normalization(self):
         raw = json.dumps({'type': 'FeatureCollection', 'features': [

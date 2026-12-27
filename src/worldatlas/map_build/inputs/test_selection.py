@@ -1,20 +1,18 @@
 """Freeze one coherent dependency selection and validate its executable contracts."""
 
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import hashlib
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from worldatlas.source_assets.test_support import insert_source
-from worldatlas.source_imports.watersheds.build_boundary import section_breaks
 from worldatlas.map_build.inputs.selection import (
     prepare_build_selection,
     prepare_geography,
@@ -25,6 +23,8 @@ from worldatlas.map_build.inputs.selection import (
 from worldatlas.map_build.test_support import selection
 from worldatlas.shared.files import compact_json_bytes
 from worldatlas.source_assets.catalog import catalog_sources
+from worldatlas.source_assets.test_support import insert_source
+from worldatlas.source_imports.boundaries.build_boundary import section_breaks
 
 
 class BindingTests(unittest.TestCase):
@@ -121,7 +121,7 @@ class BindingTests(unittest.TestCase):
         feature = dict(id="ridge", construction_id="route", geometry=geometry)
         self.geography["features"] = [feature]
         self.frozen["construction_records"] = [
-            dict(id="route", method="watershed_boundary", arguments=args)
+            dict(id="route", method="assembled_boundary", arguments=args)
         ]
         self.frozen["raw_sources"] = [dict(source_id="pin", sha256="a" * 64)]
 
@@ -177,7 +177,7 @@ class BindingTests(unittest.TestCase):
             reject()
             self.frozen["construction_records"][0]["method"] = "selected_vector_features"
             reject()
-            self.frozen["construction_records"][0]["method"] = "watershed_boundary"
+            self.frozen["construction_records"][0]["method"] = "assembled_boundary"
             del feature["section_breaks"]
             for sections in ([], [None]):
                 args["sections"] = sections
@@ -285,7 +285,7 @@ class SelectionTests(unittest.TestCase):
         with self.writer.transaction():
             self.writer.execute(
                 "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
-                "VALUES ('__line_recipe','watershed_boundary',%s,'Boundary')", (Jsonb(args),)
+                "VALUES ('__line_recipe','assembled_boundary',%s,'Boundary')", (Jsonb(args),)
             )
             self.writer.execute(
                 "INSERT INTO atlas.source_features "

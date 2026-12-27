@@ -39,7 +39,7 @@ class SourceAcquisitionTests(unittest.TestCase):
             runtime = Runtime(
                 connect=lambda: nullcontext(database),
                 recipe_id='test',
-                method='watershed_boundary',
+                method='assembled_boundary',
                 arguments={},
                 cache_dir=cache_dir,
             )

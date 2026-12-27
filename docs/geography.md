@@ -99,7 +99,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. For a [figure trace](../src/worldatlas/source_imports/traces/README.md), verify the control points against the published figure.
 
-2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
+2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/boundaries/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
 
 3. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 

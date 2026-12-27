@@ -1,17 +1,17 @@
 """Test cropping a height map and filling its gaps from a second map."""
 
-from pathlib import Path
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
 from osgeo import gdal
 from pyproj import CRS
 
+from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds import terrain
-from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
-from worldatlas.source_imports.watersheds.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
     read_native_elevation_crop,

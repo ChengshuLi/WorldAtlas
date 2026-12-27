@@ -2,5 +2,6 @@
 
 ``run_import`` runs stored constructions. ``shared`` handles recipe contracts,
 input acquisition, and feature writes. ``vector``, ``interpreted``, ``osm``,
-``iho``, ``traces``, and ``watersheds`` each own their construction methods.
+``iho``, ``traces``, and ``boundaries`` own their construction methods.
+``watersheds`` supplies calculated sections for boundary recipes.
 """

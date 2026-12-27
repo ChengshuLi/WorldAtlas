@@ -4,7 +4,7 @@ import hashlib
 import unittest
 
 from worldatlas.shared.files import compact_json_bytes
-from worldatlas.source_imports.shared.boundary_sections import section_breaks_digest
+from worldatlas.source_imports.boundaries.sections import section_breaks_digest
 
 
 class BoundarySectionTests(unittest.TestCase):
