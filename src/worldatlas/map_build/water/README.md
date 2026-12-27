@@ -24,7 +24,9 @@ Between the shore rules and the remaining-water rule, the division engine can fi
 
 ### How one check can assign many cells
 
-The distance search tries to prove that one owner wins throughout a rectangle of cells. Suppose every cell is within 100 m of the rectangle's centre. If owner A's shore is at most 400 m from the centre and every competing shore is at least 800 m away, then A's shore is at most 500 m from any cell in the rectangle and the others are at least 700 m away. A wins for every eligible water cell there.
+For short coastal bands covering large areas, [project shore runs](../division/coastal.py) onto nearby rows. At a fixed pair of latitudes, a given longitude gap measures the same distance anywhere along the row. The search uses conservative bounds to determine which owners can reach each cell. It assigns a cell directly only when one owner is certainly in range and every other owner is out of range. Cells near the cutoff or within reach of several owners go to the exact point search.
+
+For other water searches, the builder tries to prove that one owner wins throughout a rectangle of cells. Suppose every cell is within 100 m of the rectangle's centre. If owner A's shore is at most 400 m from the centre and every competing shore is at least 800 m away, then A's shore is at most 500 m from any cell in the rectangle and the others are at least 700 m away. A wins for every eligible water cell there.
 
 The rectangle search uses the complete shore indexes for the participating owners. It applies the coastal distance limit when the rule has one. If it cannot settle a rectangle, it splits it into smaller rectangles and can fall back to measuring individual cells. The shorter WGS84 distance wins, and an exact tie goes to the lower entity ID.
 

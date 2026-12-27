@@ -111,6 +111,7 @@ Each division checks that only its direct children claim cells and that they cov
 | `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
 | `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
+| [`coastal.py`](coastal.py) | Project [coastal bands](../water/README.md#how-one-check-can-assign-many-cells) onto rows of eligible water. |
 | `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |
 | `engine.py` | Parent execution, checkpoints, stage dependencies and coverage. |
 | `hierarchy.py` | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
