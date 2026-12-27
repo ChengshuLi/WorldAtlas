@@ -136,9 +136,51 @@ class DrainageTests(unittest.TestCase):
         self.assertTrue(14 < projected[0, 1, 1] < 16)
         self.assertGreater(projected[2, 1, 1], projected[0, 1, 1])
 
+    def test_ural_equal_slopes_keep_the_first_downhill_neighbor(self):
+        # The Copernicus cell at 60.3325 E, 56.70305556 N has equally low
+        # neighbors after pit filling. Its original crop indices were
+        # row 1429 and column 1007. Scan order visits west before east.
+        low = 340.5435791015625
+        heights = np.array([[341., 341., 341.], [low, 340.5752258300781, low],
+                            [low, low, 341.]])
+        dx, dy = 0.00041666666666666664, -1 / 3600
+        origin = (57.99979166666667, dx, 0., 60.00013888888889, 0., dy)
+        grid = TerrainGrid(
+            heights, (60.331875, dx, 0., 56.703472222222224, 0., dy),
+            'EPSG:4326', native_origin=origin, window_offset=(11868, 5597),
+        )
+        lengths = neighbor_distances_metres(grid)
+        self.assertEqual(lengths[0, 1, 0], lengths[0, 1, 1])
+        _, flow = compute_cell_flow(grid)
+        self.assertEqual(flow[1, 1], 3)
+        # The smallest representable extra drop must still win.
+        heights[1, 2] = np.nextafter(low, -np.inf)
+        _, flow = compute_cell_flow(grid)
+        self.assertEqual(flow[1, 1], 5)
+
+    def test_geographic_distances_use_native_spacing_at_every_longitude(self):
+        step = 1 / 2400
+        geod = Geod(ellps='WGS84')
+        for west in (60., 180. - step, -100.1):
+            grid = self.grid(
+                np.zeros((2, 3)), 'OGC:CRS84', (west, step, 0., 60., 0., -1 / 3600)
+            )
+            lengths = neighbor_distances_metres(grid)
+            _, north = grid.cell_coordinates(0, 0)
+            _, south = grid.cell_coordinates(1, 0)
+            east = geod.inv(0, north, step, north)[2]
+            diagonal = geod.inv(0, north, step, south)[2]
+            np.testing.assert_array_equal(lengths[0, 0], [east, east, 0.])
+            vertical = geod.inv(0, north, 0, south)[2]
+            np.testing.assert_array_equal(lengths[1, 0], [vertical] * 3)
+            np.testing.assert_array_equal(lengths[1:, 1], np.zeros((3, 3)))
+            np.testing.assert_array_equal(lengths[2, 0], [diagonal, diagonal, 0.])
+            np.testing.assert_array_equal(lengths[3, 0], [0., diagonal, diagonal])
+            self.assertNotEqual(lengths[0, 0, 0], lengths[0, 1, 0])
+
     def test_neighbor_distances_across_parallel_row_boundaries(self):
         geod = Geod(ellps='WGS84')
-        for crs, transform in [('EPSG:4326', (44., .001, 0., 43., 0., -.001)),
+        for crs, transform in [('EPSG:4326', (44., .001, .0001, 43., .0002, -.001)),
                                ('EPSG:3413', (2150000., 10., 0., 890000., 0., -10.))]:
             with self.subTest(crs=crs):
                 grid = self.grid(np.zeros((270, 4)), crs, transform)
@@ -155,7 +197,7 @@ class DrainageTests(unittest.TestCase):
                             self.assertEqual(actual[plane, row, column], geod.inv(*first, *last)[2])
 
     def test_coordinate_error_in_a_later_row_block_is_reported(self):
-        grid = self.grid(np.zeros((270, 2)), transform=(44., .001, 0., 80., 0., -1.))
+        grid = self.grid(np.zeros((270, 2)), transform=(44., .001, .0001, 80., 0., -1.))
         with self.assertRaises((ValueError, RuntimeError)):
             neighbor_distances_metres(grid)
 
@@ -200,7 +242,9 @@ class DrainageTests(unittest.TestCase):
             compute_cell_flow(grid, closed_sinks=[(0, 2)])
 
     def test_single_cell_has_no_neighbors(self):
-        np.testing.assert_array_equal(neighbor_distances_metres(self.grid([[0]])), np.zeros((4, 1, 1)))
+        for crs in ('EPSG:4326', 'EPSG:3413'):
+            grid = self.grid([[0]], crs)
+            np.testing.assert_array_equal(neighbor_distances_metres(grid), np.zeros((4, 1, 1)))
 
     def test_repeated_cell_centers_are_rejected(self):
         grid = self.grid([[0, 0]], transform=(44., 0., 0., 43., 0., -.001))

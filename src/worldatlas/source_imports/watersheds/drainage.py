@@ -20,6 +20,47 @@ from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 UNKNOWN = -1
 
 
+def _check_cell_coordinates(lon: ArrayLike, lat: ArrayLike) -> None:
+    """Check WGS84 cell centers, including cells without neighbors.
+
+    Args:
+        lon: Longitudes in degrees.
+        lat: Latitudes in degrees.
+
+    Raises:
+        ValueError: A coordinate is nonfinite or a latitude is out of range.
+    """
+    if (
+        not np.isfinite(lon).all()
+        or not np.isfinite(lat).all()
+        or np.any(np.abs(lat) > 90)
+    ):
+        raise ValueError('invalid WGS84 cell coordinates')
+
+
+def _neighbor_lengths(
+    lon1: ArrayLike, lat1: ArrayLike, lon2: ArrayLike, lat2: ArrayLike
+) -> np.ndarray:
+    """Measure the distance used as the denominator of each slope.
+
+    Args:
+        lon1: Starting longitudes in degrees.
+        lat1: Starting latitudes in degrees.
+        lon2: Neighbor longitudes in degrees.
+        lat2: Neighbor latitudes in degrees.
+
+    Returns:
+        Positive WGS84 distances in metres.
+
+    Raises:
+        ValueError: Neighboring cell centers coincide or the distance is invalid.
+    """
+    length = geodesic_distances(lon1, lat1, lon2, lat2)
+    if np.any(length <= 0):
+        raise ValueError('invalid neighboring-cell distance')
+    return length
+
+
 def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
     """Measure distances between all horizontally, vertically, or diagonally adjacent cells.
 
@@ -35,8 +76,26 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
         ValueError: A transformed coordinate or neighboring-cell distance is invalid.
     """
     height, width = grid.elevation.shape
-    to_geo = Transformer.from_crs(CRS.from_user_input(grid.crs), 4326, always_xy=True)
     distances = np.zeros((4, height, width), dtype='float64')
+    crs = CRS.from_user_input(grid.crs)
+    wgs84 = CRS.from_epsg(4326)
+    _, dx, row_skew, _, column_skew, _ = grid.native_origin or grid.transform
+
+    if row_skew == column_skew == 0 and crs.equals(wgs84, ignore_axis_order=True):
+        # Each row on the WGS84 ellipsoid has one east-west spacing. Using
+        # rounded absolute longitudes can break a tie between equal slopes.
+        lon, lat = grid.cell_coordinates(np.arange(height), 0)
+        _check_cell_coordinates(lon, lat)
+        rows = np.asarray(lat)[:, None]
+        distances[1, :-1, :] = _neighbor_lengths(0.0, rows[:-1], 0.0, rows[1:])
+        if width > 1:
+            distances[0, :, :-1] = _neighbor_lengths(0.0, rows, dx, rows)
+            diagonal = _neighbor_lengths(0.0, rows[:-1], dx, rows[1:])
+            distances[2, :-1, :-1] = diagonal
+            distances[3, :-1, 1:] = diagonal
+        return distances
+
+    to_geo = Transformer.from_crs(crs, wgs84, always_xy=True)
 
     def calculate_rows(first: int) -> None:
         """Fill one batch of the grid's adjacent-cell distances.
@@ -52,12 +111,7 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
         lon, lat = to_geo.transform(
             *grid.cell_coordinates(rows, columns), errcheck=True
         )
-        if (
-            not np.isfinite(lon).all()
-            or not np.isfinite(lat).all()
-            or np.any(np.abs(lat) > 90)
-        ):
-            raise ValueError('invalid WGS84 cell coordinates')
+        _check_cell_coordinates(lon, lat)
         count = last - first
         for plane, dr, dc in ((0, 0, 1), (1, 1, 0), (2, 1, 1), (3, 1, -1)):
             n = min(count, height - first - dr)
@@ -65,12 +119,9 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
             b = slice(max(0, dc), min(width, width + dc))
             if n == 0 or width <= abs(dc):
                 continue
-            length = geodesic_distances(
+            distances[plane, first : first + n, a] = _neighbor_lengths(
                 lon[:n, a], lat[:n, a], lon[dr : n + dr, b], lat[dr : n + dr, b]
             )
-            if np.any(length <= 0):
-                raise ValueError('invalid neighboring-cell distance')
-            distances[plane, first : first + n, a] = length
 
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as executor:
         # Consume every result so errors in a worker reach the caller.
