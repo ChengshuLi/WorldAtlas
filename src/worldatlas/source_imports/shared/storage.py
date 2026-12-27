@@ -6,9 +6,10 @@ from typing import NotRequired, TypedDict
 
 from psycopg.types.json import Jsonb
 
-from worldatlas.geodesy.geojson import SectionBreaks, validate_geometry
+from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import is_nonblank
+from worldatlas.source_imports.shared.boundary_sections import SectionBreaks
 from worldatlas.source_imports.shared.runtime import Runtime
 
 

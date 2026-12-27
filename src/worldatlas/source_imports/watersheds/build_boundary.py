@@ -19,7 +19,7 @@ from pyproj import Transformer, datadir
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position, SectionBreaks, section_breaks_digest
+from worldatlas.geodesy.geojson import Position
 from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
@@ -27,6 +27,10 @@ from worldatlas.geodesy.wgs84 import (
 )
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NonEmptyText
+from worldatlas.source_imports.shared.boundary_sections import (
+    SectionBreaks,
+    section_breaks_digest,
+)
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources

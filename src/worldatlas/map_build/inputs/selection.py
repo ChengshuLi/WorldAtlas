@@ -9,7 +9,7 @@ from typing import LiteralString, cast
 
 from psycopg import Connection
 
-from worldatlas.geodesy.geojson import section_breaks_digest, validate_geometry
+from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.map_build.division.contracts import CompiledDivision, RuleIndex
 from worldatlas.map_build.inputs.selection_types import (
     BuildSelection,
@@ -20,6 +20,7 @@ from worldatlas.map_build.inputs.selection_types import (
     SourceAsset,
 )
 from worldatlas.shared.files import read_json
+from worldatlas.source_imports.shared.boundary_sections import section_breaks_digest
 
 HERE = Path(__file__).resolve().parent
 

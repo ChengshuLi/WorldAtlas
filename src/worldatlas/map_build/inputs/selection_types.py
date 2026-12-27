@@ -4,7 +4,8 @@ from typing import Annotated, Literal, NotRequired, TypedDict
 
 from pydantic import Field, JsonValue
 
-from worldatlas.geodesy.geojson import GeoJSONGeometry, SectionBreaks
+from worldatlas.geodesy.geojson import GeoJSONGeometry
+from worldatlas.source_imports.shared.boundary_sections import SectionBreaks
 
 type PhysicalClass = Literal["land", "water"]
 type EligibleClass = Literal["land", "water", "mixed"]
