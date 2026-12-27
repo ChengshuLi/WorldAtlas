@@ -117,7 +117,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
    - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
    - **Island anchors.** Verify that each point selects the intended island. Check which region would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
-   - **Island groups.** Review each flagged OSM group against the actual islands and the regional definition. Check uncovered groups independently. An island can be intact and still belong to the wrong region. Compare distances to competing shores and keep an island whole unless geography justifies a split at this scale.
+   - **Island ownership.** Inspect split dry components, closer competing shores and larger islands left out of the distance search. Check nearby islands together. An entire cluster can have the wrong owner even when the checks find nothing. Keep each island whole unless geography justifies a split at this scale.
    - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
    - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
 
