@@ -1,6 +1,5 @@
 """Parent selection, operative reuse identity and exact descendant membership."""
 
-import copy
 from contextlib import closing
 from itertools import product
 from pathlib import Path
@@ -122,7 +121,7 @@ class HierarchyTests(unittest.TestCase):
         arguments = self.checkpoint_arguments(directory)
         run_lock = RunLock(directory / "run.lock")
         self.addCleanup(run_lock.close)
-        return dict(arguments, run_lock=run_lock)
+        return dict(arguments, run_lock=run_lock, physical_inputs={"landmass.zip": "a" * 64})
 
     def test_failed_rule_skips_queued_rules(self):
         calculate = Mock(side_effect=ValueError("invalid geography"))
@@ -557,11 +556,22 @@ class HierarchyTests(unittest.TestCase):
                 ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
             )
             compiled = RuleIndex(geography).compile_divisions()
+            serial_args = self.hierarchy_arguments(root / "serial")
             serial = HierarchyDivision(
                 geography, grid, physical, root / "serial",
                 division_workers=1, compiled_divisions=compiled,
-                **self.hierarchy_arguments(root / "serial"),
+                **serial_args,
             ).run()
+
+            changed = self.hierarchy_arguments(root / "changed")
+            changed["physical_inputs"]["landmass.zip"] = "b" * 64
+            rebuilt = HierarchyDivision(
+                geography, grid, physical, root / "changed",
+                division_workers=1, compiled_divisions=compiled,
+                reuse=root / "serial", **changed,
+            ).run()
+            # Even the water-only parent must use the new physical inputs.
+            self.assertFalse(rebuilt["parents"]["102"]["reused"])
 
             run = root / "parallel"
             run.mkdir()
@@ -590,6 +600,7 @@ class HierarchyTests(unittest.TestCase):
                 HierarchyDivision(
                     geography, grid, physical, run / "division",
                     division_workers=2, compiled_divisions=compiled,
+                    physical_inputs=serial_args["physical_inputs"],
                     checkpoints=Checkpoints(checkpoint_dir, initial.attempt),
                     timing=initial,
                     run_lock=run_lock,
@@ -606,6 +617,7 @@ class HierarchyTests(unittest.TestCase):
             parallel = HierarchyDivision(
                 geography, grid, physical, run / "division",
                 division_workers=2, compiled_divisions=compiled,
+                physical_inputs=serial_args["physical_inputs"],
                 checkpoints=checkpoints, timing=resumed,
                 run_lock=run_lock,
             ).run()
@@ -908,44 +920,20 @@ class HierarchyTests(unittest.TestCase):
             dict(rule_id="area", entity_id=101, label_point_id=None)
         )
         grid = Grid(24, 12, 15)
-        with tempfile.TemporaryDirectory() as temp:
-            physical = Path(temp) / "physical"
-            write_layer(physical, grid, [(0, [(0, 24, 17)])])
-            files = RunFilePins()
-            original = parent_division_reuse_inputs(
-                0,
-                grid,
-                physical,
-                None,
-                compiled=RuleIndex(geo).compile(0),
-                files=files,
+        physical_inputs = {"runs.u32le": "a" * 64}
+        files = RunFilePins()
+
+        def inputs():
+            return parent_division_reuse_inputs(
+                0, grid, physical_inputs, None, compiled=RuleIndex(geo).compile(0), files=files
             )
-            changed = copy.deepcopy(geo)
-            changed["entities"][1]["name"] = "After"
-            changed["rules"][0]["rationale"] = "Clearer explanation"
-            self.assertEqual(
-                parent_division_reuse_inputs(
-                    0,
-                    grid,
-                    physical,
-                    None,
-                    compiled=RuleIndex(changed).compile(0),
-                    files=files,
-                ),
-                original,
-            )
-            changed["rules"][0]["unassigned_only"] = True
-            self.assertNotEqual(
-                parent_division_reuse_inputs(
-                    0,
-                    grid,
-                    physical,
-                    None,
-                    compiled=RuleIndex(changed).compile(0),
-                    files=files,
-                ),
-                original,
-            )
+
+        original = inputs()
+        geo["entities"][1]["name"] = "After"
+        geo["rules"][0]["rationale"] = "Clearer explanation"
+        self.assertEqual(inputs(), original)
+        geo["rules"][0]["unassigned_only"] = True
+        self.assertNotEqual(inputs(), original)
 
     def test_nearest_ties_and_division_reuse_ignore_map_code_order(self):
         geo = selection()["geography"]
