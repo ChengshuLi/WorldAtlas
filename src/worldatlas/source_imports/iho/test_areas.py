@@ -3,6 +3,7 @@
 from contextlib import nullcontext, redirect_stdout
 from io import BytesIO, StringIO
 import json
+import math
 import os
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ from shapely.geometry import (
     GeometryCollection,
     LineString,
     MultiPolygon,
+    Point,
     Polygon,
     box,
     shape,
@@ -229,6 +231,17 @@ class AreaTests(unittest.TestCase):
                 self.assertTrue(result.is_valid)
                 self.assertEqual(result.geom_type, "MultiPolygon")
                 self.assertTrue(result.equals(expected))
+
+    def test_ring_crosses_the_dateline_only_beyond_a_half_turn(self):
+        for x, crosses in ((-90.0, False), (math.nextafter(-90.0, -math.inf), True)):
+            # Both subtractions round to 180 degrees.
+            self.assertEqual(90 - x, 180)
+            points = [(x, 0), (90, 0), (90, 1), (x, 1), (x, 0)]
+            for ring in (points, points[::-1]):
+                with self.subTest(ring=ring):
+                    area = read_polygon_patch(parse_document(polygon_xml(ring))[0])
+                    self.assertEqual(area.contains(Point(179, 0.5)), crosses)
+                    self.assertEqual(area.contains(Point(0, 0.5)), not crosses)
 
     def test_clipping_keeps_polygon_area_and_discards_edge_contacts(self):
         polygon = box(179, 0, 180, 1)
