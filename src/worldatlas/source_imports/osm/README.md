@@ -21,7 +21,7 @@ Use the [common import command](../README.md#run-one-construction) to replay a s
 
 Supply the extract’s `source_id` and a list of `selections`. Each selection identifies an output `feature_id`, provider `source_feature_id`, and `object_type` (`node`, `way` or `relation`). Select each object at most once per recipe. The raw-file checksum pins the extract. Optional `expected_tags` verify provider tags.
 
-Select a closed way or a relation tagged `type=multipolygon` or `type=boundary`. The archived extract must contain the ways and nodes that form the outline. Osmium assembles rings, uses their geometry to identify holes, and skips relation label nodes. An inconsistent `inner` role can therefore yield a separate polygon when its ring lies outside the other rings.
+For an area, select a closed way or a relation tagged `type=multipolygon` or `type=boundary`. The extract must include the ways and nodes that form the outline. The importer accepts only `outer` and `inner` ways and `label` nodes as relation members. Osmium ignores label nodes and identifies holes from ring geometry. An `inner` ring outside the other rings can therefore become a separate polygon.
 
 ### Boundary lines
 
@@ -34,7 +34,7 @@ Use `osm_way_chain` to join individual archived `/api/0.6/way/{id}/full.json` re
 }
 ```
 
-The order of `way_source_ids` has no effect. [`ways.py`](ways.py) checks that joins identify the same OSM nodes, then uses Shapely to merge the ways into one open, continuous, unbranched line. The output starts at the endpoint with the lower OSM node ID. Self-intersections fail validation.
+The order of `way_source_ids` has no effect. [`ways.py`](ways.py) checks that joins identify the same OSM nodes, then uses Shapely to merge the ways into one open, continuous, unbranched line. The output starts at the endpoint with the lower OSM node ID. The importer rejects self-intersections and segments that cross the antimeridian.
 
 The import result reports the saved feature ID and vertex count.
 
@@ -46,4 +46,4 @@ Use `evidence_source_ids` to cite additional sources that explain the selection.
 
 [Run the source-import tests](../README.md#code-and-tests).
 
-The runner creates a disposable PostgreSQL database. The OSM import tests use small fixture files served by a fake R2 client, so they require no network downloads.
+The OSM import tests use local fixtures and a fake R2 client.
