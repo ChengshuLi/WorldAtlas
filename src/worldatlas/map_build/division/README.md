@@ -38,18 +38,20 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 
 A rule selects the union of its `scope_area` polygons and point selections within the parent. Without selectors, it uses the entire parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
 
-Land points select connected polygons. [Choose the land scope](../../../../docs/geography.md#choose-the-land-scope) for each point. Specify the scope in the area rule and the reference separately in `nearest_land`. Only assigned shores of referenced components can attract other islands.
+### Land selectors
+
+Each scope or reference point for land must fall on dry land within the parent. [Choose the land scope](../../../../docs/geography.md#choose-the-land-scope) for the area rule and specify the reference separately in `nearest_land`. For example, selecting an island in `divide_area` lets it receive an owner. Its shores can attract nearby islands only if the reference selection also includes it.
 
 | Selection | Scope | Reference for `nearest_land` |
 | --- | --- | --- |
-| Whole landmass before subtracting inland water | `scope_landmass` | `reference_landmass` |
-| One piece of dry land after subtracting inland water | `scope_component` | `reference_component` |
+| All dry components on one landmass | `scope_landmass` | `reference_landmass` |
+| One dry component | `scope_component` | `reference_component` |
 
-For a child division, intersect the [physical polygons](../physical/README.md#physical-connectivity) with the parent's entire footprint, including its water cells. Rejoin the pieces inside that footprint. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. Water components still use shared map cell edges.
+For a child division, the builder determines [landmasses and dry components](../physical/README.md#physical-connectivity) within the parent's entire footprint, including its water cells. A path leaving the parent cannot connect two pieces. Each resulting ID is local to this scope. Only eligible dry cells can receive land assignments. [Water connectivity](../core/README.md#connected-components) uses the grid.
+
+### Boundary cuts and assignments
 
 For land `divide_area` rules with a `scope_landmass` or `scope_component` point, the builder cuts the landmass inside the parent. The boundary can continue across inland water. An island and the adjacent mainland can therefore share a piece. All labels on that piece must agree. The selectors determine which dry cells receive the result.
-
-For example, a mainland `scope_component` leaves lake islands for `nearest_land`. Adding a `scope_area` covering the islands to the same rule brings them into the cut. A lake polygon with holes where the islands lie will miss them. Use the [exterior ring](../../source_imports/vector/README.md#vector-selections) when the whole lake extent is intended.
 
 The builder tests map cell centres against the cut polygons in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. Both `unit=cell` and `unit=component` use the same cut. With only `scope_area` polygons or no scope selectors, the builder cuts the specified area or the entire parent on the grid.
 
@@ -57,7 +59,9 @@ A lone line endpoint on land can reach the sea within its own map cell if the ce
 
 GDAL determines which cell centres a `scope_area` polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
 
-`divide_area` uses the stored dividing lines and label points to assign the pieces. With `unit=component`, count the cells labelled for each child across all pieces. Give the whole component to the child with more than half of its cells. For example, a child with two pieces of three cells each wins a ten-cell island. When a line passes exactly through a cell centre, use the side immediately south. If the boundary continues due south, use the west side. This convention uses exact coordinates and gives the same assignment when a line is reversed. The geometry also keeps pieces together when a thin connecting strip contains no cell centres. A missing label or an eligible cell left without an assignment stops the division.
+`divide_area` uses the stored dividing lines and label points to assign the pieces. With `unit=component`, count the cells labelled for each child across all pieces. Give the whole component to the child with more than half of its cells. For example, a child with two pieces of three cells each wins a ten-cell island. When a line passes exactly through a cell centre, use the side immediately south. If the boundary continues due south, use the west side. This convention uses exact coordinates and gives the same assignment when a line is reversed. A missing label or an eligible cell left without an assignment stops the division.
+
+### Process claims
 
 For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
 

@@ -14,7 +14,7 @@ A grid defines the map dimensions and the location of each cell centre. A layer 
 
 ### Connected components
 
-Land selectors use [physical polygons clipped to the parent](../division/README.md#how-it-works). A narrow river can separate neighbouring dry map cells even if no cell centre falls in the river.
+Land selectors use [landmasses and dry components](../physical/README.md#physical-connectivity) within the [parent's footprint](../division/README.md#land-selectors).
 
 Water components and the optional `connected_to` filter use shared map cell edges, including across the longitude seam. Touching at a corner alone does not connect cells. [Component builder](component_builder.py) · [Run joining](run_components.py)
 
