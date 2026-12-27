@@ -24,9 +24,7 @@ from worldatlas.map_build.division.claim_merge import (
     ChildOwnershipEligibility,
     merge_rule_claims_for_row,
 )
-from worldatlas.map_build.division.connectivity import (
-    build_eligible_components,
-)
+from worldatlas.map_build.division.connectivity import build_eligible_components
 from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     CompiledRule,
@@ -398,7 +396,8 @@ class ParentDivision:
 
         # Keep opened grids available to the rule workers until the division closes.
         self._open_grid_resources = ExitStack()
-        # Workers share this parent's component grids and labelled shore references.
+        # Preparing a component grid can re-enter the lock to load its sources
+        # or the parent's clipped physical grid.
         self._cache_lock = threading.RLock()
         # Physical components depend only on the parent's land and water.
         # Eligible components also depend on which physical class the rule can
@@ -446,8 +445,12 @@ class ParentDivision:
     def land_sources(self, *, dry_land: bool) -> LandSources:
         """Resolve original polygons for clipping and cutting.
 
+        Args:
+            dry_land: Subtract inland water when finding dry components. Keep
+                the full coastal outline when cutting a landmass.
+
         Returns:
-            Shared source records for the coastline and, for dry land, inland water.
+            Shared coastline records and an optional inland-water reader.
         """
         with self._cache_lock:
             if self._sources is None:
@@ -585,9 +588,9 @@ class ParentDivision:
     def physical_component_grid(self, physical_class: str) -> ComponentGrid:
         """Find or build the parent's physical components of one class.
 
-        World uses its saved physical IDs. Descendants intersect the original
-        land polygons with their own footprint before labelling connected
-        pieces. Water follows paths through the parent's water map cells.
+        World joins the saved land tiles. Descendants clip land to their own
+        footprint before labelling connected pieces. Water follows paths
+        through the parent's water map cells.
 
         Args:
             physical_class: "land" for dry land, "landmass" before subtracting
@@ -610,6 +613,9 @@ class ParentDivision:
     def _component_directory(self, physical_class: str) -> Path:
         """Prepare a parent-scoped component grid once under the cache lock.
 
+        Args:
+            physical_class: Which surface to connect within this parent.
+
         Returns:
             Verified directory containing the component runs and row index.
         """
@@ -629,26 +635,26 @@ class ParentDivision:
             archive = root / LAND_COMPONENT_ARCHIVES[physical_class]
             directory = self.temporary_directory / f"{archive.stem}-components"
 
-            def build_land_components() -> None:
-                """Use stored tiles worldwide and clip to the parent elsewhere."""
-                if self.parent_id == 0:
-                    write_world_grid(self.grid, archive, directory)
-                else:
-                    sources = self.land_sources(dry_land=physical_class == "land")
+            inputs = [self.file_checksums.pin(archive)]
+            if self.parent_id == 0:
+                operation = partial(write_world_grid, self.grid, archive, directory)
+            else:
+                inputs += [
+                    self.file_checksums.pin(root / SOURCE_INDEX),
+                    *self.file_checksums.row_streams(self.membership_directory),
+                ]
+
+                def clip_land() -> None:
+                    """Open raw sources only when the checkpoint needs rebuilding."""
                     scoped_components(
                         self.grid,
-                        sources,
+                        self.land_sources(dry_land=physical_class == "land"),
                         self.membership_grid,
                         directory,
                         workers=self.division_workers,
                     )
 
-            operation = build_land_components
-            inputs = [
-                self.file_checksums.pin(archive),
-                self.file_checksums.pin(root / SOURCE_INDEX),
-                *self.file_checksums.row_streams(self.membership_directory),
-            ]
+                operation = clip_land
         self.run_checkpointed_task(
             directory.name,
             operation,
