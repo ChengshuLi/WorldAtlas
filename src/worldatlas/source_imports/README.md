@@ -6,7 +6,7 @@ An import runs a saved construction and writes its features to Neon. A map build
 
 ### Run one construction
 
-Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Save the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`. To find an existing recipe, substitute a [method name](#code-and-tests) for `METHOD`. For methods with multiple outputs, the top-level `feature_id` can be empty.
+Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Save the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`. To find an existing recipe, substitute a [method name](#code-and-tests) for `METHOD`. Methods that accept `selections` store each `feature_id` inside its selection. The query below returns `NULL` for those methods because the top-level field is absent.
 
 ```sql
 SELECT id, arguments->>'feature_id' AS feature_id, basis
@@ -15,14 +15,14 @@ WHERE method = 'METHOD'
 ORDER BY id;
 ```
 
-Use the construction ID with the [shared input cache](../source_assets/README.md#how-it-works). Methods that read raw files require `--cache-dir` and R2 access for uncached inputs.
+Run the construction by ID. Check the [method table](#code-and-tests) to see whether to supply the [shared input cache](../source_assets/README.md#how-it-works). Uncached files require R2 access.
 
 ```bash
 worldatlas-import --recipe CONSTRUCTION_ID \
   --cache-dir /absolute/path/to/WorldAtlas-work/inputs
 ```
 
-Figure traces and interpreted geometry read coordinates from the saved recipe. Replay these with `worldatlas-import --recipe CONSTRUCTION_ID`. For new boundaries, follow the [source and endpoint rules](../../../docs/geography.md#build-with-production-methods).
+For new boundaries, follow the [source and endpoint rules](../../../docs/geography.md#build-with-production-methods).
 
 To inspect a feature’s recipe, replace `FEATURE_ID` with its saved ID.
 
@@ -55,12 +55,15 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 
 ## Code and tests
 
-- [`vector/`](vector/README.md) implements `selected_vector_features` for provider vector datasets.
-- [`interpreted/`](interpreted/README.md) implements `interpreted_geometry` for reviewed coordinates stored in a recipe.
-- [`osm/`](osm/README.md) implements `selected_osm_features` and `osm_way_chain` for archived OpenStreetMap objects.
-- [`iho/`](iho/README.md) implements `s130_areas` for complete IHO sea areas.
-- [`traces/`](traces/README.md) implements `geodesic_trace` for lines from reviewed source-figure points.
-- [`watersheds/`](watersheds/README.md) implements `watershed_boundary` for boundaries assembled from mapped lines, contours, drainage divides and flow paths.
+| Method | Package | Purpose | Requires `--cache-dir` |
+| --- | --- | --- | --- |
+| `selected_vector_features` | [`vector/`](vector/README.md) | Select features from a provider’s vector dataset. | Yes |
+| `selected_osm_features` | [`osm/`](osm/README.md) | Select features from an archived OpenStreetMap extract. | Yes |
+| `osm_way_chain` | [`osm/`](osm/README.md) | Join archived OpenStreetMap ways into a boundary. | Yes |
+| `s130_areas` | [`iho/`](iho/README.md) | Import complete IHO S-130 sea areas. | Yes |
+| `watershed_boundary` | [`watersheds/`](watersheds/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
+| `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |
+| `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Import reviewed coordinates stored in the recipe. | No |
 
 [`shared/storage.py`](shared/storage.py) validates the output and saves it in one transaction after checking the recipe snapshot.
 
