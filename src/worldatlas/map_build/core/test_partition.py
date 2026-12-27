@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import numpy as np
 from shapely import linestrings
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
@@ -58,6 +58,19 @@ class ExactCrossings(unittest.TestCase):
         original = segments.copy()
         self.assertEqual(insert_segment_centres(segments, self.grid), set())
         self.assertEqual(segments.tolist(), original.tolist())
+
+    def test_rounding_cannot_join_two_cuts_that_diverge_from_one_vertex(self):
+        # At x = 0.5 both lines pass just north of the same centre. Their
+        # proposed vertices round to the same point even though the lines
+        # only meet at their shared start.
+        grid = Grid(360, 180, 1)
+        start = (-0.1, 0.5)
+        y = math.nextafter(0.5, math.inf)
+        paths = [[start, (2, y)], [start, (2, math.nextafter(y, math.inf))]]
+        for order in (paths, paths[::-1]):
+            segments = linestrings(order)
+            self.assertEqual(insert_segment_centres(segments, grid), set())
+            self.assertEqual(segments[0].intersection(segments[1]), Point(start))
 
     def test_one_float_step_to_each_side_of_a_cell_centre(self):
         for longitude, edge in (
