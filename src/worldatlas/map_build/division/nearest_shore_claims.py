@@ -16,8 +16,8 @@ from worldatlas.map_build.core.layers import (
     write_run_rows,
 )
 from worldatlas.map_build.core.rle import complete_row, overlay
-from worldatlas.map_build.division.areas import write_single_owner_claims
-from worldatlas.map_build.division.scope import Scope, selected
+from worldatlas.map_build.division.areas import owner_spans, write_single_owner_claims
+from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.execution.runtime import task_scratch
 from worldatlas.map_build.land.assignments import assign_components
@@ -96,16 +96,9 @@ def write_nearest_land_component_claims(
             Owner 0 marks cells the rule does not claim.
         """
         for y in scope.assignment_row_range:
-            parts = land_components.row(y)
-            parts = parts[selected(parts[:, 2], component_ids)]
             claimed = complete_row(
                 scope.grid.width,
-                np.column_stack(
-                    (
-                        parts[:, :2],
-                        owner_entity_ids[np.searchsorted(component_ids, parts[:, 2])],
-                    )
-                ),
+                owner_spans(land_components.row(y), component_ids, owner_entity_ids),
             )
             _, ends, (eligible, owned) = overlay(
                 scope.eligible_cell_runs_for_row(y), claimed

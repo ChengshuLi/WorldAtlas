@@ -9,7 +9,7 @@ from typing import cast
 import numpy as np
 
 from worldatlas.geodesy.geojson import Point
-from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.component_grid import ComponentGrid, match_component_runs
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
 from worldatlas.map_build.core.partition import divide_regions, geographic_cuts
@@ -74,6 +74,24 @@ def write_single_owner_claims(
     )
 
 
+def owner_spans(runs: np.ndarray, ids: np.ndarray, owners: np.ndarray) -> np.ndarray:
+    """Replace selected face or component IDs with their child IDs.
+
+    Args:
+        runs: N-by-3 uint32 array of (start column, exclusive end column, ID).
+        ids: Sorted IDs with assigned owners.
+        owners: Child IDs in the same order as ids.
+
+    Returns:
+        A copy of the matching runs in row order, with child IDs in column 3.
+        Omitted runs become gaps when complete_row fills the row.
+    """
+    indices, positions = match_component_runs(runs[:, 2], ids)
+    spans = runs[indices]
+    spans[:, 2] = owners[positions]
+    return spans
+
+
 class Faces:
     """Read the owner of each piece produced by a boundary cut.
 
@@ -117,15 +135,8 @@ class Faces:
             Unlabelled cells have value zero.
         """
         nodes = self.nodes[self.row_index.run_slice(y)]
-        if not len(nodes):
-            return complete_row(self.grid.width, ())
-        positions = np.searchsorted(self.roots, nodes[:, 2])
-        safe = np.minimum(positions, len(self.roots) - 1)
-        matched = (positions < len(self.roots)) & (self.roots[safe] == nodes[:, 2])
-        values = np.where(matched, self.owners[safe], 0)
         return complete_row(
-            self.grid.width,
-            np.column_stack((nodes[:, :2], values)),
+            self.grid.width, owner_spans(nodes, self.roots, self.owners)
         )
 
 
@@ -305,23 +316,15 @@ def _claim_rows(
         if owners_by_class:
             owner_spans_by_class = []
             for physical_class, (component_ids, child_ids) in owners_by_class.items():
-                component_spans = scope.physical_component_grid(physical_class).row(
-                    row_index
-                )
-                selected_spans = component_spans[
-                    selected(component_spans[:, 2], component_ids)
-                ]
-                owner_ids = child_ids[
-                    np.searchsorted(component_ids, selected_spans[:, 2])
-                ]
+                components = scope.physical_component_grid(physical_class)
                 owner_spans_by_class.append(
-                    np.column_stack((selected_spans[:, :2], owner_ids))
+                    owner_spans(components.row(row_index), component_ids, child_ids)
                 )
             # Put the land and water spans back into column order.
-            owner_spans = np.concatenate(owner_spans_by_class)
+            spans = np.concatenate(owner_spans_by_class)
             proposed_owner_runs = complete_row(
                 scope.grid.width,
-                owner_spans[np.argsort(owner_spans[:, 0], kind="stable")],
+                spans[np.argsort(spans[:, 0], kind="stable")],
             )
         else:
             proposed_owner_runs = faces.row(row_index)
