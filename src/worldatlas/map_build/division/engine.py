@@ -168,9 +168,8 @@ def water_phase_rule_groups(
 
 
 def merge_claims(
-    grid: Grid,
-    physical_directory: Path | str,
-    parent_directory: Path | str,
+    physical: RowRunGrid,
+    parent: RowRunGrid,
     snapshot_directory: Path | str,
     claim_receipts: Mapping[str, OwnershipReceipt],
     directory: Path | str,
@@ -179,9 +178,8 @@ def merge_claims(
     """Combine a rule group's output with the previous ownership grid.
 
     Args:
-        grid: Grid used by the inputs and output.
-        physical_directory: Physical land and water grid.
-        parent_directory: Mask of cells belonging to the parent.
+        physical: Open land and water grid shared by all rule groups.
+        parent: Open mask of cells belonging to this parent.
         snapshot_directory: Ownership grid before the group ran.
         claim_receipts: Verified claim layers in rule order, keyed by rule ID.
         directory: New output directory.
@@ -193,10 +191,8 @@ def merge_claims(
     Raises:
         ValueError: Two rules disagree or a claim is ineligible.
     """
-    # The rule group can produce any number of claim files.
+    grid = physical.grid
     with ExitStack() as resources:
-        physical = resources.enter_context(open_grid(physical_directory, grid))
-        parent = resources.enter_context(open_grid(parent_directory, grid))
         snapshot = resources.enter_context(open_grid(snapshot_directory, grid))
         claim_layers = []
         for rule_id, receipt in claim_receipts.items():
@@ -840,9 +836,8 @@ class ParentDivision:
             name,
             partial(
                 merge_claims,
-                self.grid,
-                self.full_physical_grid_directory,
-                self.membership_directory,
+                self.full_physical_grid,
+                self.membership_grid,
                 snapshot,
                 claim_receipts,
                 directory,
