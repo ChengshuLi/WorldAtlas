@@ -39,7 +39,7 @@ Publishing serves the existing grid and legend. Retry an interrupted publication
 worldatlas-release restore-inputs v9.0-rc.1 /absolute/path/to/restored-inputs
 ```
 
-**2. Install the captured code and its environment.** `run.json` lists the code ID for each attempt as that attempt's `source_archive.sha256`. Use the snapshot for the attempt you want to replay. Follow its archived map-building README for the recorded native GDAL setup.
+**2. Install the captured code and its environment.** In `run.json`, find the attempt you want to replay. Its `attempts[].source_archive.sha256` value is the `CODE_ID` used below. Follow its archived map-building README for the recorded native GDAL setup.
 
 Use a separate environment for the replay so installing the captured package leaves the working installation intact.
 
@@ -62,7 +62,7 @@ worldatlas-build /absolute/path/to/restored-inputs/configuration.json \
   --selection /absolute/path/to/restored-inputs/selection.json
 ```
 
-**4. Check the result.** Compare the SHA-256 values for `final/rows.u32le` and `final/runs.u32le` with `rows` and `runs` in the release manifest’s `decoded_sha256`. Use [`worldatlas-compare`](../map_build/README.md#compare-a-finished-build) to locate changed assignments.
+**4. Check the result.** Compare the SHA-256 checksums of the rebuilt `final/rows.u32le` and `final/runs.u32le` files with `final.rows.sha256` and `final.runs.sha256` in the restored `report.json`, respectively. Use [`worldatlas-compare`](../map_build/README.md#compare-a-finished-build) to locate changed assignments.
 
 If a pinned R2 key is missing, look up the source in Neon's `atlas.source_assets` table. Use the current key in a working copy of the restored inputs only if the byte count and SHA-256 match the archive. Preserve the original archive.
 
@@ -90,6 +90,13 @@ Staging requires the [code snapshot](../map_build/execution/README.md#code-snaps
 
 ## Code and tests
 
-[`bundle.py`](bundle.py) prepares the local bundle from a completed build. [`manage_release.py`](manage_release.py) drives staging and publication. [`catalog.py`](catalog.py) resolves bundle identities and verifies manifests. [`inputs.py`](inputs.py) creates and restores the input archive. Tests cover packaging, restoration and interruption cases.
+| File | Responsibility |
+| --- | --- |
+| [`manage_release.py`](manage_release.py) | Run the staging, publication, preview cleanup and restoration commands. |
+| [`bundle.py`](bundle.py) | Package a completed build and viewer into a local release bundle. |
+| [`catalog.py`](catalog.py) | Resolve candidate IDs and official versions and verify release manifests. |
+| [`inputs.py`](inputs.py) | Create and restore the input archive. |
+
+Tests cover packaging, restoration and interrupted operations.
 
 Run tests with `python .github/scripts/run_tests.py --suite map_releases`.
