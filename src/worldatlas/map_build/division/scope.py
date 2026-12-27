@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 
 import numpy as np
+from numba import njit
 from shapely import union_all
 from shapely.geometry import shape
 
@@ -53,6 +54,37 @@ def selected(
     return (insertion_indices < len(allowed_ids)) & (
         allowed_ids[lookup_indices] == ids_to_check
     )
+
+
+@njit(cache=True, boundscheck=True)
+def _masked_components(
+    runs: np.ndarray, ends: np.ndarray, codes: np.ndarray, wanted: int
+) -> np.ndarray:
+    """Intersect component spans with one value in a complete row.
+
+    Args:
+        runs: Sorted (first column, exclusive end, component ID) records.
+        ends: Exclusive end columns of the mask runs.
+        codes: Matching eligibility flags or owner IDs.
+        wanted: Mask value to keep.
+
+    Returns:
+        Matching parts of the original spans, preserving component ID zero.
+    """
+    # Each mask boundary can split at most one component run.
+    result = np.empty((len(runs) + len(ends), 3), dtype=np.uint32)
+    count = 0
+    index = 0
+    for start, end, component in runs:
+        while start < end:
+            while ends[index] <= start:
+                index += 1
+            stop = min(end, ends[index])
+            if codes[index] == wanted:
+                result[count] = start, stop, component
+                count += 1
+            start = stop
+    return result[:count].copy()
 
 
 class Scope:
@@ -213,6 +245,31 @@ class Scope:
             physical_class: np.asarray(sorted(component_ids), dtype=np.uint32)
             for physical_class, component_ids in scope_point_component_ids_by_class.items()
         }
+
+    @cached_property
+    def eligible_land_runs(self) -> dict[int, np.ndarray]:
+        """Select land once for both the island search and its claims.
+
+        Returns:
+            Nonempty rows of (first column, exclusive end, component ID).
+        """
+        components = self.physical_component_grid("land")
+        rows = {}
+        for y in self.assignment_row_range:
+            check_cancelled()
+            runs = components.row(y)
+            if not len(runs):
+                continue
+            # The parent's dry components already exclude water and other
+            # parents. A narrower area or connectivity constraint still needs
+            # the rule's full selection.
+            if self._has_scope_selectors or self.rule["features"].get("connected_to"):
+                runs = _masked_components(runs, *self.eligible_cell_runs_for_row(y), 1)
+            elif self.rule["unassigned_only"]:
+                runs = _masked_components(runs, *self.starting_ownership.row(y), 0)
+            if len(runs):
+                rows[y] = runs
+        return rows
 
     def iter_eligible_cell_rows(
         self,

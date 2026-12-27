@@ -8,32 +8,6 @@ import numpy as np
 from worldatlas.map_build.core.grid import Grid
 
 
-def tile_cell_bounds(
-    grid: Grid, tile_row: int, tile_column: int, tile_side_cells: int
-) -> tuple[int, int, int, int]:
-    """Find a tile's cell bounds, clipping them at the map edges.
-
-    Args:
-        grid: Layout of the full map.
-        tile_row: Zero-based row on this tile grid.
-        tile_column: Zero-based column on this tile grid.
-        tile_side_cells: Side length of a full tile in cells.
-
-    Returns:
-        (first column, end column, first row, end row), with exclusive ends.
-
-    Raises:
-        ValueError: The tile starts outside the grid or covers no cells.
-    """
-    first_row = tile_row * tile_side_cells
-    first_column = tile_column * tile_side_cells
-    end_row = min(grid.height, first_row + tile_side_cells)
-    end_column = min(grid.width, first_column + tile_side_cells)
-    if not (0 <= first_row < end_row and 0 <= first_column < end_column):
-        raise ValueError("tile outside grid")
-    return first_column, end_column, first_row, end_row
-
-
 def tile_centers_and_angular_radii(
     grid: Grid,
     left: np.ndarray,

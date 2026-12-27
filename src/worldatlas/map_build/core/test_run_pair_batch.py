@@ -1,11 +1,15 @@
-import math, random, unittest
+import math
+import random
+import unittest
+
 import numpy as np
-from unittest.mock import patch
+
 from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances
 from worldatlas.map_build.core.distances import (
     DISTANCE_BOUND_ROUNDING_METRES,
-    best_reference_run_match,
+    measure_run_pairs,
 )
+from worldatlas.map_build.core.grid import Grid
 
 
 def reference_run_pair(y, a, b, yy, c, d, width, incumbent):
@@ -31,52 +35,27 @@ def reference_run_pair(y, a, b, yy, c, d, width, incumbent):
     return float(geodesic_distances(0.0, lat1, gaps[keep] * step, lat2).min())
 
 
-class BestReferenceRunMatchTests(unittest.TestCase):
-    def test_validates_runs_and_latitudes(self):
-        cases = (
-            ("invalid runs", 2, 1, [(0, 1, 2, 17)]),
-            ("invalid runs", 0, 1, [(0, 1, 2, 0)]),
-            ("invalid records", 0, 1, [(0, 1, 2)]),
-            ("invalid latitude", 0, 1, [(180, 1, 2, 17)]),
-        )
-        for error, start, stop, records in cases:
-            with (
-                self.subTest(records=records),
-                self.assertRaisesRegex(ValueError, error),
-            ):
-                best_reference_run_match(
-                    0, start, stop, records, 360, distance_upper_bound=1e7
-                )
-        self.assertIsNone(
-            best_reference_run_match(0, 0, 1, [], 360, distance_upper_bound=1e7)
+class RunPairTests(unittest.TestCase):
+    def measure(self, row, left, right, records, width, limit):
+        n = len(records)
+        return measure_run_pairs(
+            Grid(width, width // 2, 360 / width),
+            np.full(n, row),
+            np.full(n, left),
+            np.full(n, right),
+            np.asarray(records, np.uint32),
+            np.full(n, limit, float),
         )
 
-    def test_rejects_query_outside_the_globe_before_comparing_shores(self):
-        with self.assertRaisesRegex(ValueError, "invalid latitude"):
-            best_reference_run_match(
-                180, 0, 1, [(0, 0, 1, 17)], 360, distance_upper_bound=1
-            )
-
-    def test_distance_bound_can_prune_every_run(self):
-        self.assertIsNone(
-            best_reference_run_match(
-                0, 0, 1, [(100, 0, 1, 17)], 360, distance_upper_bound=0
-            )
-        )
-
-    def test_bound_prunes_a_candidate_hundreds_of_metres_past_the_best(self):
+    def test_prune_distant_runs_and_keep_equal_distance(self):
         y, width = 32768, 131072
-        records = [(y, 0, 1, 17), (y, 1, 2, 18)]
-        with patch(
-            "worldatlas.map_build.core.distances.geodesic_distances",
-            wraps=geodesic_distances,
-        ) as measure:
-            match = best_reference_run_match(
-                y, 0, 1, records, width, distance_upper_bound=0
-            )
-        self.assertEqual(match, (0.0, 17))
-        measure.assert_called_once()
-        self.assertEqual(measure.call_args.args[2].tolist(), [0.0])
+        keep, distances = self.measure(
+            y, 0, 1, [(y, 0, 1, 17), (y, 1, 2, 18)], width, 0.0
+        )
+        self.assertEqual(keep.tolist(), [0])
+        self.assertEqual(distances.tolist(), [0.0])
+        keep, distances = self.measure(y, 0, 1, [(y, 10, 11, 18)], width, 0.0)
+        self.assertEqual((keep.tolist(), distances.tolist()), ([], []))
 
     def test_bound_keeps_a_tied_candidate_when_a_near_equator_bound_rounds_up(self):
         width = 2**32 - 1
@@ -90,17 +69,10 @@ class BestReferenceRunMatchTests(unittest.TestCase):
                 90 - (reference_row + 0.5) * step,
             )
         )
-        self.assertEqual(
-            best_reference_run_match(
-                source_row,
-                0,
-                1,
-                [(reference_row, 0, 1, 17)],
-                width,
-                distance_upper_bound=distance,
-            ),
-            (distance, 17),
+        keep, d = self.measure(
+            source_row, 0, 1, [(reference_row, 0, 1, 17)], width, distance
         )
+        self.assertEqual((keep.tolist(), d.tolist()), ([0], [distance]))
 
     def test_matches_individual_wgs84_results_random_and_seams(self):
         rng = random.Random(61724)
@@ -126,48 +98,11 @@ class BestReferenceRunMatchTests(unittest.TestCase):
             )
             for _ in range(15)
         ]:
-            measured_matches = []
-            for reference_row, start, end, owner_id in records:
+            keep, d = self.measure(y, a, b, records, width, upper)
+            measured = dict(zip(keep, d, strict=True))
+            for i, (reference_row, start, end, _) in enumerate(records):
                 distance = reference_run_pair(
                     y, a, b, reference_row, start, end, width, upper
                 )
                 if distance is not None:
-                    measured_matches.append((distance, owner_id))
-            expected_match = min(measured_matches, default=None)
-            actual_match = best_reference_run_match(
-                y,
-                a,
-                b,
-                np.array(records, dtype=np.uint32),
-                width,
-                distance_upper_bound=upper,
-            )
-            if expected_match is None:
-                self.assertIsNone(actual_match)
-            else:
-                self.assertIsNotNone(actual_match)
-                self.assertAlmostEqual(actual_match[0], expected_match[0], places=7)
-                self.assertEqual(actual_match[1], expected_match[1])
-
-    def test_exact_ties_choose_the_lower_owner_id_in_either_order(self):
-        runs = [(90, 8, 9, 205), (90, 10, 11, 101)]
-        for reference_runs in (runs, runs[::-1]):
-            with self.subTest(reference_runs=reference_runs):
-                match = best_reference_run_match(
-                    90, 9, 10, reference_runs, 360, distance_upper_bound=1e6
-                )
-                self.assertEqual(match[1], 101)
-
-    def test_rejects_invalid_owner_and_nonfinite_bound(self):
-        with self.assertRaises(ValueError):
-            best_reference_run_match(
-                0, 0, 1, [(0, 1, 2, 0)], 360, distance_upper_bound=1
-            )
-        with self.assertRaises(ValueError):
-            best_reference_run_match(
-                0, 0, 1, [(0, 1, 2, 17)], 360, distance_upper_bound=math.inf
-            )
-
-
-if __name__ == "__main__":
-    unittest.main()
+                    self.assertAlmostEqual(measured[i], distance, places=7)

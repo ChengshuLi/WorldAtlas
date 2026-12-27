@@ -67,7 +67,7 @@ def merge_rows(
 def write_layer(
     directory: Path | str,
     grid: Grid,
-    rows: Iterable[tuple[int, list[tuple[int, int, int]]]],
+    rows: Iterable[tuple[int, list[tuple[int, int, int]] | np.ndarray]],
 ) -> LayerReport:
     """Write sparse row spans without storing the empty outer rows.
 

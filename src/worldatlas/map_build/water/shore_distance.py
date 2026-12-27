@@ -6,6 +6,7 @@ owner and use distance bounds to focus the exact search on possible winners.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from typing import NamedTuple, TypedDict
 
@@ -14,12 +15,28 @@ import numpy as np
 # SciPy publishes the compiled tree without type information.
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
-from worldatlas.geodesy.wgs84 import earth_centered_points, geodesic_distances
+from worldatlas.geodesy.wgs84 import (
+    MAX_RADIUS,
+    earth_centered_points,
+    geodesic_distances,
+)
 from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
 
 _SHORE_LOOKUP_ALLOWANCE_METRES = 0.01
 _MEASURED_BOUND_ALLOWANCE_METRES = 0.000001
 _SHORE_SEARCH_BATCH_CELLS = 4096
+
+# Only the amount of pruning depends on tile size. Two degrees keeps the
+# lookup table to 16,200 entries per owner.
+_TILE_DEGREES = 2
+_TILE_COLUMNS = 360 // _TILE_DEGREES
+_TILE_ROWS = 180 // _TILE_DEGREES
+# Moving both endpoints to tile centres changes the chord by at most
+# two half-diagonals. At every latitude the equatorial width suffices.
+_TILE_ERROR = (
+    MAX_RADIUS * math.radians(_TILE_DEGREES) * math.sqrt(2)
+    + DISTANCE_BOUND_ROUNDING_METRES
+)
 
 
 class ShoreCenterCoordinates(TypedDict):
@@ -36,13 +53,24 @@ class OwnedShoreCenters(ShoreCenterCoordinates):
 
 
 class IndexedShoreCoordinates(ShoreCenterCoordinates):
-    """Store one entity's shore coordinates and a sample for starting distance bounds."""
+    """Store shore coordinates and distances between tile centres in metres."""
 
-    sample_index: cKDTree
+    tile_chords: np.ndarray
 
 
 # Each key is a child entity ID. The tree indexes every shore cell for that child.
 type ShoreIndexes = dict[int, tuple[IndexedShoreCoordinates, cKDTree]]
+
+
+def _tile_ids(latitudes: np.ndarray, longitudes: np.ndarray) -> np.ndarray:
+    """Locate points in the same global tiling used for the shore lookup.
+
+    Returns:
+        Flat tile indices, wrapping longitude and including the north pole.
+    """
+    rows = ((latitudes + 90) / _TILE_DEGREES).astype(np.intp)
+    columns = (((longitudes + 180) % 360) / _TILE_DEGREES).astype(np.intp)
+    return np.minimum(rows, _TILE_ROWS - 1) * _TILE_COLUMNS + columns
 
 
 def build_owner_shore_indexes(
@@ -55,12 +83,17 @@ def build_owner_shore_indexes(
         shore_owner_entity_ids: Child entity IDs whose shores to index.
 
     Returns:
-        Entity ID mapped to (coordinates, tree). The coordinates also include
-        a sampled tree for finding a nearby starting shore cell quickly.
+        Entity ID mapped to (coordinates, tree). Each tile also stores the
+        chord to the nearest tile containing a shore of this owner.
 
     Raises:
         ValueError: A participating entity has no shore cells.
     """
+    rows, columns = np.indices((_TILE_ROWS, _TILE_COLUMNS))
+    centres = earth_centered_points(
+        (rows.ravel() + 0.5) * _TILE_DEGREES - 90,
+        (columns.ravel() + 0.5) * _TILE_DEGREES - 180,
+    )
     indexes = {}
     for entity_id in shore_owner_entity_ids:
         owner_cells = centers["owner_entity_ids"] == entity_id
@@ -69,16 +102,13 @@ def build_owner_shore_indexes(
         latitudes = centers["latitudes"][owner_cells]
         longitudes = centers["longitudes"][owner_cells]
         points = earth_centered_points(latitudes, longitudes)
-        # A degree tile needs just one real shore cell for the starting bound.
-        # Index the occupied tiles directly instead of sorting all shore cells.
-        tile_ids = np.floor(latitudes + 90).astype(np.intp) * 360
-        tile_ids += np.floor((longitudes + 180) % 360).astype(np.intp)
-        first = np.full(tile_ids.max() + 1, len(points), dtype=np.intp)
-        np.minimum.at(first, tile_ids, np.arange(len(points)))
+        occupied = np.zeros(len(centres), dtype=bool)
+        occupied[_tile_ids(latitudes, longitudes)] = True
+        distances, _ = cKDTree(centres[occupied]).query(centres)
         coordinates = IndexedShoreCoordinates(
             latitudes=latitudes,
             longitudes=longitudes,
-            sample_index=cKDTree(points[first[first < len(points)]]),
+            tile_chords=distances,
         )
         # Midpoint splits avoid sorting millions of coastal cells into equal
         # halves. Exact distance comparisons still decide the winner.
@@ -135,40 +165,36 @@ def bound_nearest_shore_distances(
         The upper bound is infinity when the smallest lower bound exceeds the cutoff.
     """
     query_count = len(points)
-    lower_bounds = np.empty((query_count, len(owner_entity_ids)), dtype=np.float64)
+    tiles = _tile_ids(latitudes, longitudes)
+    estimates = np.array(
+        [indexes[owner][0]["tile_chords"][tiles] for owner in owner_entity_ids]
+    )
     if upper_limit is None:
-        # The nearest full-tree chord cannot exceed the chord to a sample.
-        # Only the full-tree candidate needs a measured surface distance.
-        upper_limit = np.full(query_count, np.inf)
-        for entity_id in owner_entity_ids:
-            samples = indexes[entity_id][0]["sample_index"]
-            chords, _ = samples.query(points, k=1, workers=1)
-            np.minimum(upper_limit, chords, out=upper_limit)
+        # The closest occupied tile supplies a bound on the nearest chord.
+        upper_limit = estimates.min(axis=0) + _TILE_ERROR
 
-    # The tree accepts one cutoff per batch. The largest limit covers every
-    # query, and a missed lookup supplies a finite lower bound at this cutoff.
+    # The tree accepts one cutoff per batch. A skipped owner or missed
+    # lookup is at least this far from the query even in a straight line.
     search_limit = float(np.max(upper_limit)) + _SHORE_LOOKUP_ALLOWANCE_METRES
     expanded_limit = search_limit + DISTANCE_BOUND_ROUNDING_METRES
-    target_longitudes = np.zeros_like(lower_bounds)
-    target_latitudes = np.zeros_like(lower_bounds)
-    for owner_column, entity_id in enumerate(owner_entity_ids):
-        coordinates, tree = indexes[entity_id]
-        chords, cell_indices = tree.query(
-            points, k=1, workers=1, distance_upper_bound=expanded_limit
+    lower_bounds = np.full((query_count, len(owner_entity_ids)), search_limit)
+    target_longitudes = np.empty_like(lower_bounds)
+    target_latitudes = np.empty_like(lower_bounds)
+    for column, owner in enumerate(owner_entity_ids):
+        queries = np.flatnonzero(estimates[column] <= expanded_limit + _TILE_ERROR)
+        if not len(queries):
+            continue
+        coordinates, tree = indexes[owner]
+        chords, cells = tree.query(
+            points[queries], k=1, workers=1, distance_upper_bound=expanded_limit
         )
         found = np.isfinite(chords)
-        # A straight line through the ellipsoid cannot be longer than a
-        # path along its surface. Both distances are already in metres.
-        lower_bounds[:, owner_column] = np.maximum(
-            0, chords - DISTANCE_BOUND_ROUNDING_METRES
+        found_targets = queries[found], column
+        lower_bounds[found_targets] = np.maximum(
+            0, chords[found] - DISTANCE_BOUND_ROUNDING_METRES
         )
-        lower_bounds[~found, owner_column] = search_limit
-        target_longitudes[found, owner_column] = coordinates["longitudes"][
-            cell_indices[found]
-        ]
-        target_latitudes[found, owner_column] = coordinates["latitudes"][
-            cell_indices[found]
-        ]
+        target_longitudes[found_targets] = coordinates["longitudes"][cells[found]]
+        target_latitudes[found_targets] = coordinates["latitudes"][cells[found]]
 
     candidate_columns = np.argmin(lower_bounds, axis=1)
     query_indices = np.arange(query_count)

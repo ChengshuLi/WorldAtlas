@@ -57,6 +57,45 @@ class StrictNearest(unittest.TestCase):
         self.assertEqual(result["counts"], {})
         context.get_physical_shore_geometry.assert_not_called()
 
+    def test_island_selection_retains_only_eligible_parts_and_component_zero(self):
+        grid = Grid(12, 2, 30)
+
+        def layer(records):
+            return RowRunGrid(
+                grid,
+                RowRunIndex(
+                    0, np.array([0, len(records), len(records) + 1], dtype=np.uint32)
+                ),
+                np.array(records + [(12, 0)], dtype=np.uint32).ravel(),
+            )
+
+        physical = layer([(1, 1), (5, 17), (6, 1), (9, 17), (12, 1)])
+        membership = layer([(12, 1)])
+        previous = layer([(2, 0), (3, 11), (8, 0), (9, 12), (12, 0)])
+        land = unittest.mock.Mock()
+        runs = np.array([[1, 5, 0], [6, 9, 3]], dtype=np.uint32)
+        land.row.side_effect = lambda y: runs if y == 0 else runs[:0]
+        land.component_id_at_cell.return_value = 0
+        land.row_bounds.return_value = (0, 1)
+        point = {"geometry": {"coordinates": [-135, 75]}}
+        for features, unassigned, expected in [
+            ({}, True, [[1, 2, 0], [3, 5, 0], [6, 8, 3]]),
+            ({}, False, runs.tolist()),
+            ({"scope_component": [point]}, True, [[1, 2, 0], [3, 5, 0]]),
+        ]:
+            rule = dict(
+                physical_class="land",
+                unit="component",
+                unassigned_only=unassigned,
+                features=features,
+            )
+            scope = Scope(
+                rule, grid, physical, membership, previous, {"land": land}.__getitem__
+            )
+            self.assertEqual(list(scope.eligible_land_runs), [0])
+            self.assertEqual(scope.eligible_land_runs[0].tolist(), expected)
+        self.assertEqual(runs.tolist(), [[1, 5, 0], [6, 9, 3]])
+
     def test_water_rules_skip_shore_lookup_when_all_water_is_assigned(self):
         grid = Grid(8, 2, 45)
         index = RowRunIndex(0, np.arange(3, dtype=np.uint32))

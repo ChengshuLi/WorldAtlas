@@ -44,11 +44,14 @@ class Tests(unittest.TestCase):
 
     def test_more_than_old_limit_is_complete_and_ties_choose_lowest_entity_id(self):
         n = 100005
-        data = {"latitudes": np.zeros(n), "longitudes": np.zeros(n)}
-        points = earth_centered_points(data["latitudes"], data["longitudes"])
-        tree = cKDTree(points)
-        data["sample_index"] = cKDTree(points[:1])
-        indexes = {18: (data, tree), 17: (data, tree)}
+        indexes = s.build_owner_shore_indexes(
+            dict(
+                latitudes=np.zeros(2 * n),
+                longitudes=np.zeros(2 * n),
+                owner_entity_ids=np.repeat([18, 17], n),
+            ),
+            [18, 17],
+        )
         codes = s.assign_points_to_nearest_shore(
             np.array([0.0]),
             np.array([0.0]),

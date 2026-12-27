@@ -13,9 +13,7 @@ from worldatlas.map_build.core.layers import (
     merge_rows,
     patch_rows,
     write_layer,
-    write_run_rows,
 )
-from worldatlas.map_build.core.rle import complete_row, overlay
 from worldatlas.map_build.division.areas import owner_spans, write_single_owner_claims
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import OwnedShoreRuns
@@ -36,25 +34,9 @@ def eligible_land_component_ids(scope: Scope) -> set[int]:
     Returns:
         Set of physical component IDs.
     """
-    components = scope.physical_component_grid("land")
-    component_ids = set()
-    for y in scope.assignment_row_range:
-        parts = components.row(y)
-        if not len(parts):
-            continue
-        component_runs = complete_row(
-            scope.grid.width,
-            np.column_stack((parts[:, :2], parts[:, 2] + np.uint32(1))),
-        )
-        _, _, (eligible, row_component_ids) = overlay(
-            scope.eligible_cell_runs_for_row(y), component_runs
-        )
-        component_ids.update(
-            int(component_id) - 1
-            for component_id in np.unique(
-                row_component_ids[(eligible != 0) & (row_component_ids != 0)]
-            )
-        )
+    component_ids: set[int] = set()
+    for runs in scope.eligible_land_runs.values():
+        component_ids.update(runs[:, 2].tolist())
     return component_ids
 
 
@@ -88,27 +70,13 @@ def write_nearest_land_component_claims(
             component_ids_to_assign=query_component_ids,
         )
 
-    def component_claim_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        """Emit the chosen owner for each eligible part of a component.
-
-        Yields:
-            (row, run_ends, owner_entity_ids) covering the whole row.
-            Owner 0 marks cells the rule does not claim.
-        """
-        for y in scope.assignment_row_range:
-            claimed = complete_row(
-                scope.grid.width,
-                owner_spans(land_components.row(y), component_ids, owner_entity_ids),
-            )
-            _, ends, (eligible, owned) = overlay(
-                scope.eligible_cell_runs_for_row(y), claimed
-            )
-            claim_entity_ids = np.where(eligible != 0, owned, 0)
-            if claim_entity_ids.any():
-                yield y, ends.astype(np.uint32, copy=False), claim_entity_ids
-
-    return write_run_rows(
-        directory / "claims", scope.grid, component_claim_rows(), trim_empty_rows=True
+    return write_layer(
+        directory / "claims",
+        scope.grid,
+        (
+            (y, owner_spans(runs, component_ids, owner_entity_ids))
+            for y, runs in scope.eligible_land_runs.items()
+        ),
     )
 
 

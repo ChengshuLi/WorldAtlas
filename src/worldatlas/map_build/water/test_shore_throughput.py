@@ -73,9 +73,9 @@ class SparseShoreTests(unittest.TestCase):
         )
         self.assertEqual(codes.tolist(), [18])
 
-    def test_real_witnesses_bound_unlimited_searches(self):
+    def test_unlimited_search_uses_finite_bounds_and_skips_distant_shores(self):
         owners = [17, 18, 19]
-        lat, lon = np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 3.0])
+        lat, lon = np.array([1.0, 2.0, 3.0]), np.array([1.0, 2.0, 170.0])
         centers = dict(
             latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18, 19])
         )
@@ -96,8 +96,12 @@ class SparseShoreTests(unittest.TestCase):
         lower, best, upper = shore.bound_nearest_shore_distances(
             q, q, earth_centered_points(q, q), owners, indexes
         )
-        self.assertEqual(len(checked), 3)
-        self.assertTrue(all(150000 < limit < 160000 for limit in checked))
+        self.assertEqual(len(checked), 2)
+        chord = np.linalg.norm(
+            earth_centered_points(lat, lon)[0] - earth_centered_points(q, q)[0]
+        )
+        self.assertTrue(all(chord < limit < 400000 for limit in checked))
+        self.assertTrue(np.all(lower[:, 2] > upper))
         self.assertTrue(np.all(np.isfinite(upper)))
         self.assertTrue(np.all(best == 0))
 

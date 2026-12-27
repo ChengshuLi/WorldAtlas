@@ -6,8 +6,6 @@ import numpy as np
 
 from worldatlas.map_build.core.component_grid import ComponentGrid, match_component_runs
 from worldatlas.map_build.execution.control import check_cancelled
-from worldatlas.map_build.land.certificates import ShoreTileBoundsIndex
-from worldatlas.map_build.land.exact_search import ExactShoreSearch
 
 
 def iter_component_run_blocks(
@@ -35,17 +33,18 @@ def iter_component_run_blocks(
         yield first_run_index, components.runs[first_run_index:end_run_index]
 
 
-def first_component_cells(
+def component_bounds(
     components: ComponentGrid, component_ids: np.ndarray
-) -> tuple[np.ndarray, np.ndarray]:
-    """Check the component runs and find the first cell of each selected component.
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Locate each selected component and its first cell in a single scan.
 
     Args:
         components: Open component grid.
         component_ids: Sorted component IDs to locate.
 
     Returns:
-        (rows, columns), with one int32 row and int64 column per component.
+        (first column, end column, first row, end row, column of first cell)
+        in component order. End coordinates are exclusive.
 
     Raises:
         ValueError: A run has invalid columns or a requested component is missing.
@@ -53,6 +52,9 @@ def first_component_cells(
     missing_run_index = len(components.runs)
     first_run_indices = np.full(len(component_ids), missing_run_index, dtype=np.int64)
     grid_width = components.grid.width
+    left = np.full(len(component_ids), grid_width, np.int64)
+    right = np.zeros(len(component_ids), np.int64)
+    last_run_indices = np.zeros(len(component_ids), np.int64)
     for first_run_index, run_block in iter_component_run_blocks(components):
         if np.any(run_block[:, 0] >= run_block[:, 1]) or np.any(
             run_block[:, 1] > grid_width
@@ -61,69 +63,19 @@ def first_component_cells(
         selected_run_indices, component_positions = match_component_runs(
             run_block[:, 2], component_ids
         )
-        # A component can appear in several runs. Keep the earliest one.
-        np.minimum.at(
-            first_run_indices,
-            component_positions,
-            first_run_index + selected_run_indices,
-        )
+        # A component may span many batches. Use the first and last run
+        # indices to look up rows just once per component.
+        positions = first_run_index + selected_run_indices
+        np.minimum.at(first_run_indices, component_positions, positions)
+        np.maximum.at(last_run_indices, component_positions, positions)
+        np.minimum.at(left, component_positions, run_block[selected_run_indices, 0])
+        np.maximum.at(right, component_positions, run_block[selected_run_indices, 1])
     if np.any(first_run_indices == missing_run_index):
         raise ValueError("incomplete component coverage")
     first_rows = components.row_index.rows_for_runs(first_run_indices).astype(np.int32)
     first_columns = components.runs[first_run_indices, 0].astype(np.int64)
-    return first_rows, first_columns
-
-
-def component_shore_distance_upper_bounds(
-    components: ComponentGrid,
-    component_ids: np.ndarray,
-    shore_tile_bounds_index: ShoreTileBoundsIndex,
-    candidate_owner_entity_ids: np.ndarray,
-) -> np.ndarray:
-    """Measure the shortest sampled shore distance for each component.
-
-    Args:
-        components: Open component grid checked by `first_component_cells`.
-        component_ids: Sorted IDs of the components found by the first scan.
-        shore_tile_bounds_index: Index of sampled shore cells by owner.
-        candidate_owner_entity_ids: Candidate owner IDs in component order.
-
-    Returns:
-        A 1-D float array in component order. Each value is the shortest
-        distance measured in metres between a run endpoint and a sampled
-        shore cell of its candidate owner. A closer pair may exist.
-    """
-    distance_upper_bounds = np.full(len(component_ids), np.inf)
-    # Each run contributes up to two endpoints, for up to 8,192 queries per batch.
-    for first_run_index, run_block in iter_component_run_blocks(components, 4096):
-        selected_run_indices, component_positions = match_component_runs(
-            run_block[:, 2], component_ids
-        )
-        if not len(selected_run_indices):
-            continue
-
-        # A one-cell run has the same first and last column, so query it once.
-        run_rows = components.row_index.rows_for_runs(
-            first_run_index + selected_run_indices
-        )
-        first_columns = run_block[selected_run_indices, 0]
-        last_columns = run_block[selected_run_indices, 1] - 1
-        has_two_endpoints = first_columns != last_columns
-        endpoint_rows = np.r_[run_rows, run_rows[has_two_endpoints]]
-        endpoint_columns = np.r_[first_columns, last_columns[has_two_endpoints]]
-        endpoint_component_positions = np.r_[
-            component_positions, component_positions[has_two_endpoints]
-        ]
-        sample_distances = shore_tile_bounds_index.distances_to_sampled_shores(
-            endpoint_rows,
-            endpoint_columns,
-            candidate_owner_entity_ids[endpoint_component_positions],
-        )
-        # A component can have several endpoints in a batch and span multiple batches.
-        np.minimum.at(
-            distance_upper_bounds, endpoint_component_positions, sample_distances
-        )
-    return distance_upper_bounds
+    end_rows = components.row_index.rows_for_runs(last_run_indices) + 1
+    return left, right, first_rows, end_rows, first_columns
 
 
 def iter_component_query_runs(
@@ -131,7 +83,6 @@ def iter_component_query_runs(
     component_ids: np.ndarray,
     *,
     runs_per_batch: int = 100000,
-    needs_exact_search: np.ndarray | None = None,
 ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
     """Split the selected runs into batches of search intervals.
 
@@ -139,11 +90,9 @@ def iter_component_query_runs(
     map row and belongs to the same component as its original run.
 
     Args:
-        components: Open component grid checked by `first_component_cells`.
+        components: Open component grid checked by `component_bounds`.
         component_ids: Sorted component IDs to search.
         runs_per_batch: Number of original runs to scan at once.
-        needs_exact_search: Bool array in component ID order. When supplied,
-            only yield intervals for components marked True.
 
     Yields:
         Four 1-D integer arrays with one row, first column, exclusive end
@@ -157,11 +106,6 @@ def iter_component_query_runs(
         selected_run_indices, component_positions = match_component_runs(
             run_block[:, 2], component_ids
         )
-        if needs_exact_search is not None:
-            unresolved_runs = needs_exact_search[component_positions]
-            selected_run_indices = selected_run_indices[unresolved_runs]
-            component_positions = component_positions[unresolved_runs]
-
         run_rows = components.row_index.rows_for_runs(
             first_run_index + selected_run_indices
         ).astype(np.int32)
@@ -193,98 +137,3 @@ def iter_component_query_runs(
                 query_end_columns,
                 component_positions[run_positions],
             )
-
-
-def find_components_needing_exact_search(
-    components: ComponentGrid,
-    component_ids: np.ndarray,
-    shore_tile_bounds_index: ShoreTileBoundsIndex,
-    distance_upper_bounds: np.ndarray,
-    candidate_owner_entity_ids: np.ndarray,
-) -> np.ndarray:
-    """Try to prove the candidate owner for every run of each component.
-
-    Args:
-        components: Open component grid.
-        component_ids: Sorted IDs of the selected components.
-        shore_tile_bounds_index: Index for bounding distances to reference cells.
-        distance_upper_bounds: Measured upper distance bound per component, in metres.
-        candidate_owner_entity_ids: One candidate owner ID per component.
-
-    Returns:
-        One bool per component, in component ID order. True means at least
-        one run needs exact distance measurements to settle its owner.
-    """
-    needs_exact_search = np.zeros(len(component_ids), dtype=bool)
-    for (
-        rows,
-        start_columns,
-        end_columns,
-        component_positions,
-    ) in iter_component_query_runs(components, component_ids):
-        owners_are_proven = shore_tile_bounds_index.prove_run_owners(
-            rows,
-            start_columns,
-            end_columns,
-            distance_upper_bounds[component_positions],
-            candidate_owner_entity_ids[component_positions],
-        )
-        # One unresolved interval is enough to check the whole component.
-        needs_exact_search[component_positions[~owners_are_proven]] = True
-    return needs_exact_search
-
-
-def resolve_owners_by_exact_shore_distance(
-    components: ComponentGrid,
-    component_ids: np.ndarray,
-    exact_shore_search: ExactShoreSearch,
-    candidate_owner_entity_ids: np.ndarray,
-    needs_exact_search: np.ndarray,
-    distance_upper_bounds: np.ndarray,
-) -> np.ndarray:
-    """Find the closest shore owner for components still unresolved.
-
-    Args:
-        components: Open component grid.
-        component_ids: Sorted component IDs. The three per-component arrays
-            follow this order.
-        exact_shore_search: Exact WGS84 search over verified shore runs.
-        candidate_owner_entity_ids: Candidate owner entity IDs.
-        needs_exact_search: Bool array marking components needing exact distances.
-        distance_upper_bounds: Measured distance to the candidate owner's shore
-            for each component, in metres.
-
-    Returns:
-        One uint32 owner entity ID per component. Exact ties go to the lower ID.
-
-    Raises:
-        ValueError: A measured distance is invalid.
-    """
-    best_distances = distance_upper_bounds.copy()
-    best_owner_entity_ids = candidate_owner_entity_ids.copy()
-    for (
-        rows,
-        start_columns,
-        end_columns,
-        component_positions,
-    ) in iter_component_query_runs(
-        components,
-        component_ids,
-        runs_per_batch=10000,
-        needs_exact_search=needs_exact_search,
-    ):
-        for row, start_column, end_column, component_position in zip(
-            rows, start_columns, end_columns, component_positions
-        ):
-            check_cancelled()
-            best_distance_and_owner = (
-                float(best_distances[component_position]),
-                int(best_owner_entity_ids[component_position]),
-            )
-            (
-                best_distances[component_position],
-                best_owner_entity_ids[component_position],
-            ) = exact_shore_search.best_shore_match_for_run(
-                int(row), int(start_column), int(end_column), best_distance_and_owner
-            )
-    return best_owner_entity_ids

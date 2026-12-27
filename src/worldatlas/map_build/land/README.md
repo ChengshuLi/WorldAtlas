@@ -10,17 +10,18 @@ The map builder calls this code when a division has a `nearest_land` rule. [Map 
 
 Suppose a rule assigns an island to the closest mainland owner. A reference point on each mainland identifies its land component. The search finds the shortest distance between any cell centre on the island and an eligible shore cell centre on a selected mainland. The winning shore's owner gets the island cells that the rule can claim. For example, if the rule only claims unassigned cells, the search still considers the whole island and the claim covers only its unassigned cells.
 
-The search picks a starting owner for each component using the shore sample closest to its first cell on a sphere. It then measures WGS84 distances to establish a distance the other owners have to beat. It uses distance bounds to rule out competitors and measures exact WGS84 distances when the bounds leave the winner open. The distance bounds allow an extra millimetre for rounding, and the spatial index rounds its search radius outward. These allowances only keep extra candidates in the search. The smaller measured distance wins, with the lower entity ID winning an exact tie.
+The search groups reference runs into small tiles. It measures a WGS84 distance from one real cell on the component to one real shore cell. A tile can compete only if some part of it is within that distance of the component. If all competing tiles belong to one owner, the assignment is settled.
+
+When several owners can compete, the search tightens the distance bound using individual component runs. It then [measures the closest cell pairs](../core/distances.py) for all runs that can still win or tie. The bounds include an extra millimetre for rounding and the tile search radius rounds outward. The smaller measured distance wins, with the lower entity ID winning an exact tie.
 
 ## Code and tests
 
 | File | Responsibility |
 | --- | --- |
-| [`reference_index.py`](reference_index.py) | Write temporary shore-run tile files and keep their metadata and sampled cells in memory. |
+| [`reference_index.py`](reference_index.py) | Group reference runs by tile in one temporary file and index their offsets. |
 | [`assignments.py`](assignments.py) | Run the search and return two arrays with matching component and owner IDs. |
-| [`search_engine.py`](search_engine.py) | Read component runs in batches and find the winner for each component. |
-| [`certificates.py`](certificates.py) | Use large and small shore tiles to rule out competing owners. |
-| [`exact_search.py`](exact_search.py) | Update the closest known shore match with exact distances from a component run. |
+| [`search_engine.py`](search_engine.py) | Read component extents and split long query runs into batches. |
+| [`exact_search.py`](exact_search.py) | Find competing reference tiles and resolve ownership by exact WGS84 distance. |
 
 The division rule turns the returned IDs into a saved claim layer. [Land claim writer](../division/nearest_shore_claims.py)
 

@@ -1,30 +1,27 @@
 """Compare the reusable distance engine with complete independent cell searches."""
 
+import tempfile
+import unittest
 from collections import defaultdict
 from pathlib import Path
-import tempfile
-from types import SimpleNamespace
-import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import numpy as np
 from pyproj import Geod
 
-from worldatlas.map_build.core.rle import open_grid, write_row_index
-from worldatlas.map_build.execution.control import cancellation_context
+from worldatlas.map_build.core.component_builder import build_components
+from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
+from worldatlas.map_build.core.rle import open_grid, write_row_index
+from worldatlas.map_build.execution.control import cancellation_context
 from worldatlas.map_build.land.assignments import assign_components
-from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.component_builder import build_components
 from worldatlas.map_build.land.reference_index import build_reference_index
 from worldatlas.map_build.land.search_engine import (
-    iter_component_run_blocks,
-    component_shore_distance_upper_bounds,
-    resolve_owners_by_exact_shore_distance,
+    component_bounds,
     iter_component_query_runs,
-    first_component_cells,
+    iter_component_run_blocks,
 )
 
 
@@ -129,24 +126,12 @@ class AssignmentTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             directory = Path(temp)
             shore_index = build_reference_index(reference_rows, directory / "shore")
-            with (
-                open_component_run_fixture(
-                    directory,
-                    grid,
-                    island_row,
-                    [0, 1],
-                    [[island_column, island_column + 1, 8]],
-                ) as components,
-                patch(
-                    "worldatlas.map_build.land.assignments.engine.component_shore_distance_upper_bounds",
-                    wraps=component_shore_distance_upper_bounds,
-                ) as measure_bounds,
-            ):
+            with open_component_run_fixture(
+                directory, grid, island_row, [0,1], [[island_column,island_column+1,8]]
+            ) as components:
                 component_ids, owners = assign_components(
                     components, shore_index, component_ids_to_assign={8}
                 )
-
-        self.assertEqual(measure_bounds.call_args.args[-1].tolist(), [205])
         self.assertEqual(component_ids.tolist(), [8])
         self.assertEqual(owners.tolist(), [101])
 
@@ -167,7 +152,7 @@ class AssignmentTests(unittest.TestCase):
                 float(grid.longitude(2)), float(grid.latitude(10))
             )
             with patch(
-                'worldatlas.map_build.land.assignments.engine.resolve_owners_by_exact_shore_distance',
+                'worldatlas.map_build.land.exact_search.ShoreSearch.compare_runs',
                 side_effect=AssertionError('one owner is already certified'),
             ):
                 component_ids, owners = assign_components(
@@ -175,47 +160,6 @@ class AssignmentTests(unittest.TestCase):
                 )
         self.assertEqual(component_ids.tolist(), [island])
         self.assertEqual(owners.tolist(), [seeds[0][2]])
-
-    def test_exact_search_carries_the_best_match_to_the_next_run(self):
-        runs = [[0, 1, 0], [1, 2, 1], [2, 3, 2], [3, 4, 3], [4, 5, 0]]
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            open_component_run_fixture(
-                Path(temp), Grid(6, 1, 60), 0, [0, 5], runs
-            ) as components,
-        ):
-            best_matches_by_column = {
-                0: (10.0 - 1e-6, 999),
-                1: (10.0, 301),
-                3: (7.0, 301),
-                4: (10.0 - 1e-6, 999),
-            }
-            tested_matches = []
-
-            def search(row, start, end, best_match):
-                tested_matches.append((start, best_match))
-                return best_matches_by_column[start]
-
-            index = SimpleNamespace(best_shore_match_for_run=search)
-            owners = resolve_owners_by_exact_shore_distance(
-                components,
-                np.array([0, 1, 2, 3], dtype=np.uint32),
-                index,
-                np.array([301, 999, 999, 301], dtype=np.uint32),
-                np.array([True, True, False, True]),
-                np.array([10.0, 10.0, 2.0, 7.0]),
-            )
-            self.assertEqual(owners.tolist(), [999, 301, 999, 301])
-            self.assertEqual(
-                tested_matches,
-                [
-                    (0, (10.0, 301)),
-                    (1, (10.0, 999)),
-                    (3, (7.0, 301)),
-                    (4, (10.0 - 1e-6, 999)),
-                ],
-            )
-
 
 class ComponentRunTests(unittest.TestCase):
     def test_queries_preserve_columns_above_the_signed_limit(self):
@@ -231,7 +175,7 @@ class ComponentRunTests(unittest.TestCase):
                 Path(temp), Grid(width, 8, 360 / width), 7, [0, 2], runs
             ) as components,
         ):
-            first_rows, first_columns = first_component_cells(components, component_ids)
+            _, _, first_rows, _, first_columns = component_bounds(components, component_ids)
             [(rows, starts, ends, positions)] = iter_component_query_runs(
                 components, component_ids
             )
@@ -246,7 +190,7 @@ class ComponentRunTests(unittest.TestCase):
         self.assertEqual(first_rows.tolist(), [7, 7])
         self.assertEqual(first_columns.tolist(), [limit - 3, width - 2])
 
-    def test_large_component_is_split_without_gaps_and_unresolved_mask_is_optional(
+    def test_large_components_split_without_gaps(
         self,
     ):
         # A sparse fixture whose first run just exceeds one search batch.
@@ -260,35 +204,26 @@ class ComponentRunTests(unittest.TestCase):
                 Path(temp), Grid(width, 6, 360 / width), 3, [0, 2, 2, 3], runs
             ) as components,
         ):
-            for mask, expected_counts in (
-                (None, [65537, 1, 1]),
-                (np.array([True, False, True]), [65537, 0, 1]),
-            ):
-                with self.subTest(expected_counts=expected_counts):
-                    batches = list(
-                        iter_component_query_runs(
-                            components, component_ids, needs_exact_search=mask
-                        )
-                    )
-                    self.assertEqual(
-                        [len(batch[0]) for batch in batches],
-                        [65536, 2 + int(mask is None)],
-                    )
-                    rows, starts, ends, positions = map(np.concatenate, zip(*batches))
-                    self.assertEqual(np.bincount(positions).tolist(), expected_counts)
-                    for component_position, (start, end, _) in enumerate(runs):
-                        if expected_counts[component_position]:
-                            match = positions == component_position
-                            expected_starts = np.arange(start, end, 1024)
-                            self.assertEqual(
-                                set(rows[match]), {5 if component_position == 2 else 3}
-                            )
-                            np.testing.assert_array_equal(
-                                starts[match], expected_starts
-                            )
-                            np.testing.assert_array_equal(
-                                ends[match], np.minimum(expected_starts + 1024, end)
-                            )
+            for ids,expected_counts in ((component_ids,[65537,1,1]),(component_ids[[0,2]],[65537,1])):
+                with self.subTest(ids=ids):
+                    batches=list(iter_component_query_runs(components,ids))
+                    self.assertEqual([len(batch[0]) for batch in batches],[65536,sum(expected_counts)-65536])
+                    rows,starts,ends,positions=map(np.concatenate,zip(*batches))
+                    self.assertEqual(np.bincount(positions).tolist(),expected_counts)
+                    for position,ident in enumerate(ids):
+                        start,end,_=runs[ident]
+                        match=positions==position
+                        expected_starts=np.arange(start,end,1024)
+                        self.assertEqual(set(rows[match]),{5 if ident==2 else 3})
+                        np.testing.assert_array_equal(starts[match],expected_starts)
+                        np.testing.assert_array_equal(ends[match],np.minimum(expected_starts+1024,end))
+
+    def test_bounds_include_first_and_last_runs_across_batches(self):
+        runs=np.array([[8,9,3],[4,5,1],[19,20,3],[1,3,3],[4,7,1]])
+        with tempfile.TemporaryDirectory() as temp,open_component_run_fixture(Path(temp),Grid(36,18,10),2,[0,1,3,3,5],runs) as c:
+            with patch("worldatlas.map_build.land.search_engine.iter_component_run_blocks",side_effect=lambda grid: iter_component_run_blocks(grid,2)):
+                actual=component_bounds(c,np.array([1,3]))
+            self.assertEqual([v.tolist() for v in actual],[[4,1],[7,20],[3,2],[6,6],[4,8]])
 
     def test_first_cells_require_valid_runs_and_find_each_requested_id(self):
         grid = Grid(4, 1, 90)
@@ -298,15 +233,15 @@ class ComponentRunTests(unittest.TestCase):
                 directory, grid, 0, [0, 1], [[0, 5, 0]]
             ) as components:
                 with self.assertRaisesRegex(ValueError, "invalid component run"):
-                    first_component_cells(components, np.array([0]))
+                    component_bounds(components, np.array([0]))
             with open_component_run_fixture(
                 directory, grid, 0, [0, 1], [[0, 3, 0]]
             ) as components:
                 with self.assertRaisesRegex(
                     ValueError, "incomplete component coverage"
                 ):
-                    first_component_cells(components, np.array([5]))
-                rows, columns = first_component_cells(
+                    component_bounds(components, np.array([5]))
+                _, _, rows, _, columns = component_bounds(
                     components, np.empty(0, dtype=np.uint32)
                 )
                 self.assertEqual((rows.tolist(), columns.tolist()), ([], []))
@@ -337,37 +272,3 @@ class ComponentRunTests(unittest.TestCase):
                 cancelled.set()
                 with self.assertRaisesRegex(InterruptedError, "cancelled"):
                     next(iterator)
-
-    def test_upper_bounds_use_run_endpoints_for_each_candidate_owner(self):
-        grid = Grid(8192, 3, 360 / 8192)
-        # The first batch belongs entirely to a component we did not select.
-        unselected_row = [(column, column + 1, 9) for column in range(0, grid.width, 2)]
-        selected_rows = [(0, 3, 8), (4, 6, 9), (0, 1, 12), (5, 6, 8)]
-        index = SimpleNamespace(
-            distances_to_sampled_shores=Mock(
-                return_value=np.array([30.0, 12.0, 20.0, 18.0])
-            )
-        )
-        with (
-            tempfile.TemporaryDirectory() as temp,
-            open_component_run_fixture(
-                Path(temp),
-                grid,
-                0,
-                [0, 4096, 4098, 4100],
-                unselected_row + selected_rows,
-            ) as components,
-        ):
-            bounds = component_shore_distance_upper_bounds(
-                components, np.array([8, 12]), index, np.array([101, 205])
-            )
-        self.assertEqual(index.distances_to_sampled_shores.call_count, 1)
-        rows, columns, owner_ids = index.distances_to_sampled_shores.call_args.args
-        np.testing.assert_array_equal(rows, [1, 2, 2, 1])
-        np.testing.assert_array_equal(columns, [0, 0, 5, 2])
-        np.testing.assert_array_equal(owner_ids, [101, 205, 101, 101])
-        np.testing.assert_array_equal(bounds, [18, 12])
-
-
-if __name__ == "__main__":
-    unittest.main()
