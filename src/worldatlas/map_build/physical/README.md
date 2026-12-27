@@ -34,11 +34,19 @@ The physical build saves one settings file per step under `configs/`. The coastl
 
 ### Physical connectivity
 
-The physical build joins the original coastline polygons into landmasses, then subtracts inland water to identify connected dry land. A channel narrower than a map cell can separate adjacent land cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
+A **component** is one connected piece, including everything reachable within it. The physical build determines land connectivity from the source polygons.
+
+| Term | Meaning |
+| --- | --- |
+| Landmass | One connected area formed by joining the coastline polygons before subtracting inland water. |
+| Dry land | All the area left after subtracting inland water from the landmasses. |
+| Dry component | One connected piece of dry land. Each dry component belongs to exactly one landmass. |
+
+For example, a lake with one island can leave a single landmass with two dry components, the surrounding mainland and the island. Even a channel narrower than a map cell can separate adjacent dry cells. A narrow land bridge can connect areas even when no map cell centre lands on it.
 
 The builder indexes source files in parallel and combines the results in source order. The mask determines which cells need a polygon ID. The physical build and divisions that cut land polygons use the same procedure to assign those IDs. A window with one polygon uses the mask directly. With multiple polygons, each land cell gets one ID.
 
-1. For a centre exactly on a dividing line inside land, use the [division tie rule](../division/README.md#how-it-works).
+1. For a centre exactly on a dividing line inside land, use the [division tie rule](../division/README.md#boundary-cuts-and-assignments).
 2. For a centre strictly inside one piece, use that piece.
 3. A shore cell’s centre can lie on the coast or just outside it after clipping. Among the pieces covering positive area in that cell, use the one closest to its centre. A tie or a missing piece stops the build.
 
@@ -46,11 +54,11 @@ The physical stage saves three files under `components/` alongside its `report.j
 
 | File | Contents |
 | --- | --- |
-| `landmass.zip` | Connected landmasses before subtracting inland water. |
-| `dry-land.zip` | Connected pieces of dry land after subtracting inland water. |
+| `landmass.zip` | Landmass IDs and tile-edge contacts. |
+| `dry-land.zip` | Dry component IDs and tile-edge contacts. |
 | `source-index.npz` | Locations of the original coastline features and inland-water Parquet rows for each tile in the shared source cache. |
 
-Both archives store local component IDs as runs of map cells and record where each piece meets a tile edge. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
+Both archives store tile-local IDs as runs of map cells. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
 
 The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The builder checks the total against the coastline mask before subtracting inland water. This catches omitted tiles even when water covers every landmass cell in the tile. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
 

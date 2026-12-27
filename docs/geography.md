@@ -33,7 +33,7 @@ For a parent with land, use these four stages in order. Skip stages with no elig
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
    - **Assigning whole islands only.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
 
-2. **Assign remaining islands with `nearest_land`.** Each remaining dry component goes to the child with the nearest eligible shore, measured between [map cell centers](../src/worldatlas/map_build/land/README.md#how-it-works). Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#how-it-works). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
+2. **Assign remaining islands with `nearest_land`.** Each remaining dry component goes to the child with the nearest eligible shore, measured between [map cell centers](../src/worldatlas/map_build/land/README.md#how-it-works). Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
 
 3. **Assign named seas with `nearest_basin_water`.** For each World basin with water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
 
@@ -43,15 +43,13 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ### Choose the land scope
 
-The builder determines [connectivity](../src/worldatlas/map_build/physical/README.md#physical-connectivity) from source polygons within the parent. A landmass is a connected area before subtracting inland water. A dry component is a connected piece left after subtraction.
-
-With either `scope_landmass` or `scope_component`, `divide_area` cuts the landmass, so the boundary can cross inland water. The scope determines which dry land receives the result. Choose the first option that fits each landmass. A single rule can combine selections for different landmasses.
+Choose the first option that fits each [landmass and its dry components](../src/worldatlas/map_build/physical/README.md#physical-connectivity) within the parent. A single rule can combine selections for different landmasses.
 
 1. **Default to `scope_landmass`.** Apply the boundary to all dry land on the selected landmass within the parent, including inland islands.
-2. **Use `scope_component` when islands should follow the nearest shore.** Select each connected piece of dry mainland that should receive the result. Leave intervening islands to `nearest_land`.
-3. **Add `scope_area` when only some islands should follow the boundary.** Keep the mainland `scope_component` points. In the same `divide_area` rule, add the fewest [source polygons](../src/worldatlas/map_build/division/README.md#how-it-works) that cover the intended islands in specific lakes or river reaches. Check for holes and partial coverage. Leave other islands to `nearest_land`.
+2. **Use `scope_component` when islands should follow the nearest shore.** Select each mainland dry component that should receive the result. Leave intervening islands to `nearest_land`.
+3. **Add `scope_area` when only some islands should follow the boundary.** Keep the mainland `scope_component` points. In the same `divide_area` rule, add the fewest source polygons that cover the intended islands in specific lakes or river reaches. Check for holes and partial coverage. Use the [exterior ring](../src/worldatlas/source_imports/vector/README.md#vector-selections) when the whole lake extent is intended. Leave other islands to `nearest_land`.
 
-Selectors add to the scope, so a smaller polygon cannot narrow a `scope_landmass` selection. If a line splits an island that belongs on one side, check the banks and channels and correct any routing error first. Do not preassign inland islands with `assign_area` before a mainland cut.
+If a [boundary cut](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments) splits an island that belongs on one side, check the banks and channels and correct any routing error first. Do not preassign inland islands with `assign_area` before a mainland cut.
 
 ## Choose and document sources
 
