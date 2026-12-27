@@ -55,7 +55,7 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 Set `r2_source` to the raw file’s Neon catalog ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the source ID inside its `archive` entry. The catalog gives the builder the R2 location, expected size and checksum. The builder keeps verified downloads in `--cache-dir` for future builds.
 
-`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent at a level, it limits independent rules inside that parent.
+`physical_controls.max_parallel_shards` sets how many water files can be in progress at once. Each worker acquires and verifies a file before rasterizing it. When several shards run together, each has its own process. One process can download while another rasterizes. `division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
 
 #### Geographic assignments
 
@@ -77,12 +77,9 @@ The builder processes parents before their children. It starts with the whole gr
 
 ### Inside one parent division
 
-Each parent supplies its own rules. The builder uses the same step order for every parent and skips steps with no applicable rules.
+Follow the [subdivision recipe](../../../docs/geography.md#subdivision-recipe) to choose rules for a parent. The builder runs them in the six steps below, skipping steps with no applicable rules.
 
-- **Choose where the rule applies.** A `scope_area` polygon defines an area. A `scope_component` point selects the connected land or water component that contains it. The rule combines all its selectors. With no selectors, it uses the whole parent.
-- **Choose how to assign the territory.** `assign_area` gives the selected territory to one child. `divide_area` cuts the scope into pieces using boundary lines. A label point in each piece identifies the child that owns it.
-- **Choose the unit.** A cell-based rule can split an island. A component-based area rule selects an entire island when the polygon covers more than half its cells. A component-based division counts cells by child across all labelled pieces and gives the whole island to the child with more than half its cells. The build raises an error if an eligible component has no majority.
-- **Filter the cells the rule can claim.** `physical_class` limits claims to land, water or both. `unassigned_only` limits claims to cells still without an owner when that step begins.
+See [division rules](division/README.md#how-it-works) for scope selectors, component majorities, physical eligibility and distance ties.
 
 | Order | Rule operations | Calculation |
 | --- | --- | --- |
@@ -94,17 +91,6 @@ Each parent supplies its own rules. The builder uses the same step order for eve
 | 6 | `nearest_water` | Assign any remaining water in the rule’s scope to the owner of the nearest eligible shore. At World, this fills the pockets left by the ocean rules. Check that every cell in the parent has an owner. |
 
 Rules within a step can run in parallel because they all read the same starting assignments. The builder merges their claims before the next step. If two rules claim the same cell, they must agree on its owner. The builder also checks that the owner can contain that cell’s physical class.
-
-A shore cell is a land cell that shares an edge with a water cell. The builder measures WGS84 distances between cell centres. The smaller distance wins. In an exact tie, the lower entity ID wins. [Division guide](division/README.md) · [Water guide](water/README.md)
-
-#### Which steps carry over to finer divisions?
-
-- **Step 1. Explicit areas and boundaries.** Use direct area assignments or boundary lines wherever the geography defines which child owns an area. If these rules cover the entire parent, step 1 can do all the assignment.
-- **Step 2. Fill land or mixed gaps.** Use an area or boundary rule to fill gaps within its scope while preserving assignments from step 1. For example, a district polygon can fill gaps even where it overlaps a more precise boundary rule.
-- **Step 3. Nearest land.** Use this when whole land components still need an owner and the parent supplies reference shores for the distance check.
-- **Step 4. Coastal and basin water.** Use shore ownership when it should determine the assignment of nearby water or a named basin. The basin can be inland, such as a lake with shores in several children.
-- **Step 5. Water areas and boundaries.** Use an explicit polygon or boundary line for water that still needs an owner. The four S-130 ocean assignments are specific to World → continents. The same operation could divide a water-only parent such as the Pacific Ocean.
-- **Step 6. Remaining water by shore.** Use the nearest eligible shore for water that remains unassigned. Skip this step when the earlier rules cover all water or the parent contains only land.
 
 ### Coloring the finished map
 

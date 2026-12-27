@@ -87,7 +87,7 @@ class StorageTests(unittest.TestCase):
             "INSERT INTO atlas.geographic_rules VALUES ('related',0,'nearest_land','land','component',true,'Reference')"
         )
         self.database.execute(
-            "INSERT INTO atlas.geographic_rule_features VALUES ('related','point-a','distance_reference')"
+            "INSERT INTO atlas.geographic_rule_features VALUES ('related','point-a','reference_component')"
         )
         self.recipe.update(member=None, layer=None)
         self.store()

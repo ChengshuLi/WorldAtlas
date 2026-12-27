@@ -36,13 +36,42 @@ Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassign
 | `nearest_basin_water` | Discover bordering owners from the full basin, then assign its water by their nearest shores. |
 | `nearest_water` | Assign eligible water using all assigned physical shores. |
 
-`scope_area` polygons and `scope_component` points select a union within the parent. With neither selector, use the parent. `physical_class` selects eligible output cells. `unassigned_only` filters them against the group's immutable input ownership snapshot. These filters never shorten reference sets, change component majority denominators or redefine the supplied dividing lines.
+A rule's scope combines its `scope_area` polygons and scope points within the parent. Without scope selectors, the rule covers the whole parent. `physical_class` limits which cells the rule can claim. With `unassigned_only=true`, it can claim only cells that had no owner when the rule group started.
 
-GDAL determines which cell centres a polygon covers. With `unit=component`, an area polygon covering 51 out of 100 island cells selects the whole island. With `unit=cell`, the rule can select individual cells within it.
+GDAL determines which map cell centres fall inside a `scope_area` polygon. With `unit=cell`, the polygon selects those cells. With `unit=component`, the combined polygons must cover more than half of a component's cells to select it. For example, 51 of 100 cells select the whole island. A scope point can still select that island independently.
 
-`divide_area` uses the stored dividing lines and label points to assign the pieces. With `unit=component`, count the cells labelled for each child across all pieces. Give the whole component to the child with more than half of its cells. For example, a child with two pieces of three cells each wins a ten-cell island. A horizontal line through a cell centre gives the cell to the south side. A vertical line through a centre gives it to the west side. This convention uses exact coordinates and gives the same assignment when a line is reversed. The geometry also keeps pieces together when a thin connecting strip contains no cell centres. A missing label or an eligible cell left without an assignment stops the division.
+### Land selectors
 
-Distance rules share physical shore positions and search indexes. A named-basin rule reads two results from one pass through the scope. It uses all the water in the basin to find bordering owners, then assigns the cells that passed the ownership and connectivity filters. With one eligible owner, it assigns those cells directly.
+Each scope or reference point for land must fall on dry land within the parent. [Choose the land scope](../../../../docs/geography.md#choose-the-land-scope) for the area rule and specify the reference separately in `nearest_land`. For example, selecting an island in `divide_area` lets it receive an owner. Its shores can attract nearby islands only if the reference selection also includes it.
+
+| Selection | Scope | Reference for `nearest_land` |
+| --- | --- | --- |
+| All dry components on one landmass | `scope_landmass` | `reference_landmass` |
+| One dry component | `scope_component` | `reference_component` |
+
+For a child division, the builder determines [landmasses and dry components](../physical/README.md#physical-connectivity) within the parent's entire footprint, including its water cells. A path leaving the parent cannot connect two pieces. Each resulting ID is local to that parent. [Water connectivity](../core/README.md#connected-components) uses the grid.
+
+### Boundary cuts and assignments
+
+The selectors determine what `divide_area` cuts. The unit determines how it assigns the result.
+
+- **Land rules with a `scope_landmass` or `scope_component` point.** The builder combines the landmass with any `scope_area` polygons inside the parent before cutting it. A boundary can cross inland water, so an island and the adjacent mainland can share a piece. Only eligible dry cells receive land assignments.
+- **All other rules using `divide_area`.** The builder cuts the geographic scope on the grid.
+
+A landmass cut follows the supplied boundary exactly. A line intended to reach the coast must meet the coastline polygon, even if its last map cell has a centre in water.
+
+For polygon cuts, the builder tests cell centres in geographic coordinates to avoid rounding a nearby line onto a centre during pixel conversion. Both cutting methods use the same tie rule. When a line passes exactly through a centre, use the side immediately south. If the boundary continues due south, use the west side. Reversing the line gives the same result.
+
+Label points identify the child that owns each piece. Labels on the same piece must agree.
+
+- **`unit=cell`.** Each eligible cell receives its piece's owner. An eligible cell on an unlabelled piece stops the build.
+- **`unit=component`.** Count each child's labelled cells across all pieces of the selected component. A child must have more than half the component's cells or the build stops. For example, a child with two pieces of three cells each wins a ten-cell island. Only eligible cells receive the winning owner.
+
+### Process claims
+
+For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
+
+When there is land to assign, each `nearest_land` rule builds a [search index](../land/README.md#how-it-works) for its chosen references. The parent's [water rules](../water/README.md#which-cells-and-shores-each-rule-uses) share shore indexes because land ownership stays fixed during the water phase.
 
 The builder works with stretches of consecutive cells and skips rows outside the rule's scope. When an area selects a whole component, it keeps the full extent of that component.
 
@@ -54,7 +83,7 @@ Coastal and basin claims run independently against the same ownership snapshot, 
 
 With `--reuse-from`, the builder can reuse a whole group when its rules, settings, and starting ownership grid match. Each group also records the input checksum and output files for each rule. If one rule changes, the builder can use the unchanged rules’ saved claims, run the changed rule, and merge all claims again. The merge verifies those files and checks that claims agree. A later group can still be reused if the changed group produces the same ownership grid.
 
-Each division reads its parent’s cells from the immediate ancestor’s saved result. For example, a province division reads the province cells from its area’s result. It can reuse its previous output if those cells, the physical grid, and the inputs to its rules still match. A change outside the province can leave its result reusable.
+Every division, including a water-only division, uses the same physical checksums for reuse. These cover the map grid, all three [connectivity files](../physical/README.md#physical-connectivity) and the coastline and inland-water settings. A parent can reuse its result when these checksums, its rules and the cells it inherits from its immediate ancestor still match. A rule change outside the parent can leave its result reusable.
 
 The parent’s receipt records `reused: true` when the build took the whole division from `--reuse-from`. Resuming a build keeps the value it originally saved. When the build borrows a whole division, the group and rule receipts inside it still describe how that division was produced in the earlier build.
 
@@ -62,7 +91,9 @@ Ownership reports record the first and last occupied rows for each child. When p
 
 Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The whole-map inputs and final assembled output retain their full coverage.
 
-Rule scratch files hold face data or shore search indexes until the rule returns. Normal interruption removes scratch files. Resume clears any scratch left by a forced stop when it retries the task. A parent's `temporary/` directory holds grids shared by rules and the checkpoints that let resume reuse them. For connectivity, the component builder reads eligible rows as they are calculated and saves the finished component grid. The builder deletes `temporary/` once it saves that parent's `result.json`. Rule claims and merged ownership grids remain available for reuse.
+The parent's `temporary/` directory holds shared grids and their checkpoints. When clipping to the parent, the builder checks the original land polygons. It reuses a physical tile if only open water lies outside the parent, but clips even a narrow land bridge that crosses the parent edge. Each rule reads the clipped tiles where available and the original tiles elsewhere. It recomputes only tiles touched by its own boundary lines or scope polygons. See [worker settings](../README.md#physical-grid) for tile parallelism.
+
+Rule scratch files hold cut pieces or shore search indexes until the rule returns. Normal interruption removes scratch files. A retry clears scratch files left by a forced stop. The builder deletes `temporary/` after saving the parent's `result.json`. Rule claims and merged ownership grids remain available for reuse.
 
 Each parent saves its full receipt in `division/parent-{ID}/result.json`. The division report lists the parent IDs and the final ownership directory.
 
@@ -77,6 +108,7 @@ Each division checks that only its direct children claim cells and that they cov
 | `claim_merge.py` | Merge claims from a rule group and reject conflicting or ineligible owners. |
 | `connectivity.py` | Build shared connected-component domains for reference-point scopes. |
 | `areas.py` | Uniform assignment and labelled geometric division. |
+| `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
 | `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
 | `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |

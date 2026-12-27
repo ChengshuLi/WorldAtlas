@@ -1,6 +1,6 @@
 """Parent selection, operative reuse identity and exact descendant membership."""
 
-import copy
+from contextlib import closing
 from itertools import product
 from pathlib import Path
 import tempfile
@@ -10,10 +10,11 @@ from typing import get_args
 import unittest
 from unittest.mock import Mock, patch
 import numpy as np
+import shapely as shp
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import write_layer, patch_rows, write_run_rows
-from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid
+from worldatlas.map_build.core.layers import write_layer, patch_rows
+from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid, open_row_index
 from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     OPERATION_REQUIREMENTS,
@@ -40,8 +41,24 @@ from worldatlas.map_build.execution.runtime import (
     RunLock,
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
-from worldatlas.map_build.test_support import selection
+from worldatlas.map_build.test_support import selection, write_test_coastline
 from worldatlas.shared.files import sha256_file
+
+
+def write_test_land(root: Path, physical: np.ndarray) -> None:
+    """Give the synthetic islands separate identities on the single shared tile."""
+    from worldatlas.map_build.physical.components import pack_tiles
+    from worldatlas.map_build.physical.land_topology import Borders
+    from worldatlas.map_build.physical.land_tiles import SOURCE_INDEX, save_tile
+    from scipy.ndimage import label
+
+    directory = root / 'components'
+    directory.mkdir()
+    ids, count = label(physical == 17)
+    for name in ('dry-land', 'landmass'):
+        save_tile(root / f'{name}-0.npz', ids, count, Borders([], [], [], []))
+    pack_tiles(root, [0], directory)
+    np.savez(directory / SOURCE_INDEX)
 
 
 class HierarchyTests(unittest.TestCase):
@@ -104,14 +121,11 @@ class HierarchyTests(unittest.TestCase):
         arguments = self.checkpoint_arguments(directory)
         run_lock = RunLock(directory / "run.lock")
         self.addCleanup(run_lock.close)
-        return dict(arguments, run_lock=run_lock)
+        return dict(arguments, run_lock=run_lock, physical_inputs={"landmass.zip": "a" * 64})
 
     def test_failed_rule_skips_queued_rules(self):
         calculate = Mock(side_effect=ValueError("invalid geography"))
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=1,
             run_checkpointed_task=calculate,
@@ -121,21 +135,18 @@ class HierarchyTests(unittest.TestCase):
             for ident in ("first", "second", "third")
         ]
         with self.assertRaisesRegex(ValueError, "invalid geography"):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
         self.assertEqual(calculate.call_count, 1)
 
     def test_parallel_rules_report_the_original_failure(self):
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=2,
             run_checkpointed_task=Mock(side_effect=ValueError("invalid geography")),
         )
         rules = [{"id": ident, "operation": "assign_area"} for ident in ("first", "second")]
         with self.assertRaisesRegex(ValueError, "invalid geography"):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
 
     def test_failed_rule_preserves_cause_when_a_peer_stops(self):
         peer_started = threading.Event()
@@ -150,9 +161,6 @@ class HierarchyTests(unittest.TestCase):
             raise ValueError("invalid geography")
 
         context = SimpleNamespace(
-            input_pins=[],
-            file_checksums=SimpleNamespace(row_streams=lambda _: []),
-            membership_directory=None,
             calculation_directory=Path("."),
             division_workers=2,
             run_checkpointed_task=calculate,
@@ -164,7 +172,7 @@ class HierarchyTests(unittest.TestCase):
             cancellation_context(cancelled),
             self.assertRaisesRegex(ValueError, "invalid geography"),
         ):
-            ParentDivision.prepare_group_claims(context, rules, None, {}, {})
+            ParentDivision.prepare_group_claims(context, rules, None, [], {}, {})
 
     def test_coastal_rule_leaves_water_for_later_rules_when_no_shore_can_own_it(self):
         grid = Grid(24, 12, 15)
@@ -539,11 +547,22 @@ class HierarchyTests(unittest.TestCase):
                 ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
             )
             compiled = RuleIndex(geography).compile_divisions()
+            serial_args = self.hierarchy_arguments(root / "serial")
             serial = HierarchyDivision(
                 geography, grid, physical, root / "serial",
                 division_workers=1, compiled_divisions=compiled,
-                **self.hierarchy_arguments(root / "serial"),
+                **serial_args,
             ).run()
+
+            changed = self.hierarchy_arguments(root / "changed")
+            changed["physical_inputs"]["landmass.zip"] = "b" * 64
+            rebuilt = HierarchyDivision(
+                geography, grid, physical, root / "changed",
+                division_workers=1, compiled_divisions=compiled,
+                reuse=root / "serial", **changed,
+            ).run()
+            # Even the water-only parent must use the new physical inputs.
+            self.assertFalse(rebuilt["parents"]["102"]["reused"])
 
             run = root / "parallel"
             run.mkdir()
@@ -572,6 +591,7 @@ class HierarchyTests(unittest.TestCase):
                 HierarchyDivision(
                     geography, grid, physical, run / "division",
                     division_workers=2, compiled_divisions=compiled,
+                    physical_inputs=serial_args["physical_inputs"],
                     checkpoints=Checkpoints(checkpoint_dir, initial.attempt),
                     timing=initial,
                     run_lock=run_lock,
@@ -588,6 +608,7 @@ class HierarchyTests(unittest.TestCase):
             parallel = HierarchyDivision(
                 geography, grid, physical, run / "division",
                 division_workers=2, compiled_divisions=compiled,
+                physical_inputs=serial_args["physical_inputs"],
                 checkpoints=checkpoints, timing=resumed,
                 run_lock=run_lock,
             ).run()
@@ -674,6 +695,12 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+            write_test_land(root, physical)
+            with (
+                closing(Timing(root / "events")) as timing,
+                closing(RunLock(root / "lock")) as lock,
+            ):
+                write_test_coastline(root, grid, [shp.box(-30, 15, 30, 45)], timing, lock)
             with self.assertRaisesRegex(
                 ValueError, "requires inherited parent membership"
             ):
@@ -739,9 +766,9 @@ class HierarchyTests(unittest.TestCase):
             with patch.object(ParentDivision, "run_land_phase", interrupted):
                 with self.assertRaises(KeyboardInterrupt):
                     build.run()
-            self.assertTrue(
-                (child / "temporary/land-components" / ROW_WINDOW_INDEX).is_file()
-            )
+            components = child / "temporary/dry-land-components"
+            with open_row_index(components, grid.height) as index:
+                self.assertEqual((index.first_row, index.end_row), (3, 5))
             self.assertFalse((child / "result.json").exists())
 
             def unexpected_rebuild(*args, **kwargs):
@@ -750,7 +777,7 @@ class HierarchyTests(unittest.TestCase):
             with (
                 patch.object(ParentDivision, "run_land_phase", land_with_components),
                 patch(
-                    "worldatlas.map_build.division.engine.build_components",
+                    "worldatlas.map_build.division.engine.scoped_components",
                     unexpected_rebuild,
                 ),
             ):
@@ -773,41 +800,28 @@ class HierarchyTests(unittest.TestCase):
             self.assertTrue((root / "division/empty" / ROW_WINDOW_INDEX).is_file())
             self.assertFalse((rule_directory(calculation, "split") / "faces").exists())
             for layer in local_layers:
-                self.assertTrue((layer / ROW_WINDOW_INDEX).is_file(), layer)
+                with open_grid(layer, grid) as saved:
+                    self.assertEqual(saved.stored_rows, range(3, 5), layer)
                 self.assertFalse((layer / "rows.u32le").exists(), layer)
             self.assertEqual(
                 result["parents"]["101"]["outputs"][0]["path"],
                 str(local_layers[-1] / ROW_WINDOW_INDEX),
             )
 
-            def write_full_height(directory, grid, rows, *, trim_empty_rows):
-                return write_run_rows(directory, grid, rows)
-
-            with patch(
-                "worldatlas.map_build.core.layers.write_run_rows", write_full_height
-            ):
-                full_height = HierarchyDivision(
-                    geography,
-                    grid,
-                    root / "physical",
-                    root / "full-height",
-                    division_workers=1,
-                    compiled_divisions=RuleIndex(geography).compile_divisions([101]),
-                    **self.hierarchy_arguments(root / "full-height"),
-                ).run()
+            # Build the expected world directly from the two halves of the island.
+            expected = np.full_like(physical, 202)
+            expected[3:5, 10:12] = 303
+            expected[3:5, 12:14] = 404
+            full_height = root / "full-height"
+            write_layer(full_height, grid, patch_rows(expected, grid.bounds, grid))
             for stream in ("rows.u32le", "runs.u32le"):
                 self.assertEqual(
                     (Path(result["directory"]) / stream).read_bytes(),
-                    (Path(full_height["directory"]) / stream).read_bytes(),
+                    (full_height / stream).read_bytes(),
                 )
             report = Path(result["parents"]["0"]["directory"]) / "report.json"
             self.assertEqual(assigned_rows(report, 101), range(3, 5))
             self.assertEqual(assigned_rows(report, 999), range(0))
-            with open_grid(result["directory"], grid) as owners:
-                ends, ids = owners.row(3)
-                self.assertEqual(ends.tolist(), [10, 12, 14, 24])
-                self.assertEqual(ids.tolist(), [202, 303, 404, 202])
-                self.assertEqual(owners.row(0)[1].tolist(), [202])
             self.assertEqual(Path(result["directory"]), root / "division/ownership")
             self.assertFalse((root / "division/parent-101/finest").exists())
             with patch(
@@ -884,44 +898,20 @@ class HierarchyTests(unittest.TestCase):
             dict(rule_id="area", entity_id=101, label_point_id=None)
         )
         grid = Grid(24, 12, 15)
-        with tempfile.TemporaryDirectory() as temp:
-            physical = Path(temp) / "physical"
-            write_layer(physical, grid, [(0, [(0, 24, 17)])])
-            files = RunFilePins()
-            original = parent_division_reuse_inputs(
-                0,
-                grid,
-                physical,
-                None,
-                compiled=RuleIndex(geo).compile(0),
-                files=files,
+        physical_inputs = {"runs.u32le": "a" * 64}
+        files = RunFilePins()
+
+        def inputs():
+            return parent_division_reuse_inputs(
+                0, grid, physical_inputs, None, compiled=RuleIndex(geo).compile(0), files=files
             )
-            changed = copy.deepcopy(geo)
-            changed["entities"][1]["name"] = "After"
-            changed["rules"][0]["rationale"] = "Clearer explanation"
-            self.assertEqual(
-                parent_division_reuse_inputs(
-                    0,
-                    grid,
-                    physical,
-                    None,
-                    compiled=RuleIndex(changed).compile(0),
-                    files=files,
-                ),
-                original,
-            )
-            changed["rules"][0]["unassigned_only"] = True
-            self.assertNotEqual(
-                parent_division_reuse_inputs(
-                    0,
-                    grid,
-                    physical,
-                    None,
-                    compiled=RuleIndex(changed).compile(0),
-                    files=files,
-                ),
-                original,
-            )
+
+        original = inputs()
+        geo["entities"][1]["name"] = "After"
+        geo["rules"][0]["rationale"] = "Clearer explanation"
+        self.assertEqual(inputs(), original)
+        geo["rules"][0]["unassigned_only"] = True
+        self.assertNotEqual(inputs(), original)
 
     def test_nearest_ties_and_division_reuse_ignore_map_code_order(self):
         geo = selection()["geography"]
@@ -970,7 +960,7 @@ class HierarchyTests(unittest.TestCase):
             )
             geo["rule_features"].append(
                 dict(
-                    rule_id="remaining-land", feature_id=reference_id, role="distance_reference"
+                    rule_id="remaining-land", feature_id=reference_id, role="reference_component"
                 )
             )
         geo["rules"].append(
@@ -1007,6 +997,8 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical", grid, patch_rows(physical, grid.bounds, grid)
             )
+
+            write_test_land(root, physical)
 
             def build(directory, *, reuse=None):
                 return HierarchyDivision(

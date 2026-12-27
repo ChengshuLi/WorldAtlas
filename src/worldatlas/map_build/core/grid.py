@@ -154,6 +154,28 @@ class Grid:
         """
         return self.north - (np.asarray(rows) + 0.5) * self.step
 
+    def exact_position(
+        self, longitude: float, latitude: float, *, longitude_offset: int = 0
+    ) -> tuple[Fraction, Fraction]:
+        """Convert a WGS84 point to unrounded grid coordinates.
+
+        Args:
+            longitude: Source longitude in degrees.
+            latitude: Source latitude in degrees.
+            longitude_offset: Whole turns in degrees to follow a line across
+                the date line without rounding the shifted longitude.
+
+        Returns:
+            Fractional column and row from the northwest corner. Cell
+            centres lie at half-integers. Columns can extend past the seam.
+        """
+        step = Fraction(self.step)
+        # Both grid origins are whole degrees by construction.
+        return (
+            (Fraction(longitude) - (int(self.west) - longitude_offset)) / step,
+            (int(self.north) - Fraction(latitude)) / step,
+        )
+
     def cell_at(self, longitude: float, latitude: float) -> tuple[int, int] | None:
         """Locate the cell that contains a geographic point.
 
@@ -168,9 +190,7 @@ class Grid:
         """
         if not (-180 <= longitude <= 180 and -90 < latitude <= 90):
             return None
-        step = Fraction(self.step)
-        column = (Fraction(longitude) - Fraction(self.west)) // step
-        row = (Fraction(self.north) - Fraction(latitude)) // step
+        column, row = map(math.floor, self.exact_position(longitude, latitude))
         if 2 * self.height == self.width:
             # A rounded step can leave a gap before the exact southern edge
             # of a full-world grid. These points belong to its last row.

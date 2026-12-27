@@ -6,6 +6,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import numpy as np
 import pyarrow as pa
@@ -19,15 +20,19 @@ from worldatlas.map_build.execution.timing import Timing
 from worldatlas.map_build.physical import components
 from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
+    TILE_SIDE,
     LandMasks,
     LandSources,
     index_tile_sources,
+    save_tile,
 )
 from worldatlas.map_build.physical.land_topology import (
-    _coverage,
-    _masked_labels,
-    _overlaps,
+    Borders,
     LandTile,
+    _coverage,
+    _overlaps,
+    label_land,
+    polygon_contacts,
 )
 from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.map_build.test_support import physical_mask
@@ -43,6 +48,18 @@ class LandTopologyTests(unittest.TestCase):
             self.grid, self.grid.bounds, shp.STRtree(land)
         ).components(shp.STRtree(water), mask=mask)
         return labels
+
+    def test_cut_blocks_only_the_intervals_it_follows_on_a_tile_edge(self):
+        box = shp.box(0, 0, 10, 10)
+        parts = np.array([shp.box(0, 0, 4, 6), shp.box(0, 7, 4, 10)])
+        # Two blocked intervals in one ring and a point on another ring.
+        cuts = shp.MultiLineString([
+            [(0, 1), (0, 2)], [(0, 3), (0, 5)], [(-1, 8), (1, 8)]
+        ])
+        edges = polygon_contacts(parts, box, cuts=cuts)
+        self.assertEqual(edges.west, [(0, 1, 1), (2, 3, 1), (5, 6, 1), (7, 10, 2)])
+        self.assertEqual(edges.south, [(0, 4, 1)])
+        self.assertEqual(edges.north, [(0, 4, 2)])
 
     def test_mask_preserves_the_island_inside_a_lake_and_the_unsampled_bridge(self):
         west = shp.box(-66, -60, -56, -47)
@@ -91,24 +108,48 @@ class LandTopologyTests(unittest.TestCase):
         mask = physical_mask(self.grid, window, [west, east])
         self.assertTrue(mask[0, 0])
         for parts, expected in [([west, east], 1), ([east, west], 2)]:
-            labels = _masked_labels(np.array(parts), self.grid, window, mask)
+            labels = label_land(np.array(parts), self.grid, window, mask, {})
             self.assertEqual(labels.tolist(), [[expected]])
 
-    def test_unresolved_mask_cell_requires_one_local_polygon(self):
+    def test_shore_choice_is_independent_of_vertex_count_and_polygon_order(self):
+        # Only the east bank touches the centre. Converting both polygons to
+        # pixel coordinates can round the west bank onto that same centre.
+        window = GridWindow(178, 183, 87, 92)
+        west = shp.box(-1, -1, np.nextafter(0.5, 0), 2)
+        east = shp.box(0.5, -1, 2, 2)
+        mask = physical_mask(self.grid, window, [west, east])
+        self.assertTrue(mask[2, 2])
+        for a, b in [
+            (shp.segmentize(west, 0.25), east),
+            (west, shp.segmentize(east, 0.25)),
+        ]:
+            for parts, expected in [([a, b], 2), ([b, a], 1)]:
+                labels = label_land(np.array(parts), self.grid, window, mask, {})
+                self.assertEqual(labels[2, 2], expected)
+
+    def test_cut_hits_only_apply_to_masked_cells(self):
+        window = GridWindow(180, 181, 89, 91)
+        parts = np.array([shp.box(0, -1, 0.5, 1), shp.box(0.5, -1, 1, 1)])
+        mask = np.array([[1], [0]], dtype=np.int8)
+        labels = label_land(parts, self.grid, window, mask, {(0, 0): 1, (1, 0): 1})
+        self.assertEqual(labels.tolist(), [[1], [0]])
+        self.assertEqual(mask.tolist(), [[1], [0]])
+
+    def test_shore_cell_requires_a_unique_nearest_local_polygon(self):
         window = GridWindow(180, 181, 89, 90)
         left = shp.box(0, 0, 0.25, 1)
         right = shp.box(0.75, 0, 1, 1)
         touches = shp.box(1, 0, 2, 1)
         mask = np.ones((1, 1), dtype=bool)
         # Only area overlap counts. Touching the side does not qualify.
-        labels = _masked_labels(np.array([left, touches]), self.grid, window, mask)
+        labels = label_land(np.array([left, touches]), self.grid, window, mask, {})
         self.assertEqual(labels.tolist(), [[1]])
         # Roundoff can move the original edge just past the centre.
         near = shp.box(0, 0, np.nextafter(0.5, 0), 1)
-        labels = _masked_labels(np.array([near, right]), self.grid, window, mask)
+        labels = label_land(np.array([near, right]), self.grid, window, mask, {})
         self.assertEqual(labels.tolist(), [[1]])
         with self.assertRaisesRegex(ValueError, 'unique land polygon at cell 180,89'):
-            _masked_labels(np.array([left, right]), self.grid, window, mask)
+            label_land(np.array([left, right]), self.grid, window, mask, {})
 
     def test_completely_submerged_land_has_no_dry_component(self):
         land = shp.box(-50, -5, -45, 5)
@@ -221,17 +262,59 @@ class LandTopologyTests(unittest.TestCase):
         sources = LandSources(root / SOURCE_INDEX, coastline, get_file)
         with np.load(root / SOURCE_INDEX) as tiles:
             records = tiles['0']
-            coast, water = sources.polygons(records)
+            coast = sources.coastline_polygons(records)
+            water = sources.water_index(records)
             self.assertEqual(list(water.geometries), [a, b])
             land_only = sources._replace(water=None)
             for rows in (records, records[:, :1]):
-                polygons, empty = land_only.polygons(rows)
+                polygons = land_only.coastline_polygons(rows)
                 np.testing.assert_array_equal(polygons, coast)
-                self.assertIsNone(empty)
+                self.assertIsNone(land_only.water_index(rows))
             # An extra scope polygon can extend into a tile without coastal land.
-            polygons, empty = sources.polygons(records[:, :0])
+            polygons = sources.coastline_polygons(records[:, :0])
             self.assertEqual(len(polygons), 0)
-            self.assertIsNone(empty)
+            self.assertIsNone(sources.water_index(records[:, :0]))
+
+    def test_pack_tiles_preserves_map_order_across_a_shared_edge(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(2 * TILE_SIDE, 1, 180 / TILE_SIDE)
+        edge = [(grid.north - grid.step, grid.north, 1)]
+        west = np.zeros((1, TILE_SIDE), np.int32)
+        west[0, -1] = 1
+        for name in ('dry-land', 'landmass'):
+            save_tile(root / f'{name}-0.npz', west, 1, Borders([], [], edge, []))
+            save_tile(
+                root / f'{name}-1.npz', west[:, ::-1], 1, Borders(edge, [], [], [])
+            )
+        components.pack_tiles(root, [1, 0], root)
+        for name in ('dry-land', 'landmass'):
+            with ZipFile(root / f'{name}.zip') as archive:
+                self.assertEqual(archive.namelist(), ['0.npz', '1.npz'])
+        components.write_world_grid(grid, root / 'dry-land.zip', root / 'world')
+        with ComponentGrid(root / 'world', grid) as world:
+            self.assertEqual(world.row(0).tolist(), [[TILE_SIDE - 1, TILE_SIDE + 1, 0]])
+
+    def test_a_local_tile_can_split_but_does_not_change_the_shared_grid(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        grid = Grid(4, 1, 90)
+        borders = Borders([], [], [], [])
+        for name in ('dry-land', 'landmass'):
+            save_tile(root / f'{name}-0.npz', np.ones((1, 4), np.int32), 1, borders)
+        components.pack_tiles(root, [0], root)
+        patches = root / 'changed'
+        patches.mkdir()
+        save_tile(patches / '0.npz', np.array([[1, 1, 2, 2]]), 2, borders)
+        with ZipFile(root / 'dry-land.zip') as archive:
+            components.write_component_grid(
+                grid, archive, {0: patches / '0.npz'}, [0], root / 'local'
+            )
+        components.write_world_grid(grid, root / 'dry-land.zip', root / 'world')
+        with (
+            ComponentGrid(root / 'local', grid) as local,
+            ComponentGrid(root / 'world', grid) as world,
+        ):
+            self.assertEqual(local.cell_counts_by_component, {0: 2, 1: 2})
+            self.assertEqual(world.cell_counts_by_component, {0: 4})
 
     def test_real_inputs_parallel_and_serial_agree_including_wrap(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

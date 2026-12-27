@@ -2,9 +2,10 @@
 
 import math
 from collections.abc import Sequence
+from itertools import pairwise
 
 from worldatlas.geodesy.geojson import GeoJSONLineString, validate_geometry
-from worldatlas.geodesy.wgs84 import geodesic
+from worldatlas.geodesy.wgs84 import geodesic, longitude_shift
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -40,7 +41,7 @@ def construct(
     validate_geometry({"type": "LineString", "coordinates": points})
     coordinates = []
     seen_segments = set()
-    for first, last in zip(points, points[1:]):
+    for first, last in pairwise(points):
         # Sampling the same geodesic in reverse can differ by floating-point
         # roundoff. Check the unordered endpoints to catch an exact retrace.
         endpoints = frozenset((tuple(first), tuple(last)))
@@ -49,7 +50,7 @@ def construct(
         seen_segments.add(endpoints)
         segment = geodesic(first, last, max_step_metres)
         coordinates.extend(segment if not coordinates else segment[1:])
-    if any(abs(a[0] - b[0]) > 180 for a, b in zip(coordinates, coordinates[1:])):
+    if any(longitude_shift(a[0], b[0]) for a, b in pairwise(coordinates)):
         raise ValueError("longitude-seam crossings need split source geometry")
     geometry: GeoJSONLineString = {
         "type": "LineString",

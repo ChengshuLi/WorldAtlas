@@ -5,7 +5,6 @@ from functools import cached_property
 
 import numpy as np
 import pyarrow as pa
-import shapely as shp
 from osgeo import gdal, ogr, osr
 from shapely import bounds, get_parts
 from shapely.geometry import MultiPolygon, Polygon
@@ -76,7 +75,7 @@ def polygon_grid_bounds(
 
 
 def _crs84() -> osr.SpatialReference:
-    """Create the grid reference used by both masks and polygon labels.
+    """Create the grid reference used for polygon masks.
 
     Returns:
         WGS84 with longitude first.
@@ -86,40 +85,22 @@ def _crs84() -> osr.SpatialReference:
     return reference
 
 
-def _rasterize(
-    layer: ogr.Layer, grid: Grid, window: GridWindow, *, labelled: bool
-) -> np.ndarray:
+def _rasterize(layer: ogr.Layer, grid: Grid, window: GridWindow) -> np.ndarray:
     """Draw one nonwrapping window with GDAL's cell-centre convention.
 
     Returns:
-        A two-dimensional array of feature IDs or a byte mask.
+        A two-dimensional byte mask.
     """
     x, right, y, bottom = window
-    dtype = gdal.GDT_Int32 if labelled else gdal.GDT_Byte
-    raster = gdal.GetDriverByName("MEM").Create("", right - x, bottom - y, 1, dtype)
+    raster = gdal.GetDriverByName("MEM").Create(
+        "", right - x, bottom - y, 1, gdal.GDT_Byte
+    )
     raster.SetGeoTransform(grid.geotransform(x, y))
     raster.SetSpatialRef(layer.GetSpatialRef())
-    if labelled:
-        error = gdal.RasterizeLayer(raster, [1], layer, options=["ATTRIBUTE=id"])
-    else:
-        error = gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
+    error = gdal.RasterizeLayer(raster, [1], layer, burn_values=[1])
     if error:
         raise ValueError("polygon rasterization failed")
     return raster.ReadAsArray()
-
-
-def sample_polygons(parts: np.ndarray, grid: Grid, tile: GridWindow) -> np.ndarray:
-    """Rasterize polygon IDs in one nonwrapping grid window.
-
-    Returns:
-        A row by column array of one-based IDs, with zero outside.
-    """
-    ids = pa.array(np.arange(1, len(parts) + 1, dtype=np.int32))
-    source, layer = geometry_layer(
-        pa.array(shp.to_wkb(parts), type=pa.binary()), _crs84(), ids=ids
-    )
-    with source:
-        return _rasterize(layer, grid, tile, labelled=True)
 
 
 class PolygonRasterizer:
@@ -174,9 +155,7 @@ class PolygonRasterizer:
         windows = column_windows(x0, x1, grid.width)
         with ogr.ExceptionMgr(), gdal.ExceptionMgr():
             for first, last in windows:
-                values = _rasterize(
-                    self.layer, grid, GridWindow(first, last, y0, y1), labelled=False
-                )
+                values = _rasterize(self.layer, grid, GridWindow(first, last, y0, y1))
                 offset = (first - x0) % grid.width
                 mask[:, offset : offset + last - first] = values
         return bounds, mask

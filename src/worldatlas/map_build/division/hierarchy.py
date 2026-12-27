@@ -88,7 +88,7 @@ def read_parent_receipts(directory: Path) -> dict[str, ParentDivisionReceipt]:
 def parent_division_reuse_inputs(
     parent: int,
     grid: Grid,
-    physical: Path | str,
+    physical_inputs: dict[str, str],
     membership: Path | str | None,
     *,
     compiled: CompiledDivision,
@@ -99,7 +99,7 @@ def parent_division_reuse_inputs(
     Args:
         parent: Entity to divide.
         grid: Grid used by this parent.
-        physical: Directory with the physical row-run grid.
+        physical_inputs: Physical checksums shared by all parents.
         membership: Directory marking the parent's cells, or None for the whole
             grid.
         compiled: This parent's child entities and assembled rules.
@@ -122,9 +122,7 @@ def parent_division_reuse_inputs(
         land_owner_order=[
             child["id"] for child in children if child["physical_class"] != "water"
         ],
-        physical={
-            Path(pin["path"]).name: pin["sha256"] for pin in files.row_streams(physical)
-        },
+        physical=physical_inputs,
         membership=None
         if membership is None
         else {
@@ -320,6 +318,7 @@ class ParentJob:
     compiled: CompiledDivision
     grid: Grid
     physical: Path
+    physical_inputs: dict[str, str]
     directory: Path
     ancestor_receipt: ParentDivisionReceipt | None
     previous_run_receipt: ParentDivisionReceipt | None
@@ -404,7 +403,7 @@ def divide_parent(
         job: Inputs and output paths for one parent.
         checkpoints: Checkpoint store for this build attempt.
         timing: Recorder for checkpoint events.
-        division_workers: Maximum parallel rules inside this parent.
+        division_workers: Maximum concurrent rules or tiles inside this parent.
         empty_ownership: Supplies the empty starting ownership grid.
         physical_shores: Supplies the physical shore geometry on first use.
 
@@ -433,7 +432,7 @@ def divide_parent(
     shared_reuse_inputs, parent_definition = parent_division_reuse_inputs(
         job.parent_id,
         job.grid,
-        job.physical,
+        job.physical_inputs,
         membership_directory,
         compiled=job.compiled,
         files=files,
@@ -496,18 +495,13 @@ def divide_parent(
             ownership_directory = parent_division.run_water_phase()
         finally:
             parent_division.close()
-        # Pin the row index, run data, and layer report for reuse.
-        ownership_file_pins = [
-            *files.row_streams(ownership_directory),
-            files.pin(ownership_directory / "report.json"),
-        ]
         parent_receipt = ParentDivisionReceipt(
             directory=str(ownership_directory),
             definition_sha256=definition_sha256,
             reused=False,
             # Each group records its merged grid and its claims by rule ID.
             groups=parent_division.rule_group_receipts,
-            outputs=ownership_file_pins,
+            outputs=files.layer(ownership_directory),
         )
     parent_receipt["membership"] = membership
     write_json(parent_receipt_path, parent_receipt)
@@ -555,6 +549,7 @@ class HierarchyDivision:
         physical: Path | str,
         directory: Path | str,
         *,
+        physical_inputs: dict[str, str],
         division_workers: int,
         compiled_divisions: dict[int, CompiledDivision],
         checkpoints: Checkpoints,
@@ -569,7 +564,8 @@ class HierarchyDivision:
             grid: The build's physical grid dimensions.
             physical: Directory containing physical row-run files.
             directory: Output directory for division results.
-            division_workers: Limit on concurrent parents or rules within one parent.
+            physical_inputs: Physical checksums shared by all parents.
+            division_workers: Limit on concurrent parents, rules or tiles.
             compiled_divisions: Child entities and assembled rules keyed by parent ID.
             checkpoints: Checkpoint store for this run.
             timing: Run timer shared by all stages.
@@ -577,6 +573,7 @@ class HierarchyDivision:
             reuse: Directory containing earlier division results.
         """
         self.geography, self.grid, self.physical = geography, grid, Path(physical)
+        self.physical_inputs = physical_inputs
         self.division_directory = Path(directory)
         self.division_directory.mkdir(exist_ok=True)
         self.division_workers = division_workers
@@ -728,6 +725,7 @@ class HierarchyDivision:
                         compiled=self.compiled_divisions[parent_id],
                         grid=self.grid,
                         physical=self.physical,
+                        physical_inputs=self.physical_inputs,
                         directory=self.division_directory / f"parent-{parent_id}",
                         ancestor_receipt=None
                         if ancestor_id is None

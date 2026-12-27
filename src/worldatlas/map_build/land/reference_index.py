@@ -11,6 +11,7 @@ import numpy as np
 from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.tiles import (
+    group_tile_indices,
     split_runs_into_tile_columns,
     tile_center_and_angular_radius,
 )
@@ -119,15 +120,8 @@ def build_reference_index(
             return
         runs = np.concatenate(buffered_runs)
         tile_columns = runs[:, 1] // tile_side_cells
-        # Group by tile column while keeping the map row order inside each tile.
-        tile_order = np.argsort(tile_columns, kind="stable")
-        runs, tile_columns = runs[tile_order], tile_columns[tile_order]
-        tile_starts = np.r_[
-            0, np.flatnonzero(tile_columns[1:] != tile_columns[:-1]) + 1
-        ]
-        for first, end in zip(tile_starts, np.r_[tile_starts[1:], len(runs)]):
-            tile_column = int(tile_columns[first])
-            records = runs[first:end].astype("<u4", copy=False)
+        for tile_column, indices in group_tile_indices(tile_columns):
+            records = runs.take(indices, axis=0).astype("<u4", copy=False)
             data = records.tobytes()
             tile_path = directory / f"{current_tile_row:05d}-{tile_column:05d}.bin"
             tile_path.write_bytes(data)

@@ -6,9 +6,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from contextvars import copy_context
 from functools import cached_property, partial
 from pathlib import Path
 from typing import TypedDict, cast
@@ -31,7 +29,9 @@ from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     CompiledRule,
     DivisionReuseInputs,
+    uses_landmass_cut,
 )
+from worldatlas.map_build.division.land_faces import scoped_components
 from worldatlas.map_build.division.nearest_rules import (
     BasinClaimReport,
     nearest_basin_water,
@@ -43,7 +43,7 @@ from worldatlas.map_build.division.shores import (
     OwnedShoreRuns,
     ShoreGeometry,
 )
-from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
+from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import TaskTiming
 from worldatlas.map_build.inputs.selection_types import (
@@ -51,9 +51,17 @@ from worldatlas.map_build.inputs.selection_types import (
     PhysicalClass,
     RuleOperation,
 )
+from worldatlas.map_build.physical.components import write_world_grid
+from worldatlas.map_build.physical.land_tiles import (
+    DRY_LAND_ARCHIVE,
+    LANDMASS_ARCHIVE,
+    SOURCE_INDEX,
+    LandSources,
+)
 from worldatlas.shared.files import FilePin, JSONValue, compact_json_bytes
 
 AREA_OPERATIONS = ("assign_area", "divide_area")
+LAND_COMPONENT_ARCHIVES = {"land": DRY_LAND_ARCHIVE, "landmass": LANDMASS_ARCHIVE}
 
 
 class OwnershipReceipt(TypedDict):
@@ -160,9 +168,8 @@ def water_phase_rule_groups(
 
 
 def merge_claims(
-    grid: Grid,
-    physical_directory: Path | str,
-    parent_directory: Path | str,
+    physical: RowRunGrid,
+    parent: RowRunGrid,
     snapshot_directory: Path | str,
     claim_receipts: Mapping[str, OwnershipReceipt],
     directory: Path | str,
@@ -171,9 +178,8 @@ def merge_claims(
     """Combine a rule group's output with the previous ownership grid.
 
     Args:
-        grid: Grid used by the inputs and output.
-        physical_directory: Physical land and water grid.
-        parent_directory: Mask of cells belonging to the parent.
+        physical: Open land and water grid shared by all rule groups.
+        parent: Open mask of cells belonging to this parent.
         snapshot_directory: Ownership grid before the group ran.
         claim_receipts: Verified claim layers in rule order, keyed by rule ID.
         directory: New output directory.
@@ -185,10 +191,8 @@ def merge_claims(
     Raises:
         ValueError: Two rules disagree or a claim is ineligible.
     """
-    # The rule group can produce any number of claim files.
+    grid = physical.grid
     with ExitStack() as resources:
-        physical = resources.enter_context(open_grid(physical_directory, grid))
-        parent = resources.enter_context(open_grid(parent_directory, grid))
         snapshot = resources.enter_context(open_grid(snapshot_directory, grid))
         claim_layers = []
         for rule_id, receipt in claim_receipts.items():
@@ -281,6 +285,10 @@ def execute_rule(
                     rule["features"].get("boundary_line", ()),
                     rule["targets"],
                     directory,
+                    land_sources=context.land_sources(dry_land=False)
+                    if uses_landmass_cut(rule)
+                    else None,
+                    workers=context.division_workers,
                 )
             case "nearest_land":
                 result = nearest_land(context, scope, directory)
@@ -336,7 +344,7 @@ class ParentDivision:
             full_physical_grid_directory: Land and water row files for the whole map.
             calculation_directory: Where this parent saves rule claims and group grids, such
                 as ``division/parent-2/calculation`` within a build.
-            division_workers: Maximum number of rules to run at once in a group.
+            division_workers: Maximum concurrent rules or tiles in this parent.
             compiled: Direct children by ID and the rules that assign cells to them.
             shared_reuse_inputs: Physical grid, membership and child information
                 that every group must match to reuse saved work.
@@ -383,12 +391,14 @@ class ParentDivision:
 
         # Keep opened grids available to the rule workers until the division closes.
         self._open_grid_resources = ExitStack()
-        # Workers share this parent's component grids and labelled shore references.
-        self._cache_lock = threading.Lock()
+        # Preparing a component grid can re-enter the lock to load its sources
+        # or the parent's clipped physical grid.
+        self._cache_lock = threading.RLock()
         # Physical components depend only on the parent's land and water.
         # Eligible components also depend on which physical class the rule can
         # claim and whether it must skip cells that already have an owner.
         self._physical_components_by_class = {}
+        self._sources: LandSources | None = None
         self._eligible_components_by_scope = {}
         # Physical shore cells have no owners. Once the land rules finish, attach
         # the land owners that can also own water to build the water-rule references.
@@ -413,7 +423,6 @@ class ParentDivision:
                     [membership_directory],
                     inputs=self.input_pins,
                 )
-                self._parent_physical_grid_directory = self.full_physical_grid_directory
             self.membership_directory = Path(membership_directory)
             self.full_physical_grid = self._open_grid_resources.enter_context(
                 open_grid(self.full_physical_grid_directory, grid)
@@ -421,11 +430,32 @@ class ParentDivision:
             self.membership_grid = self._open_grid_resources.enter_context(
                 open_grid(self.membership_directory, grid)
             )
+            if self.membership_grid.is_full_mask:
+                self._parent_physical_grid_directory = self.full_physical_grid_directory
             self.current_ownership_directory = empty_ownership_directory
         except BaseException:
             # Release grids that opened before setup failed.
             self.close()
             raise
+
+    def land_sources(self, *, dry_land: bool) -> LandSources:
+        """Resolve original polygons for clipping and cutting.
+
+        Args:
+            dry_land: Subtract inland water when finding dry components. Keep
+                the full coastal outline when cutting a landmass.
+
+        Returns:
+            Shared coastline records and an optional inland-water reader.
+        """
+        with self._cache_lock:
+            if self._sources is None:
+                self._sources = LandSources.from_build(
+                    self.full_physical_grid_directory.parent,
+                    self.file_checksums,
+                    self._open_grid_resources,
+                )
+            return self._sources if dry_land else self._sources._replace(water=None)
 
     def close(self) -> None:
         """Close the division's open maps and other resources."""
@@ -483,7 +513,7 @@ class ParentDivision:
         """Prepare the physical grid only if a rule needs it.
 
         Returns:
-            Original physical grid for World or the clipped grid for this parent.
+            Original physical grid for a full mask, otherwise the clipped grid.
         """
         with self._cache_lock:
             if self._parent_physical_grid_directory is None:
@@ -554,48 +584,83 @@ class ParentDivision:
     def physical_component_grid(self, physical_class: str) -> ComponentGrid:
         """Find or build the parent's physical components of one class.
 
-        Use the physical grid limited to the parent. For example, when
-        dividing Asia, two patches of land can belong to the same component
-        only if a path of land cells connects them entirely within Asia.
-
-        Prepare the grid once for each requested class in this parent. The
-        first rule opens or builds it under the lock. If other rules ask at
-        the same time, they wait and then use that same cached grid.
+        A full mask reuses the saved land tiles. Otherwise, clip land to the
+        parent before labelling connected pieces. Water follows paths through
+        the parent's water map cells.
 
         Args:
-            physical_class: "land" or "water".
+            physical_class: "land" for dry land, "landmass" before subtracting
+                inland water, or "water".
 
         Returns:
             Open component grid owned by this division.
         """
-        physical_directory = self.get_parent_physical_grid_directory()
         with self._cache_lock:
             if physical_class not in self._physical_components_by_class:
-                included_cell_code = PHYSICAL_CODE_BY_CLASS[physical_class]
-                component_directory = self.temporary_directory / (
-                    physical_class + "-components"
+                directory = self._component_directory(physical_class)
+                components = self._open_grid_resources.enter_context(
+                    ComponentGrid(directory, self.grid)
                 )
-                self.run_checkpointed_task(
-                    physical_class + "-components",
-                    partial(
-                        build_components,
-                        self.grid,
-                        physical_directory,
-                        component_directory,
-                        included_cell_code=included_cell_code,
-                    ),
-                    [component_directory],
-                    inputs=self.input_pins
-                    + self.file_checksums.row_streams(physical_directory),
-                    temporary=True,
-                )
-                component_grid = self._open_grid_resources.enter_context(
-                    ComponentGrid(component_directory, self.grid)
-                )
-                # Compute counts under the lock before sharing the grid with workers.
-                component_grid.cell_counts_by_component
-                self._physical_components_by_class[physical_class] = component_grid
+                # Only dry-land and water rules use component sizes. Compute them
+                # under the lock so concurrent rules share one calculation.
+                if physical_class != "landmass":
+                    components.cell_counts_by_component
+                self._physical_components_by_class[physical_class] = components
             return self._physical_components_by_class[physical_class]
+
+    def _component_directory(self, physical_class: str) -> Path:
+        """Prepare a parent-scoped component grid once under the cache lock.
+
+        Args:
+            physical_class: Which surface to connect within this parent.
+
+        Returns:
+            Verified directory containing the component runs and row index.
+        """
+        if physical_class == "water":
+            directory = self.temporary_directory / "water-components"
+            physical = self.get_parent_physical_grid_directory()
+            operation = partial(
+                build_components,
+                self.grid,
+                physical,
+                directory,
+                included_cell_code=PHYSICAL_CODE_BY_CLASS["water"],
+            )
+            inputs = self.file_checksums.row_streams(physical)
+        else:
+            root = self.full_physical_grid_directory.parent / "components"
+            archive = root / LAND_COMPONENT_ARCHIVES[physical_class]
+            directory = self.temporary_directory / f"{archive.stem}-components"
+
+            inputs = [self.file_checksums.pin(archive)]
+            if self.membership_grid.is_full_mask:
+                operation = partial(write_world_grid, self.grid, archive, directory)
+            else:
+                inputs += [
+                    self.file_checksums.pin(root / SOURCE_INDEX),
+                    *self.file_checksums.row_streams(self.membership_directory),
+                ]
+
+                def clip_land() -> None:
+                    """Open raw sources only when the checkpoint needs rebuilding."""
+                    scoped_components(
+                        self.grid,
+                        self.land_sources(dry_land=physical_class == "land"),
+                        self.membership_grid,
+                        directory,
+                        workers=self.division_workers,
+                    )
+
+                operation = clip_land
+        self.run_checkpointed_task(
+            directory.name,
+            operation,
+            [directory],
+            inputs=self.input_pins + inputs,
+            temporary=True,
+        )
+        return directory
 
     def shore_references_for_water(
         self, starting_ownership: RowRunGrid
@@ -678,6 +743,7 @@ class ParentDivision:
         self,
         rules: Sequence[CompiledRule],
         snapshot: Path,
+        checkpoint_inputs: list[FilePin],
         starting_inputs: Mapping[str, JSONValue],
         saved_claims: Mapping[str, OwnershipReceipt],
     ) -> dict[str, OwnershipReceipt]:
@@ -686,125 +752,81 @@ class ParentDivision:
         Args:
             rules: Rules that can run independently.
             snapshot: Ownership layer before this group.
+            checkpoint_inputs: Files shared by the rules and their merge.
             starting_inputs: Shared division inputs and the starting grid's checksums.
             saved_claims: Claim receipts from an earlier build, keyed by rule ID.
 
         Returns:
             Claim receipts keyed by rule ID, in rule order.
         """
-        # Every rule reads the same starting ownership grid and writes its own
-        # claim grid. The caller merges the claims after the rules finish.
-        inputs = (
-            self.input_pins
-            + self.file_checksums.row_streams(snapshot)
-            + self.file_checksums.row_streams(self.membership_directory)
-        )
         # Resume verifies the files at their saved paths. Reuse across builds
         # compares their contents, which can match at different paths.
         starting_inputs_sha256 = hashlib.sha256(
             compact_json_bytes(starting_inputs)
         ).hexdigest()
 
-        failure = None
-        failure_lock = threading.Lock()
-        with cancellation_context() as cancelled:
+        def run(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
+            """Reuse or compute one rule's claims.
 
-            def run(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
-                """Prepare one rule's claims and request cancellation if it fails.
+            Args:
+                rule: Compiled geographic rule.
 
-                Args:
-                    rule: Compiled geographic rule.
+            Returns:
+                Rule ID and the receipt for its claim layer.
+            """
+            rule_id = rule["id"]
+            rule_inputs = {
+                "starting_inputs_sha256": starting_inputs_sha256,
+                "rules": [rule],
+            }
+            rule_definition_sha256 = hashlib.sha256(
+                compact_json_bytes(rule_inputs)
+            ).hexdigest()
+            saved_claim = saved_claims.get(rule_id)
+            # Even if the group needs a new merge, reuse this rule's claims
+            # when its own definition and the group's starting state match.
+            if (
+                saved_claim is not None
+                and saved_claim["definition_sha256"] == rule_definition_sha256
+            ):
+                # Keep the earlier build's receipt intact. The merge
+                # will verify its files before reading the claims.
+                receipt = saved_claim.copy()
+                receipt["reused"] = True
+                return rule_id, receipt
+            # Resume may already have a completed checkpoint for this rule.
+            directory = rule_directory(self.calculation_directory, rule_id)
+            result = self.run_checkpointed_task(
+                directory.name,
+                partial(execute_rule, self, rule, snapshot, directory),
+                [directory],
+                inputs=checkpoint_inputs,
+            )
+            claim_directory = Path(result["directory"])
+            return rule_id, OwnershipReceipt(
+                directory=str(claim_directory),
+                definition_sha256=rule_definition_sha256,
+                outputs=self.file_checksums.layer(claim_directory),
+                reused=False,
+            )
 
-                Returns:
-                    Rule ID and the receipt for its claim layer.
-                """
-                nonlocal failure
-                check_cancelled()
-                rule_id = rule["id"]
-                try:
-                    rule_inputs = {
-                        "starting_inputs_sha256": starting_inputs_sha256,
-                        "rules": [rule],
-                    }
-                    rule_definition_sha256 = hashlib.sha256(
-                        compact_json_bytes(rule_inputs)
-                    ).hexdigest()
-                    saved_claim = saved_claims.get(rule_id)
-                    # Even if the group needs a new merge, reuse this rule's claims
-                    # when its own definition and the group's starting state match.
-                    if (
-                        saved_claim is not None
-                        and saved_claim["definition_sha256"] == rule_definition_sha256
-                    ):
-                        # Keep the earlier build's receipt intact. The merge
-                        # will verify its files before reading the claims.
-                        receipt = saved_claim.copy()
-                        receipt["reused"] = True
-                        return rule_id, receipt
-
-                    # Resume may already have a completed checkpoint for this rule.
-                    directory = rule_directory(self.calculation_directory, rule_id)
-                    result = self.run_checkpointed_task(
-                        directory.name,
-                        partial(execute_rule, self, rule, snapshot, directory),
-                        [directory],
-                        inputs=inputs,
-                    )
-                    claim_directory = Path(result["directory"])
-                    return rule_id, OwnershipReceipt(
-                        directory=str(claim_directory),
-                        definition_sha256=rule_definition_sha256,
-                        outputs=[
-                            *self.file_checksums.row_streams(claim_directory),
-                            self.file_checksums.pin(claim_directory / "report.json"),
-                        ],
-                        reused=False,
-                    )
-                except Exception as error:
-                    # Record the first failure before asking peers to stop.
-                    with failure_lock:
-                        if failure is None:
-                            failure = error
-                            cancelled.set()
-                    raise
-
-            if self.division_workers == 1 or len(rules) <= 1:
-                return dict(map(run, rules))
-            with ThreadPoolExecutor(max_workers=self.division_workers) as executor:
-                # Each thread needs a copy of the context that holds the stop flag.
-                # Collect results in rule order so the merge receives a stable order.
-                futures = [executor.submit(copy_context().run, run, r) for r in rules]
-                try:
-                    return dict(future.result() for future in futures)
-                except BaseException as error:
-                    cancelled.set()
-                    for future in futures:
-                        future.cancel()
-                    # A peer can report cancellation before we read the failed rule's
-                    # result. Use the recorded failure to explain why the group stopped.
-                    if (
-                        isinstance(error, InterruptedError)
-                        and failure is not None
-                        and error is not failure
-                    ):
-                        raise failure from None
-                    raise
+        return dict(run_threaded(run, rules, self.division_workers))
 
     def merge_group_claims(
-        self, name: str, snapshot: Path, claim_receipts: Mapping[str, OwnershipReceipt]
+        self,
+        name: str,
+        snapshot: Path,
+        checkpoint_inputs: list[FilePin],
+        claim_receipts: Mapping[str, OwnershipReceipt],
     ) -> None:
         """Check a group's claims and advance the current ownership grid.
 
         Args:
             name: Name of the rule group.
             snapshot: Ownership layer before the group ran.
+            checkpoint_inputs: Files pinned before preparing the rules' claims.
             claim_receipts: Claim layers in rule order, keyed by rule ID.
         """
-        inputs = (
-            self.input_pins
-            + self.file_checksums.row_streams(snapshot)
-            + self.file_checksums.row_streams(self.membership_directory)
-        )
         directory = self.calculation_directory / name
         # The checkpoint verifies every claim file before the merge reads it.
         claim_pins = [
@@ -814,16 +836,15 @@ class ParentDivision:
             name,
             partial(
                 merge_claims,
-                self.grid,
-                self.full_physical_grid_directory,
-                self.membership_directory,
+                self.full_physical_grid,
+                self.membership_grid,
                 snapshot,
                 claim_receipts,
                 directory,
                 self.child_eligibility,
             ),
             [directory],
-            inputs=inputs + claim_pins,
+            inputs=checkpoint_inputs + claim_pins,
         )
         self.current_ownership_directory = Path(result["directory"])
 
@@ -837,15 +858,14 @@ class ParentDivision:
         if not rules:
             return
         snapshot = self.current_ownership_directory
+        snapshot_pins = self.file_checksums.row_streams(snapshot)
         # Compare the starting grid's bytes so a new run can use the same
         # assignments even when they were written to a different directory.
         # Water groups leave the land owners intact. The starting grid still
         # contains the land labels used to choose shores.
         starting_inputs = {
             **self.shared_reuse_inputs,
-            "starting_ownership": [
-                pin["sha256"] for pin in self.file_checksums.row_streams(snapshot)
-            ],
+            "starting_ownership": [pin["sha256"] for pin in snapshot_pins],
         }
         group_reuse_inputs = {
             **starting_inputs,
@@ -866,20 +886,21 @@ class ParentDivision:
             receipt = saved_group.copy()
             receipt["reused"] = True
         else:
+            # The merge must reject any change to the inputs the rules used.
+            checkpoint_inputs = [
+                *self.input_pins,
+                *snapshot_pins,
+                *self.file_checksums.row_streams(self.membership_directory),
+            ]
             saved_claims = {} if saved_group is None else saved_group["claims"]
             claim_receipts = self.prepare_group_claims(
-                rules, snapshot, starting_inputs, saved_claims
+                rules, snapshot, checkpoint_inputs, starting_inputs, saved_claims
             )
-            self.merge_group_claims(name, snapshot, claim_receipts)
+            self.merge_group_claims(name, snapshot, checkpoint_inputs, claim_receipts)
             receipt = RuleGroupReceipt(
                 directory=str(self.current_ownership_directory),
                 definition_sha256=group_definition_sha256,
-                outputs=[
-                    *self.file_checksums.row_streams(self.current_ownership_directory),
-                    self.file_checksums.pin(
-                        self.current_ownership_directory / "report.json"
-                    ),
-                ],
+                outputs=self.file_checksums.layer(self.current_ownership_directory),
                 reused=False,
                 claims=claim_receipts,
             )

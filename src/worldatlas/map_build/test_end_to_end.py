@@ -173,8 +173,8 @@ class EndToEndTests(unittest.TestCase):
                     )
                     db.execute(
                         "INSERT INTO atlas.geographic_rule_features VALUES "
-                        "('__e2e_island','__e2e_first','distance_reference'),"
-                        "('__e2e_island','__e2e_second','distance_reference')"
+                        "('__e2e_island','__e2e_first','reference_component'),"
+                        "('__e2e_island','__e2e_second','reference_component')"
                     )
                 with psycopg.connect(url) as db:
                     frozen = read_selection(db)
@@ -306,6 +306,15 @@ class EndToEndTests(unittest.TestCase):
                 compile_parent.assert_called_once()
                 self.assertEqual(compile_parent.call_args.args[1], 0)
                 self.assertEqual(report["status"], "complete")
+                physical = read_json(root / "run/physical/report.json")
+                definition = read_json(root / "run/division/parent-0/definition.json")
+                self.assertEqual(definition["physical"], {
+                    "rows.u32le": physical["physical_output_sha256"]["rows.u32le"],
+                    "runs.u32le": physical["physical_output_sha256"]["runs.u32le"],
+                    "coastline": physical["land_config"]["sha256"],
+                    "inland_water": physical["inland_water"]["sha256"],
+                    **{Path(pin["path"]).name: pin["sha256"] for pin in physical["component_files"]},
+                })
                 self.assertEqual(
                     read_json(root / "run/build-config.json")["selection_notes"],
                     "Input-contract fixture",

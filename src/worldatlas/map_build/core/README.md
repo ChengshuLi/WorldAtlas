@@ -4,7 +4,7 @@ This package defines the map grid and how to read, write, group, divide, and com
 
 ## Use
 
-Call these operations through the map builder. For example, a division rule uses the same component builder to find an island or group unassigned water. [Run a map build](../README.md#use)
+Call these operations through the map builder. For example, a division rule can read an island's component or group unassigned water. [Run a map build](../README.md#use)
 
 ## How it works
 
@@ -14,7 +14,9 @@ A grid defines the map dimensions and the location of each cell centre. A layer 
 
 ### Connected components
 
-A component is a group of cells joined through shared edges, including across the longitude seam. Cells that touch only at a corner can still belong to the same component if a path of shared edges connects them. The caller chooses which cells to group within the parent, such as land, water, or unassigned water. [Component builder](component_builder.py) · [Run joining](run_components.py)
+Land selectors use [landmasses and dry components](../physical/README.md#physical-connectivity) within the [parent's footprint](../division/README.md#land-selectors).
+
+Water components and the optional `connected_to` filter use shared map cell edges, including across the longitude seam. Touching at a corner alone does not connect cells. [Component builder](component_builder.py) · [Run joining](run_components.py)
 
 The component grid keeps the rows from the first occupied row through the last. Rows keep their original map positions, even if the grid starts partway down the map. Each saved run contains a start column, an exclusive end column, and a component ID. For example, `(3, 6, 12)` means columns 3 through 5 belong to component 12. [Component grid reader](component_grid.py)
 
@@ -32,7 +34,7 @@ The component grid keeps the rows from the first occupied row through the last. 
 | [`geometry.py`](geometry.py) | Find which grid cells a polygon covers. |
 | [`partition.py`](partition.py) | Split a grid area along boundary lines. |
 | [`distances.py`](distances.py) | Calculate shortest WGS84 distances between cell runs. |
-| [`tiles.py`](tiles.py) | Split runs at tile column boundaries. |
+| [`tiles.py`](tiles.py) | Find tile bounds, split runs at tile boundaries and group records by tile. |
 | [`comparison.py`](comparison.py) | Find and count cells whose assignment changed between two finished maps. |
 
 The shared geodesy package documents coordinate validation, WGS84 distance helpers, and GDAL layers. [Geodesy guide](../../geodesy/README.md)

@@ -1,12 +1,14 @@
 """Assemble boundary geometry from individual OpenStreetMap way responses."""
 
 from collections.abc import Iterable
+from itertools import pairwise
 from pathlib import Path
 
 from shapely import line_merge
 from shapely.geometry import MultiLineString
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
+from worldatlas.geodesy.wgs84 import longitude_shift
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
@@ -84,7 +86,7 @@ def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
             coordinates = [nodes[node] for node in node_ids]
         except KeyError as error:
             raise ValueError('missing node in selected OSM way') from error
-        if any(a == b for a, b in zip(coordinates, coordinates[1:])):
+        if any(a == b for a, b in pairwise(coordinates)):
             raise ValueError('duplicate adjacent coordinates')
         parts.append(coordinates)
     # Shapely joins equal coordinates. Require each endpoint to identify one OSM node.
@@ -100,7 +102,7 @@ def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
     if not line.is_simple:
         raise ValueError('assembled boundary has a self-intersection')
     coords = list(line.coords)
-    if any(abs(a[0] - b[0]) > 180 for a, b in zip(coords, coords[1:])):
+    if any(longitude_shift(a[0], b[0]) for a, b in pairwise(coords)):
         raise ValueError('antimeridian-crossing boundaries require a split source line')
     if endpoint_ids[coords[0]] > endpoint_ids[coords[-1]]:
         coords.reverse()

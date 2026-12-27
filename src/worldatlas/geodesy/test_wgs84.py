@@ -7,7 +7,11 @@ import numpy as np
 from pyproj import Geod
 
 from worldatlas.geodesy.wgs84 import (
-    geodesic, geodesic_distance, geodesic_distances, longitude_in_range,
+    geodesic,
+    geodesic_distance,
+    geodesic_distances,
+    longitude_in_range,
+    split_dateline,
 )
 
 REFERENCE_GEOD = Geod(ellps="WGS84")
@@ -21,6 +25,22 @@ class GeodesicTests(unittest.TestCase):
         self.assertEqual(longitude_in_range(190, -180), -170)
         for lon in (-180, 1e-15, 180):
             self.assertEqual(longitude_in_range(lon, -180), lon)
+
+    def test_signed_date_line_crossings_preserve_original_vertices(self):
+        west = -179.12345678901234
+        self.assertEqual(
+            split_dateline(
+                [(179, 0), (-179, 2), (west, 3), (-180, 4), (180, 5), (179, 6)]
+            ),
+            [
+                [[179, 0], [180, 1]],
+                [[-180, 1], [-179, 2], [west, 3], [-180, 4], [-180, 5]],
+                [[180, 5], [179, 6]],
+            ],
+        )
+        self.assertEqual(
+            split_dateline([(180, 1), (-179, 2)]), [[[-180, 1], [-179, 2]]]
+        )
 
     def test_geodesic_distance_on_the_equator(self):
         self.assertAlmostEqual(geodesic_distance((0, 0), (1, 0)), pi * REFERENCE_GEOD.a / 180, places=6)

@@ -74,6 +74,27 @@ class PhysicalEligibility(unittest.TestCase):
             ),
         )
 
+    def test_landmass_scope_requires_a_land_rule(self):
+        self.geo["rule_features"].append(dict(self.link, role="scope_landmass"))
+        for physical_class in ("water", "mixed"):
+            self.rule["physical_class"] = physical_class
+            with self.subTest(physical_class=physical_class), self.assertRaisesRegex(
+                ValueError, "landmass scopes require a land rule"
+            ):
+                RuleIndex(self.geo).compile(0)
+
+    def test_nearest_land_counts_references_together_but_keeps_both_roles(self):
+        self.rule.update(operation="nearest_land", unit="component")
+        self.geo["rule_targets"].clear()
+        self.geo["features"].append(dict(id="island", geometry={"type": "Point"}))
+        self.geo["rule_features"].extend([
+            dict(self.link, role="reference_landmass"),
+            dict(self.link, role="reference_component", feature_id="island"),
+        ])
+        features = RuleIndex(self.geo).compile(0).rules[0]["features"]
+        self.assertEqual(features["reference_landmass"][0]["id"], "inside")
+        self.assertEqual(features["reference_component"][0]["id"], "island")
+
     def test_feature_roles_and_target_points_are_checked(self):
         for link, error in (
             (
@@ -84,7 +105,8 @@ class PhysicalEligibility(unittest.TestCase):
                 dict(self.link, role="scope_area"),
                 "rule 'area'.*invalid scope_area geometry: feature 'inside' is Point",
             ),
-            (dict(self.link, role="distance_reference"), "distance_reference link count must be zero"),
+            (dict(self.link, role="reference_component"), "reference link count must be zero"),
+            (dict(self.link, role="reference_landmass"), "reference link count must be zero"),
             (
                 dict(self.link, feature_id="missing"),
                 "rule 'area': .*role 'scope_component' and feature 'missing'",
@@ -114,7 +136,7 @@ class PhysicalEligibility(unittest.TestCase):
             ({"unit": "row"}, [], "invalid operation settings"),
             ({"unassigned_only": "false"}, [], "invalid operation settings"),
             ({"operation": "divide_area"}, [], "boundary_line link count must be at least one"),
-            ({"operation": "nearest_land"}, [], "distance_reference link count must be at least one"),
+            ({"operation": "nearest_land"}, [], "reference link count must be at least one"),
             ({"operation": "nearest_basin_water"}, [], "scope_area link count must be exactly one"),
             ({"operation": "assign_area"}, [], "target link count must be exactly one"),
             ({"operation": "nearest_water"}, [], "requires physical_class=water"),
@@ -131,11 +153,11 @@ class PhysicalEligibility(unittest.TestCase):
             with self.subTest(overrides=overrides), self.assertRaisesRegex(ValueError, error):
                 RuleIndex(self.geo).compile(0)
         self.geo["rules"][:] = [original | {"operation": "nearest_land"}]
-        self.geo["rule_features"][:] = [self.link | {"role": "distance_reference"}]
+        self.geo["rule_features"][:] = [self.link | {"role": "reference_component"}]
         with self.assertRaisesRegex(ValueError, "requires unit=component"):
             RuleIndex(self.geo).compile(0)
 
-    def test_divide_area_requires_a_label_point_on_each_target(self):
+    def test_divide_area_requires_distinct_label_points_for_its_targets(self):
         self.rule["operation"] = "divide_area"
         self.geo["features"].append(
             dict(id="cut", geometry=dict(type="LineString", coordinates=[[0, 0], [0, 1]]))
@@ -145,6 +167,19 @@ class PhysicalEligibility(unittest.TestCase):
         )
         with self.assertRaisesRegex(ValueError, "target label points are required"):
             RuleIndex(self.geo).compile(0)
+
+        self.target["label_point_id"] = "inside"
+        self.geo["rule_targets"].append(dict(self.target, id="second"))
+        with self.assertRaisesRegex(ValueError, "duplicate label point 'inside'"):
+            RuleIndex(self.geo).compile(0)
+
+        # A child can own several pieces if each has its own label point.
+        self.geo["features"].append(
+            dict(id="other", geometry=dict(type="Point", coordinates=[1, 1]))
+        )
+        self.geo["rule_targets"][1]["label_point_id"] = "other"
+        targets = RuleIndex(self.geo).compile(0).rules[0]["targets"]
+        self.assertEqual([target["entity_id"] for target in targets], [807, 807])
 
     def test_only_coastal_rules_accept_a_finite_nonnegative_cutoff(self):
         self.rule["coastal_band_metres"] = 22224

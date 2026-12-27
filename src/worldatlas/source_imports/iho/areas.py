@@ -6,6 +6,7 @@ link the records that hold the polygons for one area.
 
 import math
 import time
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -16,6 +17,7 @@ from shapely.affinity import translate
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.wgs84 import longitude_shift
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
@@ -106,16 +108,14 @@ def read_ring_coordinates(
     ):
         raise ValueError("invalid or open S-130 ring")
     unwrapped = [points[0]]
-    for longitude, latitude in points[1:]:
-        previous_longitude, previous_latitude = unwrapped[-1]
+    offset = 0
+    for (previous_lon, previous_lat), (longitude, latitude) in pairwise(points):
         # A polar outline can use both map edges to close across the pole.
-        # Leave those edges in place even though all longitudes meet at the pole.
-        if abs(latitude) != 90 and abs(previous_latitude) != 90:
-            while longitude - previous_longitude > 180:
-                longitude -= 360
-            while longitude - previous_longitude < -180:
-                longitude += 360
-        unwrapped.append((longitude, latitude))
+        if abs(latitude) == 90 or abs(previous_lat) == 90:
+            offset = 0
+        else:
+            offset += longitude_shift(previous_lon, longitude)
+        unwrapped.append((longitude + offset, latitude))
     # Shapely would close an open ring by adding a straight edge. For a ring
     # that winds around a pole, that edge would cross the whole longitude grid.
     if unwrapped[0] != unwrapped[-1]:

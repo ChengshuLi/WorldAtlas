@@ -56,12 +56,30 @@ class DownloadTest(unittest.TestCase):
             'size_bytes': len(self.raw),
         }
         self.storage = Mock()
-        self.enterContext(
+        self.connect = self.enterContext(
             patch.object(cache.r2, 'make_r2_client', return_value=R2Client(self.storage))
         )
         self.cache = SourceCache(self.directory)
         self.addCleanup(self.cache.close)
         self.storage.get_object.return_value = {'Body': io.BytesIO(self.raw)}
+
+    def test_verified_local_file_needs_no_remote_client(self):
+        path = self.cache.path(self.source)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(self.raw)
+        self.assertEqual(self.cache.acquire(self.source), path)
+        self.cache.close()
+        self.connect.assert_not_called()
+
+    def test_remote_reads_reuse_one_client(self):
+        payloads = {"first": b"one", "second": b"two"}
+        with self.fake_r2(payloads, []):
+            for key, data in payloads.items():
+                self.assertEqual(self.cache.acquire(self.cloud(data, key)).read_bytes(), data)
+        self.connect.assert_called_once_with()
+        self.cache.close()
+        self.cache.close()
+        self.storage.close.assert_called_once_with()
 
     def cloud(self, payload, key="sources/input.json"):
         return {

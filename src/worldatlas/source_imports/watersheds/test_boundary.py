@@ -273,6 +273,30 @@ class BoundaryTests(unittest.TestCase):
             with self.subTest(last=last, through=through), self.assertRaisesRegex(ValueError, 'arc_through'):
                 assemble_boundary_line([line], [], start, last, arc_points={0: through})
 
+    def test_half_turns_keep_the_source_direction_on_both_grids(self):
+        just_over = float(np.nextafter(90., np.inf))
+        for a, b, crosses in (
+            (90., -90., False),
+            (90., 270., True),
+            (90., -just_over, True),
+            (just_over, -90., True),
+            (0., 180., False),
+            (0., -180., False),
+        ):
+            for start, end in (((a, 0.), (b, 2.)), ((b, 2.), (a, 0.))):
+                with self.subTest(start=start, end=end):
+                    lines, origin = continuous_longitudes([LineString([start, end])])
+                    result, _ = assemble_boundary_line(
+                        lines, [], start, end, longitude_origin=origin,
+                    )
+                    if crosses:
+                        self.assertEqual(result['type'], 'MultiLineString')
+                        left, right = result['coordinates']
+                        self.assertEqual(abs(left[-1][0]), 180)
+                        self.assertEqual(right[0], [-left[-1][0], left[-1][1]])
+                    else:
+                        self.assertEqual(result['coordinates'], [list(start), list(end)])
+
     def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
         left = LineString([(179, 0), (180, 1)])
         right = LineString([(-180, 1), (-179, 2)])

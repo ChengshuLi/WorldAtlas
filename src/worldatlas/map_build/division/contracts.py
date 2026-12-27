@@ -42,7 +42,9 @@ class CompiledFeatures(TypedDict, total=False):
     boundary_line: list[CompiledFeature]
     scope_area: list[CompiledFeature]
     scope_component: list[CompiledPointFeature]
-    distance_reference: list[CompiledPointFeature]
+    scope_landmass: list[CompiledPointFeature]
+    reference_component: list[CompiledPointFeature]
+    reference_landmass: list[CompiledPointFeature]
     connected_to: list[CompiledPointFeature]
 
 
@@ -58,6 +60,26 @@ class CompiledRule(RuleSettings):
 
     features: CompiledFeatures
     targets: list[CompiledTarget]
+
+
+def uses_landmass_cut(rule: CompiledRule) -> bool:
+    """Check whether the rule cuts landmass polygons before assigning cells.
+
+    Args:
+        rule: Compiled rule with its scope selectors.
+
+    Returns:
+        True for a land division with a component or landmass scope point.
+        The unit determines how to assign the pieces after the cut.
+    """
+    return (
+        rule["operation"] == "divide_area"
+        and rule["physical_class"] == "land"
+        and (
+            "scope_component" in rule["features"]
+            or "scope_landmass" in rule["features"]
+        )
+    )
 
 
 class DivisionChild(TypedDict):
@@ -97,8 +119,19 @@ ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
     "boundary_line": frozenset(("LineString", "MultiLineString")),
     "scope_area": frozenset(("Polygon", "MultiPolygon")),
     "scope_component": frozenset(("Point",)),
-    "distance_reference": frozenset(("Point",)),
+    "scope_landmass": frozenset(("Point",)),
+    "reference_component": frozenset(("Point",)),
+    "reference_landmass": frozenset(("Point",)),
     "connected_to": frozenset(("Point",)),
+}
+
+
+# Either kind of shore reference satisfies the same link requirement.
+# Keep the original role for evaluating the rule.
+type CountRole = RuleFeatureRole | Literal["reference"]
+COUNT_ROLES: dict[RuleFeatureRole, CountRole] = {
+    "reference_component": "reference",
+    "reference_landmass": "reference",
 }
 
 
@@ -124,7 +157,7 @@ class OperationRequirements:
     """
 
     target_count: LinkCount
-    feature_counts: dict[RuleFeatureRole, LinkCount]
+    feature_counts: dict[CountRole, LinkCount]
     target_label_points: Literal["required", "forbidden"] = "forbidden"
     required_physical_class: EligibleClass | None = None
     required_unit: RuleUnit | None = None
@@ -135,13 +168,13 @@ class OperationRequirements:
 OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
     "assign_area": OperationRequirements(
         target_count=ONE_LINK,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
     ),
     "divide_area": OperationRequirements(
         target_count=AT_LEAST_ONE_LINK,
         feature_counts={
             "boundary_line": AT_LEAST_ONE_LINK,
-            "distance_reference": NO_LINKS,
+            "reference": NO_LINKS,
         },
         target_label_points="required",
     ),
@@ -149,14 +182,14 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
         target_count=NO_LINKS,
         feature_counts={
             "boundary_line": NO_LINKS,
-            "distance_reference": AT_LEAST_ONE_LINK,
+            "reference": AT_LEAST_ONE_LINK,
         },
         required_physical_class="land",
         required_unit="component",
     ),
     "nearest_coastal_water": OperationRequirements(
         target_count=NO_LINKS,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
         required_physical_class="water",
         required_unit="cell",
         coastal_band_presence="required",
@@ -165,7 +198,7 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
         target_count=NO_LINKS,
         feature_counts={
             "boundary_line": NO_LINKS,
-            "distance_reference": NO_LINKS,
+            "reference": NO_LINKS,
             "scope_area": ONE_LINK,
             "scope_component": NO_LINKS,
         },
@@ -174,7 +207,7 @@ OPERATION_REQUIREMENTS: dict[RuleOperation, OperationRequirements] = {
     ),
     "nearest_water": OperationRequirements(
         target_count=NO_LINKS,
-        feature_counts={"boundary_line": NO_LINKS, "distance_reference": NO_LINKS},
+        feature_counts={"boundary_line": NO_LINKS, "reference": NO_LINKS},
         required_physical_class="water",
         required_unit="cell",
     ),
@@ -222,10 +255,15 @@ def _validate_operation_requirements(
     operation = rule["operation"]
     requirements = OPERATION_REQUIREMENTS[operation]
     rule_description = f"rule {rule['id']} ({operation})"
+    if "scope_landmass" in features and rule["physical_class"] != "land":
+        raise ValueError(f"{rule_description}: landmass scopes require a land rule")
     for role, required in requirements.feature_counts.items():
-        _require_link_count(
-            len(features.get(role, ())), required, role, rule_description
+        count = sum(
+            len(links)
+            for key, links in features.items()
+            if COUNT_ROLES.get(key, key) == role
         )
+        _require_link_count(count, required, role, rule_description)
     _require_link_count(
         len(targets), requirements.target_count, "target", rule_description
     )
@@ -435,6 +473,7 @@ class RuleIndex:
             # Resolve any attached point to geometry so the rule can use it
             # directly when assigning a piece to this child.
             compiled_targets: list[CompiledTarget] = []
+            seen_labels: set[str] = set()
             for target in self.targets.get(rule_id, ()):
                 child_id = target["entity_id"]
                 if child_id not in children:
@@ -444,6 +483,11 @@ class RuleIndex:
                 label_id = target["label_point_id"]
                 point = None
                 if label_id is not None:
+                    if label_id in seen_labels:
+                        raise ValueError(
+                            f"rule {rule_id!r}: duplicate label point {label_id!r}"
+                        )
+                    seen_labels.add(label_id)
                     feature = features.get(label_id)
                     if feature is None or feature["geometry"]["type"] != "Point":
                         raise ValueError(

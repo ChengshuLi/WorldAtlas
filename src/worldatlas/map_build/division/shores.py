@@ -193,6 +193,74 @@ def _label_shore_spans(
     return labelled[:count].copy()
 
 
+@njit(cache=True, boundscheck=True)
+def _channel_banks(
+    row: np.ndarray, north: np.ndarray, south: np.ndarray, width: int
+) -> np.ndarray:
+    """Find adjacent land centres separated by a channel with no water centre.
+
+    Args:
+        row: Sorted (start, exclusive end, dry component ID) runs.
+        north: The preceding row in the same format.
+        south: The following row in the same format.
+        width: Column count, including both sides of the longitude seam.
+
+    Returns:
+        Unmerged (start, exclusive end) spans in the current row. A gap
+        in the parent or a change of owner alone never creates a bank.
+    """
+    # Each horizontal contact adds one span except at the seam. Each
+    # overlap with a neighbouring row consumes at least one input run.
+    banks = np.empty((3 * len(row) + len(north) + len(south) + 1, 2), np.uint32)
+    count = 0
+    for i in range(1, len(row)):
+        x = int(row[i, 0])
+        if row[i - 1, 1] == x and row[i - 1, 2] != row[i, 2]:
+            banks[count] = x - 1, x + 1
+            count += 1
+    if len(row) and row[0, 0] == 0 and row[-1, 1] == width and row[0, 2] != row[-1, 2]:
+        banks[count] = 0, 1
+        banks[count + 1] = width - 1, width
+        count += 2
+    for neighbour in (north, south):
+        j = 0
+        for start, end, component in row:
+            while j < len(neighbour) and neighbour[j, 0] < end:
+                left, right, other = neighbour[j]
+                if right > start and component != other:
+                    banks[count] = max(start, left), min(end, right)
+                    count += 1
+                if right > end:
+                    break
+                j += 1
+    return banks[:count]
+
+
+def _land_shores(
+    components: ComponentGrid, row: int, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Combine water-facing shores with banks of narrower channels.
+
+    Returns:
+        Sorted, disjoint start columns and exclusive ends for this row.
+    """
+    banks = _channel_banks(
+        components.row(row),
+        components.row(max(row - 1, 0)),
+        components.row(min(row + 1, components.grid.height - 1)),
+        components.grid.width,
+    )
+    if not len(banks):
+        return starts, ends
+    starts = np.concatenate((starts, banks[:, 0]))
+    ends = np.concatenate((ends, banks[:, 1]))
+    order = starts.argsort()
+    starts = starts[order]
+    ends = np.maximum.accumulate(ends[order])
+    gaps = starts[1:] > ends[:-1]
+    return starts[np.r_[True, gaps]], ends[np.r_[gaps, True]]
+
+
 class ShoreGeometry:
     """Keep one copy of the physical shores for all divisions of this grid."""
 
@@ -251,11 +319,15 @@ class ShoreGeometry:
 
         for row in ownership.stored_rows:
             shore_runs = self.physical_shore_runs.row_index.run_slice(row)
-            if shore_runs.start == shore_runs.stop:
-                offsets.append(offsets[-1])
-                continue
             shore_starts = self.physical_shore_runs.start_columns[shore_runs]
             shore_ends = self.physical_shore_runs.end_columns[shore_runs]
+            if component_filter is not None:
+                shore_starts, shore_ends = _land_shores(
+                    component_filter[0], row, shore_starts, shore_ends
+                )
+            if not len(shore_starts):
+                offsets.append(offsets[-1])
+                continue
             owner_run_ends, row_owner_entity_ids = ownership.row(row)
             references = None
             if component_filter is not None:

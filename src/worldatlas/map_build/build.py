@@ -411,11 +411,24 @@ class Pipeline:
             division = self.reuse_from / "division"
             if (division / "report.json").is_file():
                 reusable_division = division
+        # A shoreline can move without crossing a map cell centre. Include the
+        # source settings as well as the grid and connectivity files in reuse.
+        report: PhysicalReport = read_json(physical.parent / "report.json")
+        physical_inputs = {
+            Path(pin["path"]).name: pin["sha256"]
+            for pin in (
+                *self.attempt.checkpoints.files.row_streams(physical),
+                *report["component_files"],
+            )
+        }
+        physical_inputs["coastline"] = report["land_config"]["sha256"]
+        physical_inputs["inland_water"] = report["inland_water"]["sha256"]
         operation = HierarchyDivision(
             self.selection["geography"],
             self.grid,
             physical,
             self.out / "division",
+            physical_inputs=physical_inputs,
             division_workers=self.cfg.get("division_workers") or os.cpu_count() or 1,
             compiled_divisions=self.compiled_divisions,
             reuse=reusable_division,
@@ -496,8 +509,7 @@ class Pipeline:
             ),
             timing=self.attempt.timing,
             inputs=[
-                *files.row_streams(final),
-                files.pin(final / "report.json"),
+                *files.layer(final),
                 files.pin(self.out / "input-selection.json"),
                 files.pin(self.out / "division/report.json"),
                 files.pin(self.saved_config),
@@ -574,10 +586,7 @@ class Pipeline:
                         attempt.checkpoints.verify_checkpoint_files(receipt)
                 with timing.stage("physical"):
                     physical = self.physical()
-                    physical_inputs = [
-                        *files.row_streams(physical),
-                        files.pin(physical / "report.json"),
-                    ]
+                    physical_inputs = files.layer(physical)
                 with timing.stage("division"):
                     division = self.divide(physical)
                 with timing.stage("package"):
