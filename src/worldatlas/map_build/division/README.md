@@ -10,7 +10,7 @@ Follow the [geographic boundary policy](../../../../docs/geography.md#plan-the-d
 
 ### Review a division
 
-For `divide_area` with `unit=component`, check islands crossed by the boundary. If no child has a strict majority on a selected component, the build stops. For a completed division, follow the [review and handoff instructions](../../../../docs/geography.md#review-the-map-and-the-cells).
+For `divide_area` with `unit=component`, check how the [majority rule](#boundary-cuts-and-assignments) affects islands crossed by a boundary. For a completed division, follow the [review and handoff instructions](../../../../docs/geography.md#review-the-map-and-the-cells).
 
 #### Pacific Ocean worked example (v8.6)
 
