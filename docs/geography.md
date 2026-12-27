@@ -33,7 +33,7 @@ For a parent with land, use these four stages in order. Skip stages with no elig
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
    - **Assigning whole islands only.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
 
-2. **Assign remaining islands with `nearest_land`.** Each remaining dry component goes to the child with the nearest eligible shore, measured between [map cell centers](../src/worldatlas/map_build/land/README.md#how-it-works). Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
+2. **Assign remaining islands with `nearest_land`.** For each dry component, [find the nearest eligible shore](../src/worldatlas/map_build/land/README.md#how-it-works) using the whole component. Only its unassigned cells go to that shore’s owner. Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
 
 3. **Assign named seas with `nearest_basin_water`.** For each World basin with water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
 
@@ -107,7 +107,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Review the map and the cells
 
-1. **Build the review page.** Put `notes.json` in the pass folder, even when there are no annotations. Run `WorldAtlas-work/analysis/tools/division-review/build.py` on the completed build. This runs the applicable checks automatically. See the viewer’s `README.md` for the command, inputs and coverage.
+1. **Build the review page.** Put `notes.json` in the review folder for this pass under `WorldAtlas-work/analysis/workers/`. Use `{}` when there are no annotations. Run `WorldAtlas-work/analysis/tools/division-review/build.py` on the completed build. This runs the applicable checks automatically. See the viewer’s `README.md` for the folder layout, command and coverage.
 
 2. **Review methods and coverage.** Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html` and confirm the run in **Build info**. Under **Checks**, review **Methods** for departures from the recipe, source choices, connectors and opportunities to simplify. Use **Inspect rule** to see which cells the rule claimed. Resolve incomplete checks before handoff or identify exactly what remains unverified. Ask Main to add recurring checks to the shared viewer.
 
@@ -127,7 +127,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 6. **Check for regressions.** Verify that the division covers the current parent exactly, leaves ownership outside it unchanged and preserves the physical grid. Compare with the previous verified pass when available. Confirm the baseline in the viewer or select it with `--compare-to EARLIER_BUILD`.
 
-   - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the names differ, it shows the maps without change totals. Establish which children correspond before counting changes.
+   - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the sets of names differ, it shows the maps without change totals. Compare the maps visually and establish which children correspond before counting changes.
    - **Changed cells.** Use **Compare** to review each change. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. A recipe-only simplification preserves every assignment. When cells change, justify the geographic result.
 
 ## Report and hand off the division
@@ -138,7 +138,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
    - **Granularity exploration.** Link to `granularity-review.html` and include one representative comparison map inline.
    - **Initial division and refinement.** Link to `division-review.html`. Add a close-up when it helps explain a decision.
 2. **Changes.** Name the physical feature, the reason for the choice and any important tradeoff. Explain new departures from the recipe, source exceptions and calculated connectors.
-3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, name the comparison pass and give changed land and water cell counts separately. Explain any changes to region definitions.
+3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, name the comparison pass and give changed land and water cell counts separately. If [child names differ](#review-the-map-and-the-cells) and exact counts are unavailable, report what the visual comparison showed. Explain any changes to region definitions.
 4. **Next step.** Recommend a correction or finalization. Identify any decision that needs the user.
 
 ### What the division viewer should show
