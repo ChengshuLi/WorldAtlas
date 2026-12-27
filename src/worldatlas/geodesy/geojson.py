@@ -1,6 +1,7 @@
 """Validate the WGS84 GeoJSON used by source imports and map builds."""
 
 import hashlib
+import math
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
@@ -64,6 +65,45 @@ type Ring[PointCoordinates] = Annotated[
 ]
 
 
+def _fingerprint_coordinates(value: JSONValue) -> JSONValue:
+    """Replace negative float zeros in nested coordinate arrays.
+
+    Args:
+        value: A coordinate array or one of its ordinates.
+
+    Returns:
+        Coordinates with only the arrays containing changes copied.
+    """
+    if not isinstance(value, (list, tuple)):
+        if isinstance(value, float) and value == 0 and math.copysign(1, value) < 0:
+            return 0.0
+        return value
+
+    result = None
+    for index, child in enumerate(value):
+        normalized = _fingerprint_coordinates(child)
+        if normalized is not child:
+            if result is None:
+                result = list(value)
+            result[index] = normalized
+    return value if result is None else result
+
+
+def geometry_for_fingerprint(geometry: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
+    """Match PostgreSQL JSONB's representation of signed coordinate zeros.
+
+    Args:
+        geometry: GeoJSON geometry before or after storage.
+
+    Returns:
+        A shallow copy with negative coordinate zeros normalized for hashing.
+    """
+    return {
+        **geometry,
+        "coordinates": _fingerprint_coordinates(geometry["coordinates"]),
+    }
+
+
 class SectionBreaks(TypedDict):
     """Index the joins of an assembled line by cumulative edge count.
 
@@ -96,7 +136,9 @@ def section_breaks_digest(
     Returns:
         The lowercase hexadecimal SHA-256 used at import and build time.
     """
-    data = compact_json_bytes([arguments, checksums, geometry, ends, lengths])
+    data = compact_json_bytes(
+        [arguments, checksums, geometry_for_fingerprint(geometry), ends, lengths]
+    )
     return hashlib.sha256(data).hexdigest()
 
 

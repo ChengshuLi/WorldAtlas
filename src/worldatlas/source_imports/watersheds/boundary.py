@@ -809,8 +809,6 @@ def assemble_boundary_line(
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
-    # Match PostgreSQL JSONB's zero representation before hashing the boundary.
-    values[values == 0] = 0.0
     if longitude_origin == 0:
         return _split_dateline(values.tolist(), start, end), followed_sources
     return {'type': 'LineString', 'coordinates': values.tolist()}, followed_sources
