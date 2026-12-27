@@ -29,4 +29,4 @@ Before calculation, the builder validates geometry, rule links and map codes. Di
 
 `test_selection.py` uses disposable PostgreSQL to check concurrent edits, saved replay and missing selections. Source-import integration tests also exercise the real geography queries against newly imported records.
 
-Run the [map-building suite](../README.md#code-and-tests).
+Run the [map-building suite](../README.md#run-the-tests).
