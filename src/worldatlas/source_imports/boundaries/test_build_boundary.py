@@ -20,6 +20,7 @@ from pyproj import CRS, Transformer
 from shapely import line_merge
 from shapely.geometry import MultiLineString, box, mapping
 
+from worldatlas.geodesy.wgs84 import geodesic_distance
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import complete_row
 from worldatlas.map_build.division.areas import divide_area
@@ -338,14 +339,116 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requires one continuous terrain domain'):
                 build_fixture(recipe, files)
 
+    def test_divide_endpoint_cannot_use_false_greenwich_crossing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            reference_vertices(files, recipe, [[179., .0045], [-179., .0045]])
+            recipe.update(
+                sections=[{'divide': 'ridge'}], joins=[],
+                start={'intersection': ['ridge', 'reference'], 'near': [.003, .0045]},
+                end={'nearest_divide': 'ridge', 'near': [.003, .001]},
+            )
+            with self.assertRaisesRegex(ValueError, 'native terrain'):
+                build_fixture(recipe, files)
+
+    def test_ring_vertex_selection_keeps_the_closing_position(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            square = [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+            vertices = reference_vertices(files, recipe, square)
+            recipe = dict(lines=recipe['lines'], sections=[{'line': 'reference'}], joins=[])
+            for first, last, expected in (
+                (3, 4, square[3:]), (4, 3, square[3:][::-1]),
+                (3, 0, square[3::-1]), (0, 4, square),
+            ):
+                recipe.update(start=vertices[first], end=vertices[last])
+                self.assertEqual(build_fixture(recipe, files)[0]['coordinates'], expected)
+            recipe['sections'][0]['arc_through'] = [1, 0]
+            recipe.update(start=vertices[3], end=vertices[4])
+            self.assertEqual(build_fixture(recipe, files)[0]['coordinates'], square[3::-1])
+
+    def test_flow_measurements_follow_the_retained_connector(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            # Use the exact longitude of the last cell centre.
+            x = 4.5 * .001
+            offsets = [[x, .0039], [.004, .0035], [x, .0037]]
+            head, early, partial = reference_vertices(files, recipe, offsets)
+            flow = {'terrain': 'ridge', 'point': head, 'inside_group': 100,
+                    'outside_groups': [3], 'max_step_m': 100.}
+            recipe.update(sections=[{'divide': 'ridge'}, {'flow': flow}],
+                          joins=[{'near': [.003, .0035]}],
+                          start={'nearest_divide': 'ridge', 'near': [.003, .005]})
+            for last, latitude in ((early, .0035), (partial, .0037), (head, .0039)):
+                recipe['end'] = last
+                geometry, report = build_fixture(recipe, files)
+                length = geodesic_distance((x, .0035), (x, latitude))
+                self.assertEqual(section_breaks(geometry, report, {}, {})['connector_m'], {'1': length})
+                self.assertEqual(report['connections']['1']['point_snap_m'], length)
+            recipe['start'], recipe['end'] = recipe['end'], recipe['start']
+            recipe['sections'].reverse()
+            geometry, report = build_fixture(recipe, files)
+            self.assertEqual(section_breaks(geometry, report, {}, {})['connector_m'], {'0': length})
+            recipe.update(sections=[{'flow': flow}], joins=[], start=head, end=partial)
+            geometry, report = build_fixture(recipe, files)
+            self.assertEqual(report['connections']['0']['point_snap_m'],
+                             geodesic_distance((x, .0039), (x, .0037)))
+
+    def test_shifted_longitudes_keep_exact_joins_and_reject_gaps(self):
+        a, b = -100.10000000000002, -100.1
+        self.assertEqual(a + 360, b + 360)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'coasts.json'
+            def write_lines(x):
+                lines = [[[179, 1], [-110.877, 1.5], [x, 2]], [[b, 2], [-100, 3]]]
+                path.write_text(json.dumps({'features': [{'geometry': {
+                    'type': 'LineString', 'coordinates': points}} for points in lines]}))
+            files = {'data': path}
+            start = {'line': 'crossing', 'vertex': 0}
+            tip = {'line': 'coast', 'vertex': 0}
+            contact = {'intersection': ['coast', 'crossing'], 'near': [b, 2]}
+            recipe = dict(lines={key: dict(source='data', geojson_feature=i)
+                                 for i, key in enumerate(('crossing', 'coast'))},
+                          sections=[{'line': 'crossing'}, {'line': 'coast'}],
+                          start=start, end={'line': 'coast', 'vertex': 1}, joins=[{'near': [b, 2]}])
+            write_lines(a)
+            with self.assertRaisesRegex(ValueError, 'intersection'):
+                build_fixture(recipe, files)
+            single = dict(recipe, sections=recipe['sections'][:1], joins=[])
+            for end in (tip, contact):
+                with self.assertRaises(ValueError):
+                    build_fixture(dict(single, end=end), files)
+            write_lines(b)
+            geometry, report = build_fixture(recipe, files)
+            self.assertEqual(geometry['coordinates'][-1][1:], [[-110.877, 1.5], [b, 2], [-100, 3]])
+            self.assertEqual(report['joins'], [[b, 2]])
+            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [3])
+            for end in (tip, contact):
+                g, _ = build_fixture(dict(single, end=end), files)
+                self.assertEqual(g['coordinates'][-1][-1], [b, 2])
+
+    def test_date_line_shift_cannot_collapse_distinct_vertices_inside_a_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            points = [[179., 0.], [-100.10000000000002, 1.], [-100.1, 1.], [-98., 2.]]
+            vertices = reference_vertices(files, recipe, points)
+            with self.assertRaisesRegex(ValueError, 'distinct vertices'):
+                build_fixture(dict(lines=recipe['lines'], sections=[{'line': 'reference'}],
+                                   joins=[], start=vertices[0], end=vertices[-1]), files)
+
     def test_westbound_geodesic_is_trimmed_before_splitting_at_the_date_line(self):
-        geometry, _ = build_connector(
+        geometry, report = build_connector(
             [[-179.75, 0.], [179.75, 0.], [-179.8, 0.], [179.8, 0.]], 15000.
         )
         self.assertEqual(geometry['coordinates'], [
             [[-179.8, 0.], [-179.875, 0.], [-180., 0.]],
             [[180., 0.], [179.875, 0.], [179.8, 0.]],
         ])
+
+        self.assertEqual(report['connectors']['0'], {
+            'start': [-179.8, 0.], 'end': [179.8, 0.],
+            'length_m': geodesic_distance((-179.8, 0.), (179.8, 0.)),
+        })
 
     def test_date_line_connector_meets_the_exact_source_vertex_in_both_directions(self):
         # Adding and subtracting 360 turns -100.1 into -100.10000000000002.
@@ -451,6 +554,19 @@ class ConstructionTests(unittest.TestCase):
             geometry, _ = build_fixture(recipe, files)
             self.assertEqual(geometry['coordinates'][0], [.003, .005])
             self.assertEqual(geometry['coordinates'][-1], [.003, .001])
+
+    def test_source_intersection_can_locate_a_divide_corner(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            reference_vertices(files, recipe, [[.002, .006], [.002, .004]])
+            crossing = {'intersection': ['reference', 'before'], 'near': [.002, .004]}
+            recipe.update(
+                sections=[{'divide': 'ridge'}], joins=[],
+                start={'nearest_divide': 'ridge', 'near': crossing},
+                end={'nearest_divide': 'ridge', 'near': [.003, .001]},
+            )
+            geometry, _ = build_fixture(recipe, files)
+            self.assertEqual(geometry['coordinates'][0], [.003, .005])
 
     def test_divide_endpoints_can_intersect_source_lines_between_corners(self):
         with tempfile.TemporaryDirectory() as directory:

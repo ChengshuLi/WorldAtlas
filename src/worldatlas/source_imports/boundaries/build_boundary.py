@@ -33,6 +33,7 @@ from worldatlas.source_imports.boundaries.assembly import (
     choose_intersection_join,
     continuous_longitudes,
     point_on_grid,
+    signed_path,
 )
 from worldatlas.source_imports.boundaries.recipe import (
     BoundaryPoint,
@@ -51,11 +52,13 @@ from worldatlas.source_imports.shared.storage import Feature, save_features
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
     StreamHeadConnection,
+    retained_stream_connector,
 )
 from worldatlas.source_imports.watersheds.calculation import (
     DrainageSettings,
     TerrainAnalysisReport,
     TerrainSettings,
+    WatershedSections,
     calculate_watersheds,
 )
 from worldatlas.source_imports.watersheds.waterways import RiverCrossingReport
@@ -199,25 +202,18 @@ def construct_boundary(
         'source_geometry_seconds': time.monotonic() - started,
     }
 
-    watersheds = None
-    if terrains:
-        watersheds = calculate_watersheds(
-            sources, lines, sections, terrains, drainage or {}
-        )
-        details['terrain'] = watersheds.terrain
-        details['connections'].update(watersheds.connections)
+    watersheds = (
+        calculate_watersheds(sources, lines, sections, terrains, drainage or {})
+        if terrains
+        else WatershedSections()
+    )
+    details['terrain'] = watersheds.terrain
     phase = time.monotonic()
     assembled, chosen_joins, connectors = _assemble_sections(
-        sources,
-        lines,
-        watersheds.divides if watersheds else {},
-        watersheds.flow_lines if watersheds else {},
-        sections,
-        joins,
-        start,
-        end,
+        sources, lines, watersheds, sections, joins, start, end
     )
     geometry = assembled.geometry
+    details['connections'].update(watersheds.connections)
     details['connections'].update(assembled.connections)
     if connectors:
         details['connectors'] = connectors
@@ -225,7 +221,7 @@ def construct_boundary(
         watersheds.check_crossings(
             LineString(geometry['coordinates']), assembled.followed_sources
         )
-        if watersheds
+        if watersheds.networks
         else []
     )
     return geometry, {
@@ -243,8 +239,7 @@ def construct_boundary(
 def _assemble_sections(
     sources: Sources,
     lines: Mapping[str, LineString],
-    divides: Mapping[str, Divide],
-    connections: Mapping[int, LineString],
+    watersheds: WatershedSections,
     sections: Sequence[BoundarySection],
     joins: Sequence[JoinSelection],
     start: BoundaryPoint,
@@ -255,8 +250,8 @@ def _assemble_sections(
     Args:
         sources: Resolver for points named in the recipe.
         lines: Complete source lines by recipe name.
-        divides: Eligible terrain edges by terrain name.
-        connections: Stream-head routes by section index.
+        watersheds: Divide graphs and flow paths. Update their connector
+            measurements to describe the retained sections.
         sections: Ordered recipe selections for the boundary.
         joins: One coordinate hint per adjacent pair of sections.
         start: Selection for the first boundary point.
@@ -268,6 +263,7 @@ def _assemble_sections(
     Raises:
         ValueError: The selected sections cannot form one boundary.
     """
+    divides = watersheds.divides
     lines_and_divides: dict[str, LineString | Divide] = {**divides, **lines}
 
     def resolve_section_point(specification: BoundaryPoint) -> Join:
@@ -284,9 +280,7 @@ def _assemble_sections(
             return divides[specification['nearest_divide']].join_at_nearest_corner(
                 target
             )
-        if 'intersection' in specification and any(
-            name not in lines for name in specification['intersection']
-        ):
+        if 'intersection' in specification:
             first, second = specification['intersection']
             return choose_intersection_join(
                 lines_and_divides[first],
@@ -296,7 +290,6 @@ def _assemble_sections(
         return Join(sources.resolve_recipe_point(specification, lines))
 
     resolved: list[Section] = []
-    connectors: dict[str, ConnectorReport] = {}
     for index, section in enumerate(sections):
         if 'line' in section:
             name = section['line']
@@ -314,7 +307,7 @@ def _assemble_sections(
                 )
             resolved.append(Section(divides[section['divide']], waypoints=via))
         elif 'flow' in section:
-            resolved.append(Section(connections[index]))
+            resolved.append(Section(watersheds.flow_lines[index]))
         else:
             choice = section['geodesic']
             first = resolve_section_point(choice['start']).point
@@ -322,20 +315,19 @@ def _assemble_sections(
             resolved.append(
                 Section(LineString(geodesic(first, last, choice['max_step_m'])))
             )
-            connectors[str(index)] = {
-                'start': list(first),
-                'end': list(last),
-                'length_m': geodesic_distance(first, last),
-            }
     continuous, longitude_origin = continuous_longitudes([s.path for s in resolved])
     if longitude_origin == 0 and divides:
         raise ValueError('terrain drainage checks require signed longitudes')
     # Turn each nearby hint into a real intersection before trimming the lines.
     chosen_joins = [
         choose_intersection_join(a, b, choice['near'])
-        for (a, b), choice in zip(pairwise(continuous), joins, strict=True)
+        for (a, b), choice in zip(
+            pairwise(s.path for s in resolved), joins, strict=True
+        )
     ]
     for selected, path in zip(resolved, continuous, strict=True):
+        if longitude_origin == 0 and isinstance(selected.path, LineString):
+            selected.original = selected.path
         selected.path = path
 
     def endpoint(specification: BoundaryPoint, selected: Section) -> Join:
@@ -355,25 +347,49 @@ def _assemble_sections(
         path = selected.path
         # GEOS can round an intersection off its input line. The intersection
         # itself establishes membership when that line supplied the crossing.
-        if isinstance(path, LineString) and not (
-            ('line' in specification and specification['line'] == selected.source)
-            or (
-                'intersection' in specification
-                and selected.source in specification['intersection']
-            )
+        if 'line' in specification and specification['line'] == selected.source:
+            join.vertex = specification['vertex']
+        elif isinstance(path, LineString) and not (
+            'intersection' in specification
+            and selected.source in specification['intersection']
         ):
-            point = point_on_grid(join.point, path, longitude_origin)
-            if not path.covers(Point(point)):
+            if selected.original is not None and abs(join.point[0]) != 180:
+                on_path = signed_path(selected.original).covers(Point(join.point))
+            else:
+                point = point_on_grid(join.point, path, longitude_origin)
+                on_path = path.covers(Point(point))
+            if not on_path:
                 raise ValueError('boundary endpoint is not on its selected section')
         return join
 
+    first_join = endpoint(start, resolved[0])
+    last_join = endpoint(end, resolved[-1])
     assembled = assemble_boundary_line(
         resolved,
         chosen_joins,
-        endpoint(start, resolved[0]),
-        endpoint(end, resolved[-1]),
+        first_join,
+        last_join,
         longitude_origin,
     )
+    # Only the retained span belongs in the report and saved measurements.
+    connectors: dict[str, ConnectorReport] = {}
+    ends = [first_join, *chosen_joins, last_join]
+    for index, section in enumerate(sections):
+        first_point, last_point = ends[index].point, ends[index + 1].point
+        if 'geodesic' in section:
+            connectors[str(index)] = {
+                'start': list(first_point),
+                'end': list(last_point),
+                'length_m': geodesic_distance(first_point, last_point),
+            }
+        elif 'flow' in section:
+            report = watersheds.connections[str(index)]
+            report['point_snap_m'] = retained_stream_connector(
+                watersheds.flow_lines[index],
+                report['flow_cells'],
+                first_point,
+                last_point,
+            )
     return assembled, chosen_joins, connectors
 
 

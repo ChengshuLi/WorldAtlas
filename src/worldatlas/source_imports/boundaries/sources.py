@@ -23,7 +23,6 @@ from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.boundaries.assembly import (
     choose_intersection_join,
-    continuous_longitudes,
 )
 from worldatlas.source_imports.boundaries.contours import (
     OceanContourSettings,
@@ -489,9 +488,8 @@ class Sources:
         first, second = specification['intersection']
         # When a river meets a coastline twice, near tells us which
         # of the two meeting points the recipe intends to use.
-        (left, right), _ = continuous_longitudes((lines[first], lines[second]))
         longitude, latitude = choose_intersection_join(
-            left, right, specification['near']
+            lines[first], lines[second], specification['near']
         ).point
         return longitude_in_range(longitude, -180), latitude
 

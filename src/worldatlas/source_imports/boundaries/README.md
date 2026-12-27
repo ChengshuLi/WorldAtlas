@@ -50,7 +50,7 @@ Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4
 
 Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
 
-Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.
+Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler follows the provider's stored positions. On a square A–B–C–D–A, selecting vertices 3 and 4 follows D–A. Selecting 3 and 0 follows D–C–B–A.
 
 To follow a published drainage divide across several basins, put the provider IDs for each side in `basin_groups` on a named line selector.
 
@@ -118,15 +118,17 @@ New geodesic connectors require [explicit approval from Main](../../../../docs/g
 - **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
 - **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
 
+Connector lengths describe the portion retained between the final joins. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
+
 For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
 
 ### Crossing the date line
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns source lines and geodesic connectors before intersecting and trimming them. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
+The constructor aligns source lines and geodesic connectors for trimming. It checks date-line contacts in signed coordinates so that shifting longitudes by 360° cannot close a gap through rounding. It preserves the original signed vertices when saving the line. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
 
-Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
+Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid. This also applies to lines used only to locate a divide intersection.
 
 ## Code and tests
 
