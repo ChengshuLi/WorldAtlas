@@ -36,13 +36,26 @@ class CutFaces(NamedTuple):
     ties: dict[tuple[int, int], int]
 
 
-def polygon_contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
-    """Collect polygon segments on the rectangle.
+def polygon_contacts(
+    parts: np.ndarray, box: shp.Polygon, *, cuts: BaseGeometry | None = None
+) -> Borders:
+    """Collect open polygon contacts along the edges of a tile.
 
     Returns:
         Sorted intervals with one-based polygon IDs.
     """
-    points, ids = shp.get_coordinates(shp.get_exterior_ring(parts), return_index=True)
+    rings = shp.get_exterior_ring(parts)
+    owners = None
+    if cuts is not None:
+        blocked = cuts.intersection(box.boundary)
+        if blocked.length > 0:
+            # Drop isolated point contacts before subtraction. A cut along the
+            # edge can split one ring into several lines with the same owner.
+            blocked = shp.line_merge(blocked)
+            rings, owners = shp.get_parts(
+                shp.difference(rings, blocked), return_index=True
+            )
+    points, ids = shp.get_coordinates(rings, return_index=True)
     a, b = points[:-1], points[1:]
     edges: list[Edge] = []
     for side, position in enumerate(box.bounds):
@@ -51,12 +64,15 @@ def polygon_contacts(parts: np.ndarray, box: shp.Polygon) -> Borders:
             (ids[:-1] == ids[1:]) & (a[:, axis] == position) & (b[:, axis] == position)
         )
         u, v = a[hit, 1 - axis], b[hit, 1 - axis]
+        polygons = ids[:-1][hit]
+        if owners is not None:
+            polygons = owners[polygons]
         edges.append(
             sorted(
                 zip(
                     np.minimum(u, v).tolist(),
                     np.maximum(u, v).tolist(),
-                    (ids[:-1][hit] + 1).tolist(),
+                    (polygons + 1).tolist(),
                     strict=True,
                 )
             )

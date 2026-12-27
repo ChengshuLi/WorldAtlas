@@ -32,6 +32,7 @@ from worldatlas.map_build.physical.land_topology import (
     _coverage,
     _overlaps,
     label_land,
+    polygon_contacts,
 )
 from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.map_build.test_support import physical_mask
@@ -47,6 +48,18 @@ class LandTopologyTests(unittest.TestCase):
             self.grid, self.grid.bounds, shp.STRtree(land)
         ).components(shp.STRtree(water), mask=mask)
         return labels
+
+    def test_cut_blocks_only_the_intervals_it_follows_on_a_tile_edge(self):
+        box = shp.box(0, 0, 10, 10)
+        parts = np.array([shp.box(0, 0, 4, 6), shp.box(0, 7, 4, 10)])
+        # Two blocked intervals in one ring and a point on another ring.
+        cuts = shp.MultiLineString([
+            [(0, 1), (0, 2)], [(0, 3), (0, 5)], [(-1, 8), (1, 8)]
+        ])
+        edges = polygon_contacts(parts, box, cuts=cuts)
+        self.assertEqual(edges.west, [(0, 1, 1), (2, 3, 1), (5, 6, 1), (7, 10, 2)])
+        self.assertEqual(edges.south, [(0, 4, 1)])
+        self.assertEqual(edges.north, [(0, 4, 2)])
 
     def test_mask_preserves_the_island_inside_a_lake_and_the_unsampled_bridge(self):
         west = shp.box(-66, -60, -56, -47)
