@@ -1,5 +1,6 @@
 """Validate the WGS84 GeoJSON used by source imports and map builds."""
 
+import hashlib
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
@@ -8,7 +9,7 @@ from shapely.geometry import shape
 from shapely.geometry.base import BaseGeometry
 from typing_extensions import TypedDict
 
-from worldatlas.shared.files import JSONValue
+from worldatlas.shared.files import JSONValue, Sha256Digest, compact_json_bytes
 
 
 def _coordinate_array(value: JSONValue) -> list[JSONValue] | tuple[JSONValue, ...]:
@@ -73,7 +74,30 @@ class SectionBreaks(TypedDict):
 
     after_edges: list[int]
     connector_m: dict[str, float]
-    sha256: str
+    sha256: Sha256Digest
+
+
+def section_breaks_digest(
+    arguments: Mapping[str, JSONValue],
+    checksums: dict[str, str],
+    geometry: Mapping[str, JSONValue],
+    ends: list[int],
+    lengths: dict[str, float],
+) -> Sha256Digest:
+    """Fingerprint section measurements and the exact inputs they describe.
+
+    Args:
+        arguments: Saved construction arguments.
+        checksums: SHA-256 by calculation source ID.
+        geometry: Imported GeoJSON line.
+        ends: Cumulative edge counts at each join.
+        lengths: Connector lengths in metres by section index.
+
+    Returns:
+        The lowercase hexadecimal SHA-256 used at import and build time.
+    """
+    data = compact_json_bytes([arguments, checksums, geometry, ends, lengths])
+    return hashlib.sha256(data).hexdigest()
 
 
 class Geometry[Kind: str, Coordinates](TypedDict, closed=True):

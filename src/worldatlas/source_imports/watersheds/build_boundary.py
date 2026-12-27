@@ -19,13 +19,13 @@ from pyproj import Transformer, datadir
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position, SectionBreaks
+from worldatlas.geodesy.geojson import Position, SectionBreaks, section_breaks_digest
 from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     longitude_in_range,
 )
-from worldatlas.shared.files import JSONValue, compact_json_bytes
+from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -1129,9 +1129,7 @@ def section_breaks(
         else sum(w['length_m'] for w in connection['waypoints'])
         for index, connection in report['connections'].items()
     }
-    digest = hashlib.sha256(
-        compact_json_bytes([arguments, checksums, geometry, ends, lengths])
-    ).hexdigest()
+    digest = section_breaks_digest(arguments, checksums, geometry, ends, lengths)
     return SectionBreaks(after_edges=ends, connector_m=lengths, sha256=digest)
 
 

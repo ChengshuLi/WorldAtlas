@@ -682,6 +682,33 @@ class StorageTests(unittest.TestCase):
             'SELECT section_breaks FROM atlas.source_features'
         ).fetchone()[0])
 
+    def test_section_fingerprint_survives_jsonb_signed_zero_normalization(self):
+        raw = json.dumps({'type': 'FeatureCollection', 'features': [
+            {'type': 'Feature', 'properties': {}, 'geometry': {
+                'type': 'LineString', 'coordinates': points,
+            }} for points in ([[-1., -0.0], [0., 1.]], [[0., 1.], [-0.0, 2.]])
+        ]}).encode()
+        self.data['edges.geojson'] = raw
+        insert_source(self.db, '__watershed_edges', 'edges.geojson', raw)
+        self.recipe = {
+            'feature_id': 'test-divide',
+            'sources': {'edges': '__watershed_edges'},
+            'lines': {name: {'source': 'edges', 'geojson_feature': i}
+                      for i, name in enumerate(('before', 'after'))},
+            'sections': [{'line': 'before'}, {'line': 'after'}],
+            'joins': [{'near': [0., 1.]}],
+            'start': {'line': 'before', 'vertex': 0},
+            'end': {'line': 'after', 'vertex': 1},
+        }
+        self.store()
+        self.build()
+        geometry, breaks = self.db.execute(
+            'SELECT geometry, section_breaks FROM atlas.source_features'
+        ).fetchone()
+        pins = {'__watershed_edges': hashlib.sha256(raw).hexdigest()}
+        saved = compact_json_bytes([self.recipe, pins, geometry, [1], {}])
+        self.assertEqual(breaks['sha256'], hashlib.sha256(saved).hexdigest())
+
     def test_repeat_and_edit_recipe_preserve_geometry_and_sources(self):
         self.build()
         before = self.row()

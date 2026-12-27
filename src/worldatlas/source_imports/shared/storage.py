@@ -50,7 +50,8 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
 
     Args:
         runtime: Connection factory and snapshot of the recipe used.
-        features: Feature IDs and their constructed geometries.
+        features: Feature IDs, constructed geometries, and optional section breaks.
+            Omitting ``section_breaks`` on reimport clears that feature's saved breaks.
 
     Returns:
         Saved feature IDs in input order.

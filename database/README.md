@@ -79,7 +79,9 @@ Required text uses the [shared nonblank check](../src/worldatlas/shared/README.m
 
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
 
-For a line with multiple sections or connection measurements, the importer also writes `section_breaks` in the same transaction. Each `after_edges` value counts the edges up to a join, skipping the jump between GeoJSON parts at 180°. For example, `[3, 8]` puts the first break after three edges and the next five edges later. `connector_m` records connector lengths by zero-based section number. The SHA-256 covers the recipe arguments, source file checksums, geometry, breaks and lengths. The build freezes these fields with the feature. Review reconstructs the line if the measurements are missing or stale.
+For a watershed boundary with multiple sections, a flow connection or a divide routed through waypoints, the importer writes `section_breaks` in the same transaction as the geometry. Each `after_edges` value counts the edges up to a join, skipping the jump between GeoJSON parts at 180°. For example, `[3, 8]` puts the first break after three edges and the next five edges later. `connector_m` records connector lengths in metres by zero-based section number. The SHA-256 covers the recipe arguments, source file checksums, geometry, breaks and lengths.
+
+The build checks these measurements against the selected recipe, source checksums and geometry before map calculation. This applies to database snapshots, saved selections and resumed runs. If required measurements are missing, invalid or stale, [reimport the affected construction](../src/worldatlas/source_imports/README.md#run-one-construction) and build a fresh selection. Other features omit `section_breaks`.
 
 ### Entities and rules
 

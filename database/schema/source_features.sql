@@ -51,7 +51,8 @@ CREATE TABLE atlas.source_features (
         AND section_breaks ?& ARRAY['after_edges', 'connector_m', 'sha256']
         AND jsonb_typeof(section_breaks->'after_edges') = 'array'
         AND jsonb_typeof(section_breaks->'connector_m') = 'object'
-        AND COALESCE(section_breaks->>'sha256' ~ '^[0-9a-f]{64}$', false)
+        AND jsonb_typeof(section_breaks->'sha256') = 'string'
+        AND section_breaks->>'sha256' ~ '^[0-9a-f]{64}$'
     )),
     CONSTRAINT source_features_geometry_check CHECK (atlas.valid_source_geometry(geometry))
 );
