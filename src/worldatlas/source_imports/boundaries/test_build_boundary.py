@@ -473,6 +473,41 @@ class ConstructionTests(unittest.TestCase):
                             self.assertEqual(report['after_edges'], [cut])
                             self.assertEqual(geometry['coordinates'], walk[:cut + 1] + [[x, 2]])
 
+    def test_a_discarded_tail_cannot_break_a_tie_between_two_crossings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'lines.json'
+            for tail in ([], [[179.75, 0]]):
+                lines = [
+                    [[-178, 0], [-179, 0], [-180, 0], *tail],
+                    [[-179, 0], [-179.5, 1], [-180, 0], [-179, -1]],
+                ]
+                path.write_text(json.dumps({'features': [
+                    {'geometry': {'type': 'LineString', 'coordinates': line}}
+                    for line in lines
+                ]}))
+                geometry, report = construct_boundary(
+                    {'data': path}, line_selections={
+                        name: dict(source='data', geojson_feature=i)
+                        for i, name in enumerate(('a', 'b'))},
+                    start=dict(line='a', vertex=0), end=dict(line='b', vertex=3),
+                    sections=[{'line': 'a'}, {'line': 'b'}], joins=[{'near': [-179.5, 0]}],
+                )
+                self.assertEqual(report['after_edges'], [2])
+                self.assertEqual(geometry['coordinates'], [
+                    [-178, 0], [-179, 0], [-180, 0], [-179, -1],
+                ])
+
+    def test_no_vertex_needs_to_survive_a_float_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            points = [[.1, 0], [179.9, 0], [-179.9, 0], [-.1, 0]]
+            for order in (points, points[::-1]):
+                vertices = reference_vertices(files, recipe, order)
+                geometry, _ = build_fixture(dict(
+                    lines=recipe['lines'], sections=[{'line': 'reference'}],
+                    joins=[], start=vertices[0], end=vertices[-1]), files)
+                self.assertEqual(geometry['coordinates'], order)
+
     def test_date_line_shift_cannot_collapse_distinct_vertices_inside_a_path(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))

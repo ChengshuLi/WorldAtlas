@@ -59,27 +59,47 @@ def exact_point(source: np.ndarray | tuple[float, float], shift: int = 0) -> Exa
         Exact coordinates on the working grid.
     """
     x, y = source
-    return Fraction(x) + shift, Fraction(y)
+    return Fraction(float(x)) + shift, Fraction(float(y))
 
 
 def longitude_copies(
-    point: Sequence[float], *, centre: int = 0, period: float = 360
+    point: Sequence[float], *, period: float = 360
 ) -> tuple[ExactPoint, ...]:
     """Place a geographic hint on a continuous grid and its neighboring turns.
 
     Args:
         point: Longitude and latitude in the grid's angular units.
-        centre: Meridian subtracted from the path in degrees.
         period: One full turn in the raster's units, normally degrees.
 
     Returns:
-        Three equivalent points for a planar distance query. Subtract the
-        centre in the same operation as the turn to preserve nearby hints.
+        Three equivalent points for a planar distance query.
     """
     lon, lat = point
-    x, y = Fraction(lon) - centre, Fraction(lat)
+    x, y = Fraction(lon), Fraction(lat)
     turn = Fraction(period)
     return ((x - turn, y), (x, y), (x + turn, y))
+
+
+def longitudes_near_crop(
+    point: Sequence[float], west: float, east: float
+) -> list[float]:
+    """Select the longitude copies that can be nearest to a projected crop.
+
+    Args:
+        point: WGS84 hint in degrees.
+        west: Western longitude of the native extent in degrees.
+        east: Eastern longitude, possibly beyond the date line.
+
+    Returns:
+        Copies within half a turn of some longitude in the crop.
+    """
+    if east < west:
+        east += 360
+    return [
+        float(x)
+        for x, _ in longitude_copies(longitude_key(point))
+        if west - 180 <= x <= east + 180
+    ]
 
 
 def longitude_shift(first: float, last: float) -> int:
@@ -171,47 +191,17 @@ def align_longitudes(
     raise ValueError('a date-line boundary cannot also cross Greenwich')
 
 
-def planar_coordinates(paths: Sequence[np.ndarray]) -> tuple[np.ndarray, int]:
-    """Place paths on one plane without rounding any source longitude.
+def longitude_key(point: Sequence[float]) -> tuple[float, float]:
+    """Identify equivalent signed coordinates for ordering and comparisons.
 
     Args:
-        paths: Ordered N-by-2 arrays of longitude and latitude in degrees.
-            Each ring, line or isolated point is a separate array.
+        point: WGS84 longitude and latitude in degrees.
 
     Returns:
-        Concatenated coordinates in input order and the meridian subtracted
-        from the aligned longitudes. The input arrays are unchanged.
-
-    Raises:
-        ValueError: No common grid preserves the edges and vertices.
+        A common sort key for both signs of the date line.
     """
-    origin, offsets = align_longitudes([path[:, 0] for path in paths])
-    xy = np.concatenate(paths)
-    x = xy[:, 0]
-    turns = np.concatenate(offsets)
-    # Near the date line, subtracting 180 from eastern longitudes and adding
-    # 180 to western ones keeps both sides exact. Near Greenwich a different
-    # meridian may be needed. Choose once for the whole operation.
-    for centre in (0,) if origin == -180 else (180, 0, 360):
-        shifts = turns - centre
-        moved = x + shifts
-        if np.array_equal(moved - shifts, x):
-            xy[:, 0] = moved
-            return xy, centre
-    raise ValueError('cannot align source vertices exactly on one longitude grid')
-
-
-def signed_longitudes(x: np.ndarray, centre: int) -> np.ndarray:
-    """Restore signed longitudes from a reversible planar operation.
-
-    Args:
-        x: Longitudes relative to the working meridian in degrees.
-        centre: Meridian returned by planar_coordinates.
-
-    Returns:
-        Longitudes in the signed WGS84 range, without a rounded intermediate.
-    """
-    return x + np.where(x > 180 - centre, centre - 360, centre)
+    x, y = point
+    return (-180.0 if x == 180 else x), y
 
 
 def point_on_grid(

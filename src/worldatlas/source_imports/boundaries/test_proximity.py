@@ -5,16 +5,16 @@ from fractions import Fraction
 from itertools import pairwise
 
 import numpy as np
-from shapely.geometry import LineString
 
-from worldatlas.geodesy.wgs84 import exact_point, longitude_copies
-from worldatlas.source_imports.boundaries.proximity import nearest_edge, nearest_line
+from worldatlas.geodesy.wgs84 import longitude_copies
+from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
 
-def exhaustive(xy, point):
+def exhaustive(xy, point, shifts):
     """Project onto every edge and measure the exact residual vector."""
     distances = []
-    for (x, y), (u, v) in pairwise(map(exact_point, xy)):
+    vertices = [(Fraction(x) + int(turn), Fraction(y)) for (x, y), turn in zip(xy, shifts)]
+    for (x, y), (u, v) in pairwise(vertices):
         dx, dy = u - x, v - y
         a, b = point[0] - x, point[1] - y
         denominator = dx**2 + dy**2
@@ -31,11 +31,13 @@ class ProximityTests(unittest.TestCase):
             xy = rng.uniform([-180, -90], [180, 90], (12, 2))
             xy[2] = xy[1]
             for point in longitude_copies(xy[0]) + longitude_copies(xy.mean(axis=0)):
-                self.assertEqual(nearest_edge(xy, point), exhaustive(xy, point))
+                for shifts in (np.zeros(len(xy)), 360 * (xy[:, 0] < 0)):
+                    path = PlanarPath(xy, shifts)
+                    self.assertEqual(path.nearest_edge(point), exhaustive(xy, point, shifts))
 
     def test_only_ties_at_the_minimum_matter(self):
         left, right, middle = [
-            LineString([(x, -1), (x, 1)]) for x in (-1, 1, 0)
+            PlanarPath(np.array([(x, -1), (x, 1)], dtype=float)) for x in (-1, 1, 0)
         ]
         for order in ((left, right, middle), (middle, right, left)):
             self.assertIs(nearest_line(order, longitude_copies((0, 0)), 'line'), middle)
@@ -47,5 +49,5 @@ class ProximityTests(unittest.TestCase):
         self.assertEqual(west + 360, x + 360)
         edge = np.array([[x + 360, -1.], [x + 360, 1.]])
         for lon in (x, west):
-            distance, _ = nearest_edge(edge, longitude_copies((lon, 0))[-1])
+            distance, _ = PlanarPath(edge).nearest_edge(longitude_copies((lon, 0))[-1])
             self.assertEqual(distance, (Fraction(lon) + 360 - Fraction(x + 360))**2)

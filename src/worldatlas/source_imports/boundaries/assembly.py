@@ -17,11 +17,11 @@ from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
+from worldatlas.geodesy.topology import continuous_line, topology_paths
 from worldatlas.geodesy.wgs84 import (
     ExactPoint,
     LongitudeOrigin,
     align_longitudes,
-    exact_point,
     fits_signed_grid,
     geodesic,
     geodesic_distance,
@@ -29,13 +29,12 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_length,
     longitude_copies,
     longitude_in_range,
-    longitude_offsets,
+    longitude_key,
     longitude_shift,
-    planar_coordinates,
     point_on_grid,
     signed_path,
 )
-from worldatlas.source_imports.boundaries.proximity import nearest_edge, nearest_line
+from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
 if TYPE_CHECKING:
     from worldatlas.source_imports.watersheds.boundary import Divide
@@ -150,7 +149,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
                 for i, hit in zip(indices, hits, strict=True)
                 for point in _join_candidate_points(hit)
             ]
-    elif first.offsets.size:
+    elif first.offsets is not None:
         candidates = _grid_contacts(first, second)
     else:
         hit = left.intersection(cast(LineString, right))
@@ -161,7 +160,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
         candidates,
         key=lambda join: (
             geodesic_distance(join.point, near),
-            join.point,
+            longitude_key(join.point),
             tuple(p for _, p in join.positions),
         ),
         default=None,
@@ -384,21 +383,6 @@ def _edge_position(
     return _LinePosition(i, (point[axis] - a[axis]) / (b[axis] - a[axis]))
 
 
-def _line_position(xy: np.ndarray, point: tuple[float, float]) -> _LinePosition:
-    """Locate a GEOS contact without a source edge ID.
-
-    Args:
-        xy: N-by-2 array of aligned vertices.
-        point: Join on that grid.
-
-    Returns:
-        The vertex or position along the nearest edge.
-    """
-    contact = exact_point(point)
-    _, i = nearest_edge(xy, contact)
-    return _edge_position(i, exact_point(xy[i]), exact_point(xy[i + 1]), contact)
-
-
 def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
     """Align a route once for intersections and cuts.
 
@@ -444,18 +428,15 @@ class Section:
     arc_through: Sequence[float] | None = None
     waypoints: Waypoints | None = None
     connector_start: int | None = None
-    offsets: np.ndarray = field(default_factory=lambda: np.empty(0, dtype=np.int64))
+    offsets: np.ndarray | None = None
 
-    def aligned_coordinates(self) -> np.ndarray:
-        """Align a copy of the source line for planar operations.
+    def coordinates(self) -> PlanarPath:
+        """Pair a source line with the shifts chosen for the route.
 
         Returns:
-            N-by-2 working coordinates in degrees.
+            Original coordinates and any offsets in degrees.
         """
-        xy = get_coordinates(cast(LineString, self.path))
-        if self.offsets.size:
-            xy[:, 0] += self.offsets
-        return xy
+        return PlanarPath(get_coordinates(cast(LineString, self.path)), self.offsets)
 
 
 def _edge_contacts(
@@ -492,25 +473,20 @@ def _edge_contacts(
 
 
 def _candidate_vertices(
-    xy: np.ndarray,
-    shifts: np.ndarray,
+    path: PlanarPath,
     edges: np.ndarray,
 ) -> dict[int, ExactPoint]:
     """Convert each candidate vertex once, even along a long shared edge.
 
     Args:
-        xy: N-by-2 array of source vertices.
-        shifts: Whole turns in degrees for those vertices.
+        path: Original vertices and their offsets.
         edges: Indices of edges selected by the spatial index.
 
     Returns:
         Exact working points keyed by source vertex index.
     """
     indices = set(edges.tolist())
-    return {
-        i: exact_point(xy[i], int(shifts[i]))
-        for i in indices | {j + 1 for j in indices}
-    }
+    return {i: path.point(i) for i in indices | {j + 1 for j in indices}}
 
 
 def _grid_contacts(
@@ -527,24 +503,25 @@ def _grid_contacts(
         floats are used only to prune disjoint bounding boxes.
     """
     left = cast(LineString, first.path)
-    source = get_coordinates(left)
-    aligned = first.aligned_coordinates()
+    source = first.coordinates()
+    aligned = source.aligned()
     tree = STRtree(_line_edges(aligned[:-1], aligned[1:]))
     if isinstance(second, Section):
         right = cast(LineString, second.path)
-        other = get_coordinates(right)
-        shifts = second.offsets
-        xy = second.aligned_coordinates()
+        other = second.coordinates()
+        xy = other.aligned()
         queries = _line_edges(xy[:-1], xy[1:])
     else:
         right = None
         point = point_on_grid(second, LineString(aligned), 0)
         queries = np.array([Point(point)])
-        other = np.array([second, second])
-        shifts = np.full(2, longitude_shift(point[0], second[0]))
+        other = PlanarPath(
+            np.asarray([second, second], dtype=float),
+            np.full(2, longitude_shift(point[0], second[0])),
+        )
     rows, columns = tree.query(queries)
-    first_points = _candidate_vertices(source, first.offsets, columns)
-    second_points = _candidate_vertices(other, shifts, rows)
+    first_points = _candidate_vertices(source, columns)
+    second_points = _candidate_vertices(other, rows)
     for j, i in zip(rows.tolist(), columns.tolist(), strict=True):
         a, b = first_points[i], first_points[i + 1]
         c, d = second_points[j], second_points[j + 1]
@@ -569,7 +546,7 @@ def covers_point(section: Section, join: Join, origin: LongitudeOrigin) -> bool:
         Whether the source passes through the endpoint.
     """
     point = join.point
-    if section.offsets.size:
+    if section.offsets is not None:
         hit = min(
             _grid_contacts(section, point),
             key=lambda h: h.positions[0][1],
@@ -614,21 +591,22 @@ def _trim_line(
         ValueError: The cut is empty or the arc hint is ambiguous.
     """
     source = cast(LineString, section.path)
-    xy = section.aligned_coordinates()
-    line = LineString(xy) if section.offsets.size else source
+    path = section.coordinates()
+    xy = path.aligned()
+    line = LineString(xy) if section.offsets is not None else source
 
     start_point = point_on_grid(first.point, line, origin)
     end_point = point_on_grid(last.point, line, origin)
     through = section.arc_through
-    path, cuts, centre = xy, (start_point, end_point), 0
-    if through is not None and section.offsets.size:
-        plane, centre = planar_coordinates(
-            [get_coordinates(source), np.array([first.point]), np.array([last.point])]
-        )
-        path = plane[:-2]
-        cuts = (tuple(plane[-2]), tuple(plane[-1]))
+    shifts = np.array(
+        [
+            longitude_shift(start_point[0], first.point[0]),
+            longitude_shift(end_point[0], last.point[0]),
+        ]
+    )
+    cuts = PlanarPath(np.asarray([first.point, last.point], dtype=float), shifts)
 
-    def position(join: Join, point: tuple[float, float]) -> _LinePosition:
+    def position(join: Join, point: ExactPoint) -> _LinePosition:
         """Locate a cut on the same plane as the section.
 
         Args:
@@ -643,27 +621,51 @@ def _trim_line(
         for original, cut in join.positions:
             if original is source:
                 return cut
-        return _line_position(path, point)
+        _, i = path.nearest_edge(point)
+        return _edge_position(i, path.point(i), path.point(i + 1), point)
 
-    start = position(first, cuts[0])
-    end = position(last, cuts[1])
+    start = position(first, cuts.point(0))
+    end = position(last, cuts.point(1))
     low, high = sorted((start, end))
     # Include only vertices strictly between the two exact join points.
     left = low.vertex + 1
     right = high.vertex + int(bool(high.fraction))
     indices = np.arange(left, right)
     if through is not None:
-        if not LineString(path).is_ring or start == end:
+        ring = (
+            LineString(topology_paths([path.xy]).paths[0])
+            if section.offsets is not None
+            else source
+        )
+        if not ring.is_ring or start == end:
             raise ValueError('arc_through requires two distinct points on a ring')
         # Both arcs share the same cuts, including off-vertex intersections.
-        lo, hi = cuts if start < end else cuts[::-1]
+        lo, hi = (0, 1) if start < end else (1, 0)
         around = np.concatenate((np.arange(right, len(xy)), np.arange(1, left)))
-        direct = LineString(np.vstack((lo, path[left:right], hi)))
-        other = LineString(np.vstack((hi, path[around], lo)))
+
+        def arc_path(a: int, interior: np.ndarray, b: int) -> PlanarPath:
+            """Bracket the interior source vertices with both cuts.
+
+            Args:
+                a: Starting cut index.
+                interior: Source indices between the cuts, in ring order.
+                b: Ending cut index.
+
+            Returns:
+                Arc on the same grid as the source.
+            """
+            vertices = np.vstack((cuts.xy[a], path.xy[interior], cuts.xy[b]))
+            offsets = (
+                path.offsets[interior]
+                if path.offsets is not None
+                else np.zeros(len(interior), dtype=int)
+            )
+            return PlanarPath(vertices, np.r_[shifts[a], offsets, shifts[b]])
+
+        direct = arc_path(lo, indices, hi)
+        other = arc_path(hi, around, lo)
         arc = nearest_line(
-            (direct, other),
-            longitude_copies(through, centre=centre),
-            'arc for arc_through',
+            (direct, other), longitude_copies(through), 'arc for arc_through'
         )
         if arc is other:
             indices = around[::-1]
@@ -675,7 +677,7 @@ def _trim_line(
         return [start_point, *map(tuple, xy[indices]), end_point], start, end
     # Slice the original vertices directly. A shifted float cannot reliably
     # be converted back to the source longitude by subtracting 360.
-    raw = get_coordinates(source)[indices]
+    raw = path.xy[indices]
     signed = [first.point, *map(tuple, raw), last.point]
     aligned = [start_point, *map(tuple, xy[indices]), end_point]
     return signed_path(signed, aligned), start, end
@@ -777,12 +779,7 @@ def assemble_boundary_line(
         count += len(retained)
 
     values = np.concatenate(coordinates)
-    working = values
-    if longitude_origin == 0:
-        working, _ = planar_coordinates([values])
-    elif longitude_offsets(values[:, 0]).any():
-        raise ValueError('assembled boundary is not a continuous WGS84 line')
-    line = LineString(working)
+    values, line = continuous_line(values, longitude_origin)
     if (
         not line.is_simple
         or not line.is_valid

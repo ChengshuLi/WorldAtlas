@@ -16,6 +16,7 @@ from worldatlas.source_imports.boundaries.sources import (
     SourceLine,
     Sources,
     _select_vector_line,
+    _shared_basin_edge,
 )
 from worldatlas.source_imports.vector.features import read_provider_geometries
 
@@ -383,8 +384,25 @@ class SourceGeometryTests(unittest.TestCase):
 
         # Neither side of Greenwich can shift without losing a digit.
         ring = [[10.1, 0], [179, 0], [-10.1, 0], [-10.1, 1], [179, 1], [10.1, 1], [10.1, 0]]
-        with self.assertRaisesRegex(ValueError, 'align source vertices exactly'):
-            _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
+        for order in (ring, ring[::-1]):
+            line = _select_vector_line(dict(type='Polygon', coordinates=[order]), dict(exterior=True))
+            self.assertEqual(list(map(list, line.coords)), order)
+
+    def test_wide_basins_keep_only_the_original_shared_vertices(self):
+        # The detached part introduces longitudes inside the shared span.
+        # Its temporary subdivisions must not appear in the result.
+        common = [[.1, 0.], [180., 2.], [-.1, 4.]]
+        lower = common + [[-.1, 1.], [180., -1.], [.1, -1.], common[0]]
+        upper = common + [[-.1, 5.], [180., 5.], [.1, 3.], common[0]]
+        for order in (1, -1):
+            detached = [[1, 6], [2, 6], [2, 7], [1, 7], [1, 6]]
+            shapes = {
+                '0': dict(type='MultiPolygon', coordinates=[[lower[::order]], [detached]]),
+                '1': dict(type='Polygon', coordinates=[upper[::order]]),
+            }
+            for groups in (([0], [1]), ([1], [0])):
+                line = _shared_basin_edge(shapes, groups)
+                self.assertIn(list(map(list, line.coords)), [common, common[::-1]])
 
     def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):
         path = self.root / 'basins.geojson'

@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
+from pyproj import Transformer
 from shapely.geometry import LineString
 
 from worldatlas.source_imports.boundaries import contours
@@ -34,6 +35,29 @@ class ElevationTests(unittest.TestCase):
             self.assertAlmostEqual(line.centroid.x, -179, places=6)
         with self.assertRaisesRegex(ValueError, 'unique contour'):
             contours.trace_elevation_contour(grid, 5, (-178, 0), None)
+
+    def test_projected_crops_choose_the_same_contour_from_either_side(self):
+        cells = np.tile([2., 8., 8., 2.], (4, 1))
+        for code in (3857, 3395):
+            east, _ = Transformer.from_crs(4326, code, always_xy=True).transform(180, 0)
+            step = east / 180
+            for sign in (-1, 1):
+                origin = -east if sign == -1 else east - 4 * step
+                grid = TerrainGrid(cells, (origin, step, 0, 2 * step, 0, -step), f'EPSG:{code}')
+                for lon in (-180, -179.9, 179.9, 180):
+                    with self.subTest(code=code, side=sign, lon=lon):
+                        line = contours.trace_elevation_contour(grid, 5, (lon, 0), None)
+                        self.assertAlmostEqual(line.centroid.x, sign * 179, places=6)
+
+    def test_projected_world_grid_compares_candidates_at_both_edges(self):
+        east, _ = Transformer.from_crs(4326, 3857, always_xy=True).transform(180, 0)
+        step = east / 180
+        cells = np.full((4, 360), 8.)
+        cells[:, :3] = cells[:, -1:] = 2.
+        grid = TerrainGrid(cells, (-east, step, 0, 2 * step, 0, -step), 'EPSG:3857')
+        for lon in (-180, 180, -179.9, 179.9):
+            line = contours.trace_elevation_contour(grid, 5, (lon, 0), None)
+            self.assertAlmostEqual(line.centroid.x, 179, places=6)
 
     def test_signed_hint_selects_the_western_peak_on_a_projected_grid(self):
         cells = np.zeros((7, 11))
@@ -233,4 +257,5 @@ class OceanTests(unittest.TestCase):
         result = assemble_boundary_line(
             [Section(line)], [], Join((180, 1)), Join((181, 2)), 0,
         ).geometry
-        self.assertEqual(result, {'type': 'LineString', 'coordinates': [[180, 1], [-179, 2]]})
+        # Only the western span remains, so its endpoint belongs on the west.
+        self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})

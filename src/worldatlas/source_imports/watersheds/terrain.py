@@ -193,8 +193,13 @@ class TerrainGrid:
     native_origin: tuple[float, float, float, float, float, float] | None = None
     window_offset: tuple[int, int] = (0, 0)
 
-    def geographic_bounds(self) -> tuple[float, float, float, float]:
+    def geographic_bounds(
+        self, *, force_over: bool = False
+    ) -> tuple[float, float, float, float]:
         """Project the crop edges to WGS84.
+
+        Args:
+            force_over: Retain the native longitude turn for projected hint queries.
 
         Returns:
             West, south, east, and north in degrees.
@@ -204,7 +209,9 @@ class TerrainGrid:
         right, bottom = self.cell_coordinates(height, width, center=False)
         # Project points along the edges as well as the corners because the
         # edges of a projected raster can curve in longitude and latitude.
-        return Transformer.from_crs(self.crs, 4326, always_xy=True).transform_bounds(
+        return Transformer.from_crs(
+            self.crs, 4326, always_xy=True, force_over=force_over
+        ).transform_bounds(
             float(left),
             float(bottom),
             float(right),

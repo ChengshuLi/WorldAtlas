@@ -20,9 +20,10 @@ from worldatlas.geodesy.wgs84 import (
     LongitudeOrigin,
     exact_point,
     longitude_copies,
+    longitudes_near_crop,
 )
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_imports.boundaries.proximity import nearest_line
+from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     wrap_array_as_raster,
@@ -64,8 +65,13 @@ def _nearest_contour(
     vectors = ogr.GetDriverByName('Memory').CreateDataSource('')
     layer = vectors.CreateLayer('contours', geom_type=ogr.wkbLineString)
     gdal.ContourGenerateEx(band, layer, options)
-    contours = (LineString(feature.GetGeometryRef().GetPoints()) for feature in layer)
-    return nearest_line(contours, hint, f'contour at {level:g} {unit}'.rstrip())
+    contours = (
+        PlanarPath(np.asarray(feature.GetGeometryRef().GetPoints()))
+        for feature in layer
+    )
+    return LineString(
+        nearest_line(contours, hint, f'contour at {level:g} {unit}'.rstrip()).xy
+    )
 
 
 def trace_elevation_contour(
@@ -94,15 +100,22 @@ def trace_elevation_contour(
         heights = gaussian_filter(heights, smoothing_sigma_cells)
     raster = wrap_array_as_raster(heights, grid)
     crs = CRS.from_user_input(grid.crs)
-    from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True)
-    native = from_wgs84.transform(*near, errcheck=True)
+    to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
+    from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True, force_over=True)
     if crs.is_geographic:
+        native = from_wgs84.transform(*near, errcheck=True)
         period = math.tau / crs.axis_info[0].unit_conversion_factor
         hint = longitude_copies(native, period=period)
     else:
-        hint = (exact_point(native),)
+        # A turn is angular, never a fixed number of metres. Project the
+        # copies that can lie within half a turn of the crop. A global
+        # raster can have candidates on both sides of the projection seam.
+        west, _, east, _ = grid.geographic_bounds(force_over=True)
+        hint = tuple(
+            exact_point(from_wgs84.transform(x, near[1], errcheck=True))
+            for x in longitudes_near_crop(near, west, east)
+        )
     contour = _nearest_contour(raster, elevation_m, hint, unit='m')
-    to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
     x, y = contour.xy
     longitude, latitude = to_wgs84.transform(x, y, errcheck=True)
     return LineString(zip(longitude, latitude, strict=True))

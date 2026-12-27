@@ -2,10 +2,9 @@
 
 from collections.abc import Iterable, Sequence
 from fractions import Fraction
+from typing import NamedTuple
 
 import numpy as np
-from shapely import get_coordinates
-from shapely.geometry import LineString
 
 from worldatlas.geodesy.wgs84 import ExactPoint, exact_point
 
@@ -32,46 +31,75 @@ def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fracti
     return (x * dy - y * dx) ** 2 / length
 
 
-def nearest_edge(xy: np.ndarray, point: ExactPoint) -> tuple[Fraction, int]:
-    """Locate the closest edge, breaking exact ties in source order.
+class PlanarPath(NamedTuple):
+    """Keep original vertices and whole-turn offsets for a planar query."""
 
-    Args:
-        xy: N-by-2 vertices of a line in native units.
-        point: Exact query point in the same coordinates.
+    xy: np.ndarray
+    offsets: np.ndarray | None = None
 
-    Returns:
-        Squared distance and the zero-based index of the edge's first vertex.
-    """
-    # The closest vertex bounds the distance from above. A segment can
-    # only win if its bounding box reaches that distance.
-    q = np.asarray(point, dtype=float)
-    i = int(((xy - q) ** 2).sum(axis=1).argmin())
-    x, y = exact_point(xy[i])
-    limit = (x - point[0]) ** 2 + (y - point[1]) ** 2
+    def point(self, i: int) -> ExactPoint:
+        """Read one point without rounding the longitude shift.
 
-    # Round outwards at each operation. A close call only adds a candidate.
-    # Exact segment distances below decide all winners and ties.
-    a, b = xy[:-1], xy[1:]
-    left = np.minimum(a, b) - np.nextafter(q, np.inf)
-    right = np.nextafter(q, -np.inf) - np.maximum(a, b)
-    delta = np.nextafter(np.maximum(np.maximum(left, right), 0), 0)
-    squares = np.nextafter(delta**2, 0)
-    lower = np.nextafter(squares.sum(axis=1), 0)
-    candidates = np.flatnonzero(lower <= float(limit))
-    return min(
-        (_squared_distance(exact_point(a[k]), exact_point(b[k]), point), int(k))
-        for k in candidates
-    )
+        Args:
+            i: Source vertex index.
+
+        Returns:
+            Exact point on the working grid.
+        """
+        return exact_point(
+            self.xy[i], 0 if self.offsets is None else int(self.offsets[i])
+        )
+
+    def aligned(self) -> np.ndarray:
+        """Place vertices on the working grid for bounding-box searches.
+
+        Returns:
+            N-by-2 coordinates in native units, possibly rounded.
+        """
+        if self.offsets is None:
+            return self.xy
+        return np.column_stack((self.xy[:, 0] + self.offsets, self.xy[:, 1]))
+
+    def nearest_edge(self, point: ExactPoint) -> tuple[Fraction, int]:
+        """Locate the closest edge, breaking exact ties in source order.
+
+        Args:
+            point: Exact query point in working coordinates.
+
+        Returns:
+            Squared distance and the zero-based index of the edge's first vertex.
+        """
+        xy = self.aligned()
+        # The closest vertex bounds the distance from above. A segment can
+        # only win if its bounding box reaches that distance.
+        q = np.asarray(point, dtype=float)
+        i = int(((xy - q) ** 2).sum(axis=1).argmin())
+        x, y = self.point(i)
+        limit = (x - point[0]) ** 2 + (y - point[1]) ** 2
+
+        # Round outwards at each operation. A close call only adds a candidate.
+        # Exact segment distances below decide all winners and ties.
+        a, b = xy[:-1], xy[1:]
+        left = np.nextafter(np.minimum(a, b), -np.inf) - np.nextafter(q, np.inf)
+        right = np.nextafter(q, -np.inf) - np.nextafter(np.maximum(a, b), np.inf)
+        delta = np.nextafter(np.maximum(np.maximum(left, right), 0), 0)
+        squares = np.nextafter(delta**2, 0)
+        lower = np.nextafter(squares.sum(axis=1), 0)
+        candidates = np.flatnonzero(lower <= float(limit))
+        return min(
+            (_squared_distance(self.point(k), self.point(k + 1), point), k)
+            for k in candidates.tolist()
+        )
 
 
 def nearest_line(
-    lines: Iterable[LineString], hints: Sequence[ExactPoint], description: str
-) -> LineString:
+    lines: Iterable[PlanarPath], hints: Sequence[ExactPoint], description: str
+) -> PlanarPath:
     """Select one closest path without relying on source order.
 
     Args:
         lines: Arcs or contours in one continuous coordinate system.
-        hints: Equivalent geographic points or a single projected point.
+        hints: Equivalent hint positions in the same units as the paths.
         description: Name of the requested path for recipe errors.
 
     Returns:
@@ -84,16 +112,19 @@ def nearest_line(
     winner = None
     tied = False
     for line in lines:
-        west, south, east, north = line.bounds
+        xy = line.aligned()
+        west, south = map(Fraction, np.nextafter(xy.min(axis=0), -np.inf))
+        east, north = map(Fraction, np.nextafter(xy.max(axis=0), np.inf))
         # Try the closest copy first. The bounding box can then discard
-        # distant copies and whole contours before reading their vertices.
-        for point in sorted(hints, key=lambda p: abs(float(p[0]) - (west + east) / 2)):
+        # distant copies and whole contours before inspecting individual segments.
+        centre = float(west + east) / 2
+        for point in sorted(hints, key=lambda p: abs(float(p[0]) - centre)):
             x, y = point
-            dx = max(Fraction(west) - x, x - Fraction(east), 0)
-            dy = max(Fraction(south) - y, y - Fraction(north), 0)
+            dx = max(west - x, x - east, 0)
+            dy = max(south - y, y - north, 0)
             if best is not None and dx * dx + dy * dy > best:
                 continue
-            distance, _ = nearest_edge(get_coordinates(line), point)
+            distance, _ = line.nearest_edge(point)
             if best is None or distance < best:
                 best, winner, tied = distance, line, False
             elif distance == best and line is not winner:

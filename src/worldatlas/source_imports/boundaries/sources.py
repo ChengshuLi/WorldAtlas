@@ -17,18 +17,16 @@ from shapely import (
     get_parts,
     get_rings,
     line_merge,
-    set_coordinates,
     union_all,
 )
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
+from worldatlas.geodesy.topology import Topology, topology_paths
 from worldatlas.geodesy.wgs84 import (
     fits_signed_grid,
     longitude_in_range,
-    planar_coordinates,
-    signed_longitudes,
 )
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
@@ -182,26 +180,44 @@ type GridReference = Position | SourcePoint
 
 def _aligned_polygons(
     polygons: list[Polygon | MultiPolygon],
-) -> tuple[list[Polygon | MultiPolygon], int]:
+) -> tuple[list[Polygon | MultiPolygon], Topology]:
     """Place all shells and holes on a common grid before planar operations.
 
     Args:
         polygons: Provider shapes with validated WGS84 coordinates.
 
     Returns:
-        Aligned shapes and the longitude of the working grid's centre.
+        Validated shapes and the source vertices for shared boundaries.
 
     Raises:
-        ValueError: The shapes cannot be placed exactly or are invalid.
+        ValueError: The shapes cannot share a grid or are invalid.
     """
-    centre = 0
+    topology = Topology([])
     if not all(map(fits_signed_grid, polygons)):
         rings = get_rings(get_parts(polygons))
-        xy, centre = planar_coordinates([get_coordinates(ring) for ring in rings])
-        polygons = list(set_coordinates(polygons, xy))
+        topology = topology_paths([get_coordinates(ring) for ring in rings])
+        paths = iter(topology.paths)
+
+        def rebuild(polygon: Polygon) -> Polygon:
+            """Reassemble one shell and its holes in provider order.
+
+            Args:
+                polygon: Original provider part.
+
+            Returns:
+                Polygon on the shared plane.
+            """
+            return Polygon(next(paths), [next(paths) for _ in polygon.interiors])
+
+        polygons = [
+            rebuild(p)
+            if isinstance(p, Polygon)
+            else MultiPolygon([rebuild(part) for part in p.geoms])
+            for p in polygons
+        ]
     if not all(p.is_valid for p in polygons):
         raise ValueError('expected valid geometry')
-    return polygons, centre
+    return polygons, topology
 
 
 def _polygon_ring_arc(
@@ -247,8 +263,7 @@ def _polygon_ring_arc(
     )
     aligned = line
     if not fits_signed_grid(line):
-        xy, _ = planar_coordinates([get_coordinates(line)])
-        aligned = LineString(xy)
+        aligned = LineString(topology_paths([get_coordinates(line)]).paths[0])
     if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
     return line
@@ -325,7 +340,7 @@ def _shared_basin_edge(
                     'basin groups require Polygon or MultiPolygon features'
                 )
             polygons.append(shape)
-    aligned, centre = _aligned_polygons(polygons)
+    aligned, topology = _aligned_polygons(polygons)
     split = len(groups[0])
     first, second = union_all(aligned[:split]), union_all(aligned[split:])
     shared = first.intersection(second)
@@ -334,9 +349,7 @@ def _shared_basin_edge(
     edge = line_merge(shared)
     if not isinstance(edge, LineString):
         raise ValueError('basin groups must share one continuous, unbranched line')
-    xy = get_coordinates(edge)
-    xy[:, 0] = signed_longitudes(xy[:, 0], centre)
-    return LineString(xy)
+    return topology.source_line(edge)
 
 
 def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:

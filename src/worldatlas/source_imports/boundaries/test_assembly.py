@@ -290,7 +290,7 @@ class AssemblyTests(unittest.TestCase):
                         section.arc_through = (float(np.nextafter(seam, 0.)), hint_y)
                         line = assemble_boundary_line(*args)
                         self.assertEqual(line.geometry['coordinates'],
-                                         [list(start), [sign * x, y], list(end)])
+                                         [[seam, start[1]], [sign * x, y], [seam, end[1]]])
 
     def test_shifted_validation_preserves_a_near_miss_and_rejects_a_crossing(self):
         for sign in (-1, 1):

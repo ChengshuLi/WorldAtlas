@@ -36,7 +36,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
 
-A join hint selects the nearest crossing. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
+A join hint selects the nearest crossing. Equal distances are resolved in longitude then latitude order, treating both signs of 180° as −180° for comparison. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
 
 ### Source lines and vertices
 
@@ -126,9 +126,9 @@ For `via` points, the constructor recalculates and reports the attachment points
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The [shared longitude helpers](../../geodesy/README.md#work-with-distances-and-paths) align source lines, polygon arcs and basin groups before planar operations. Polygon shells and holes, both arcs of a ring and the finished boundary each use a reversible plane for topology checks. If no supported plane can retain all the vertices used in an operation, the import stops before rounding can create or erase a contact.
+The [shared longitude helpers](../../geodesy/README.md#work-with-distances-and-paths) keep the original vertices and record whole turns separately. The assembler uses temporary coordinates to check ring and line topology. Basin overlays recover shared vertices by looking them up in the source. A crossing that was trimmed away cannot determine the sign of a retained endpoint on 180°.
 
-For `arc_through` and contour `near` hints, the closest path must be unique. The importer converts the hint to the grid’s native units. Geographic grids use [neighboring longitude copies](../../geodesy/README.md#work-with-distances-and-paths) of the hint. Projected grids use one point. Bounding boxes narrow the search. Exact squared distances to the remaining segments decide which path wins, including ties on sloping edges.
+For `arc_through` and contour `near` hints, the closest path must be unique. The importer compares distances in the grid’s native units. Geographic grids use neighboring copies of the hint. For a projected crop near 180° W, the importer can project a hint at 179.9° E as −180.1° so it stays beside the crop. A world grid can have candidates on both sides. Bounding boxes narrow the search. Exact squared distances to the remaining segments decide which path wins, including ties on sloping edges.
 
 On the date-line grid a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and integer offsets. Each contact retains its position along both edges so trimming can distinguish even very close cuts. The assembler records each join’s vertex index as it appends the sections. These indices supply both the reported joins and the saved `after_edges`.
 
