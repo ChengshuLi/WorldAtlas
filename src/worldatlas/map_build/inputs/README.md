@@ -4,7 +4,7 @@ The builder saves `input-selection.json` before calculating the map. It records 
 
 ## Use
 
-A fresh build freezes the selected parents and their ancestors. Resuming reads the saved selection, so later database edits cannot change its contents. See [build options](../README.md#use) to choose parents or reuse a selection, and [restore inputs](../../map_releases/README.md#restore-inputs) for older formats.
+When reading from Neon, the builder freezes the requested parent divisions and their ancestors, or all divisions if none are specified. With `--selection`, it saves the entire supplied selection even if `--divide` limits which divisions run. Resume reads the run’s saved selection. See [build options](../README.md#use) to choose parents or reuse a selection, and [restore inputs](../../map_releases/README.md#restore-inputs) for older formats.
 
 ## How it works
 
@@ -25,7 +25,7 @@ Before calculation, the builder validates geometry, rule links and map codes. Di
 
 [`selection_types.py`](selection_types.py) defines the saved records. [`releases.py`](releases.py) looks up and caches the files for `worldatlas-compare`.
 
-[`configuration.py`](configuration.py) defines what the build and physical requests accept. The loaders check the JSON fields and types before passing settings to the build. File checksums are verified when files are opened.
+[`configuration.py`](configuration.py) defines what the build and physical requests accept. The loaders check the JSON fields and types before passing settings to the build. See [SourceCache](../../source_assets/README.md#how-it-works) for source file verification.
 
 `test_selection.py` uses disposable PostgreSQL to check concurrent edits, saved replay and missing selections. Source-import integration tests also exercise the real geography queries against newly imported records.
 
