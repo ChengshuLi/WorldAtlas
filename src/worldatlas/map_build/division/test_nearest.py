@@ -8,7 +8,6 @@ from tempfile import TemporaryDirectory
 import numpy as np
 from pyproj import Geod
 
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer
 from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, open_grid
@@ -27,7 +26,6 @@ class StrictNearest(unittest.TestCase):
             longitudes=np.asarray(longitude, dtype=float),
             owner_entity_ids=np.asarray(owners, dtype=np.uint32),
         )
-        centers["unit_sphere_points"] = unit_sphere(centers["latitudes"], centers["longitudes"])
         order = list(dict.fromkeys(owners))
         return centers, order, nearest.build_owner_shore_indexes(centers, order)
 

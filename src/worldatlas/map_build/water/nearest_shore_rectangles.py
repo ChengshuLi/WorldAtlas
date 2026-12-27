@@ -4,19 +4,17 @@ Prove when one owner is nearest throughout a rectangle. For cells where that
 test leaves the owner unresolved, search at each cell centre.
 """
 
-import math
 from dataclasses import dataclass
 from typing import NamedTuple
 
 import numpy as np
 from numba import njit
 
-from worldatlas.geodesy.wgs84 import MAX_RADIUS, MIN_RADIUS, unit_sphere
-from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
+from worldatlas.geodesy.wgs84 import MAX_RADIUS, earth_centered_points
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.water import shore_distance
-from worldatlas.map_build.water.shore_distance import ShoreDistanceBounds, ShoreIndexes
+from worldatlas.map_build.water.shore_distance import ShoreIndexes
 
 
 @njit(cache=True)
@@ -88,83 +86,6 @@ def count_selected_cells(
     )
 
 
-@njit(cache=True)
-def _exact_distances_could_prove_owner(
-    lower_bounds_by_owner: np.ndarray,
-    candidate_owner_columns: np.ndarray,
-    candidate_upper_bounds: np.ndarray,
-    rectangle_radii: np.ndarray,
-) -> np.ndarray:
-    """Check whether exact distances could prove one owner for a rectangle.
-
-    A cell can be up to one radius farther from the candidate's shore and
-    one radius closer to a competitor's shore than the rectangle's centre is.
-    To prove one owner using the centre, the gap must therefore exceed twice
-    the radius.
-
-    If the lookup finds no shore within its cutoff, it returns the cutoff
-    as a lower bound. Scaling that cutoff gives an estimate for this test
-    and can send a rectangle to splitting sooner. The assignment itself
-    uses the measured distance bounds.
-
-    Args:
-        lower_bounds_by_owner: (rectangles, owners) array of lower distance
-            bounds in metres from each centre to each owner's shore.
-        candidate_owner_columns: One column index per rectangle, for the owner
-            with the smallest lower bound at its centre.
-        candidate_upper_bounds: Measured upper distance bound in metres for
-            each rectangle's candidate owner.
-        rectangle_radii: One radius in metres per rectangle.
-
-    Returns:
-        One Boolean per rectangle, true when exact distances might establish
-        a single owner. The caller still has to measure those distances.
-    """
-    can_prove_owner = np.zeros(len(lower_bounds_by_owner), dtype=np.bool_)
-    for rectangle_index in range(len(lower_bounds_by_owner)):
-        smallest_upper = second_smallest_upper = np.inf
-        smallest_upper_owner_column = -1
-        for owner_column in range(lower_bounds_by_owner.shape[1]):
-            lower_bound = lower_bounds_by_owner[rectangle_index, owner_column]
-            # Scale the spherical distance estimate to WGS84. Near opposite
-            # points, use the bound for half a turn.
-            owner_upper_bound = (
-                MAX_RADIUS / MIN_RADIUS * (lower_bound + DISTANCE_BOUND_ROUNDING_METRES)
-                + 0.01
-                if lower_bound < MIN_RADIUS * 1.98
-                else math.pi * MAX_RADIUS + 0.01
-            )
-            if owner_column == candidate_owner_columns[rectangle_index]:
-                owner_upper_bound = min(
-                    owner_upper_bound, candidate_upper_bounds[rectangle_index]
-                )
-            if owner_upper_bound < smallest_upper:
-                second_smallest_upper, smallest_upper = (
-                    smallest_upper,
-                    owner_upper_bound,
-                )
-                smallest_upper_owner_column = owner_column
-            elif owner_upper_bound < second_smallest_upper:
-                second_smallest_upper = owner_upper_bound
-
-        # Compare each entity against the smallest upper bound among its rivals.
-        # Use the second-smallest bound when the smallest is the entity's own.
-        required_gap = 2 * rectangle_radii[rectangle_index]
-        for owner_column in range(lower_bounds_by_owner.shape[1]):
-            rival_upper_bound = (
-                second_smallest_upper
-                if owner_column == smallest_upper_owner_column
-                else smallest_upper
-            )
-            if (
-                rival_upper_bound - lower_bounds_by_owner[rectangle_index, owner_column]
-                > required_gap
-            ):
-                can_prove_owner[rectangle_index] = True
-                break
-    return can_prove_owner
-
-
 class _RectangleBatch(NamedTuple):
     """Hold four matching arrays of rectangle bounds in mask coordinates."""
 
@@ -211,33 +132,6 @@ class _RectangleBatch(NamedTuple):
         )
 
 
-def _whole_rectangle_decisions(
-    distances: ShoreDistanceBounds,
-    radii: np.ndarray,
-    band: float | None,
-) -> tuple[np.ndarray, np.ndarray]:
-    """Find rectangles that can be assigned or are entirely beyond the band.
-
-    Args:
-        distances: One row of lower bounds per rectangle, with its candidate's
-            column and upper bound. Bounds are in metres from the centre.
-        radii: Maximum distance in metres from each centre to any cell in it.
-        band: Optional maximum distance to shore in metres.
-
-    Returns:
-        Two Boolean arrays, one for assigning the candidate and one for
-        leaving the whole rectangle unassigned beyond the band.
-    """
-    candidate_upper = distances.upper_bounds
-    # A competitor can gain one radius while the candidate loses one radius.
-    assign = candidate_upper + 2 * radii < distances.closest_rival_lower_bounds()
-    beyond_band = np.zeros(len(radii), dtype=bool)
-    if band is not None:
-        assign &= candidate_upper + radii <= band
-        beyond_band = distances.lower_bounds.min(axis=1) - radii > band
-    return assign, beyond_band
-
-
 @dataclass(frozen=True)
 class _ShoreSearch:
     """Keep the mask position, grid and shore indexes for both search steps."""
@@ -281,7 +175,7 @@ class _ShoreSearch:
         owners = np.zeros(len(top), dtype=np.uint32)
         band = self.band
         owner_ids = self.owner_entity_ids
-        points = unit_sphere(latitudes, longitudes)
+        points = earth_centered_points(latitudes, longitudes)
         distances = shore_distance.bound_nearest_shore_distances(
             latitudes,
             longitudes,
@@ -290,88 +184,17 @@ class _ShoreSearch:
             self.indexes,
             upper_limit=None if band is None else band + radii,
         )
-        assign, beyond_band = _whole_rectangle_decisions(distances, radii, band)
-        owners[assign] = owner_ids[distances.candidate_columns[assign]]
-
-        # Measure exact distances only for unresolved rectangles larger than
-        # one cell whose best possible bounds could settle the whole rectangle.
-        try_exact = _exact_distances_could_prove_owner(*distances, radii)
+        # Moving from the centre to a cell can add one radius to the
+        # candidate's distance and subtract one from a rival's. If the
+        # bounds overlap, subdivide. Only individual cells need a winner.
+        upper = distances.upper_bounds
+        assign = upper + 2 * radii < distances.closest_rival_lower_bounds()
+        beyond_band = np.zeros(len(radii), dtype=bool)
         if band is not None:
-            try_exact &= distances.lower_bounds.min(axis=1) + radii <= band
-            try_exact |= distances.upper_bounds > band + radii
-        candidates = np.flatnonzero(
-            ~(assign | beyond_band) & try_exact & ((bottom - top) * (right - left) > 1)
-        )
-        if len(candidates):
-            candidate_radii = radii[candidates]
-            exact = self.measure_exact_distances(
-                latitudes[candidates],
-                longitudes[candidates],
-                points[candidates],
-                candidate_radii,
-                distances.lower_bounds[candidates],
-                distances.upper_bounds[candidates],
-            )
-            exact_assign, exact_beyond_band = _whole_rectangle_decisions(
-                exact, candidate_radii, band
-            )
-            owners[candidates[exact_assign]] = owner_ids[
-                exact.candidate_columns[exact_assign]
-            ]
-            beyond_band[candidates] = exact_beyond_band
+            assign &= upper + radii <= band
+            beyond_band = distances.lower_bounds.min(axis=1) - radii > band
+        owners[assign] = owner_ids[distances.candidate_columns[assign]]
         return owners, beyond_band
-
-    def measure_exact_distances(
-        self,
-        latitudes: np.ndarray,
-        longitudes: np.ndarray,
-        points: np.ndarray,
-        radii: np.ndarray,
-        lower_by_owner: np.ndarray,
-        candidate_upper: np.ndarray,
-    ) -> ShoreDistanceBounds:
-        """Tighten the centre-to-shore bounds where a contender can matter.
-
-        Args:
-            latitudes: One centre latitude in degrees per rectangle.
-            longitudes: Matching centre longitudes in degrees.
-            points: Matching N-by-3 unit sphere points.
-            radii: Maximum distance in metres from each centre to a cell in it.
-            lower_by_owner: Lower bounds in metres, one row per rectangle
-                and one column per owner. The passed-in array is updated.
-            candidate_upper: Upper distance bound in metres for each candidate.
-
-        Returns:
-            Updated lower bounds, a candidate column per rectangle, and its
-            upper bound. Unmeasured owners keep their original lower bounds.
-        """
-        upper_by_owner = np.full_like(lower_by_owner, np.inf)
-        search_limit = candidate_upper + 2 * radii
-        for owner_column, entity_id in enumerate(self.owner_entity_ids):
-            needed = lower_by_owner[:, owner_column] <= search_limit
-            if self.band is not None:
-                needed &= (
-                    lower_by_owner[:, owner_column]
-                    <= self.band + radii + DISTANCE_BOUND_ROUNDING_METRES
-                )
-            measured = shore_distance.measure_nearest_shore_distances(
-                points[needed],
-                longitudes[needed],
-                latitudes[needed],
-                *self.indexes[int(entity_id)],
-            )
-            lower_by_owner[needed, owner_column] = np.maximum(
-                0, measured - DISTANCE_BOUND_ROUNDING_METRES
-            )
-            upper_by_owner[needed, owner_column] = (
-                measured + DISTANCE_BOUND_ROUNDING_METRES
-            )
-        candidate_columns = np.argmin(upper_by_owner, axis=1)
-        return ShoreDistanceBounds(
-            lower_by_owner,
-            candidate_columns,
-            upper_by_owner[np.arange(len(radii)), candidate_columns],
-        )
 
     def assign_cells(
         self, rows: np.ndarray, columns: np.ndarray, output: np.ndarray

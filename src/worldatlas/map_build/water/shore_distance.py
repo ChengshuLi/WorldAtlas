@@ -6,7 +6,6 @@ owner and use distance bounds to focus the exact search on possible winners.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from typing import NamedTuple, TypedDict
 
@@ -15,7 +14,7 @@ import numpy as np
 # SciPy publishes the compiled tree without type information.
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances, unit_sphere
+from worldatlas.geodesy.wgs84 import earth_centered_points, geodesic_distances
 from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
 
 _SHORE_LOOKUP_ALLOWANCE_METRES = 0.01
@@ -24,11 +23,10 @@ _SHORE_SEARCH_BATCH_CELLS = 4096
 
 
 class ShoreCenterCoordinates(TypedDict):
-    """Store N latitudes and longitudes in degrees and N-by-3 sphere coordinates."""
+    """Store matching arrays of shore latitudes and longitudes in degrees."""
 
     latitudes: np.ndarray
     longitudes: np.ndarray
-    unit_sphere_points: np.ndarray
 
 
 class OwnedShoreCenters(ShoreCenterCoordinates):
@@ -70,7 +68,7 @@ def build_owner_shore_indexes(
             raise ValueError(f"no shore cells for participating entity {entity_id}")
         latitudes = centers["latitudes"][owner_cells]
         longitudes = centers["longitudes"][owner_cells]
-        sphere_points = centers["unit_sphere_points"][owner_cells]
+        points = earth_centered_points(latitudes, longitudes)
         # Keep one real shore cell per occupied degree tile. A measured
         # distance to any real cell gives a safe starting limit for the search.
         tile_ids = np.floor(latitudes + 90).astype(np.int64) * 360
@@ -80,13 +78,9 @@ def build_owner_shore_indexes(
         coordinates = IndexedShoreCoordinates(
             latitudes=latitudes,
             longitudes=longitudes,
-            unit_sphere_points=sphere_points,
-            sample_index=(
-                sample_cell_indices,
-                cKDTree(sphere_points[sample_cell_indices]),
-            ),
+            sample_index=(sample_cell_indices, cKDTree(points[sample_cell_indices])),
         )
-        indexes[entity_id] = (coordinates, cKDTree(sphere_points))
+        indexes[entity_id] = (coordinates, cKDTree(points))
     return indexes
 
 
@@ -110,30 +104,10 @@ class ShoreDistanceBounds(NamedTuple):
         return rival_bounds.min(axis=1)
 
 
-def _distance_lower_bounds(chords: np.ndarray) -> np.ndarray:
-    """Bound WGS84 distances from straight-line distances on the unit sphere.
-
-    Args:
-        chords: Array of unit-sphere distances in the range [0, 2], with
-            infinity where a lookup missed its cutoff.
-
-    Returns:
-        Conservative lower bounds in metres with the same shape.
-    """
-    angles = 2 * np.arcsin(np.clip(chords / 2, 0, 1))
-    # Near opposite points, arcsin amplifies rounding error. The chord itself
-    # is a conservative lower bound on the angle.
-    return np.maximum(
-        0,
-        MIN_RADIUS * np.where(chords < 1.99, angles, chords)
-        - DISTANCE_BOUND_ROUNDING_METRES,
-    )
-
-
 def bound_nearest_shore_distances(
     latitudes: np.ndarray,
     longitudes: np.ndarray,
-    sphere_points: np.ndarray,
+    points: np.ndarray,
     owner_entity_ids: Sequence[int],
     indexes: ShoreIndexes,
     *,
@@ -144,7 +118,7 @@ def bound_nearest_shore_distances(
     Args:
         latitudes: Nonempty array of query latitudes in degrees.
         longitudes: Matching query longitudes in degrees.
-        sphere_points: Matching (query count, 3) unit-sphere coordinates.
+        points: Matching (query count, 3) Earth-centred coordinates in metres.
         owner_entity_ids: Entity IDs in the order of the output columns.
         indexes: Complete shore indexes keyed by owner entity ID.
         upper_limit: Optional distance cutoff in metres, either one value
@@ -155,7 +129,7 @@ def bound_nearest_shore_distances(
         the candidate column and its measured upper bound for each query.
         The upper bound is infinity when the smallest lower bound exceeds the cutoff.
     """
-    query_count = len(sphere_points)
+    query_count = len(points)
     lower_bounds = np.empty((query_count, len(owner_entity_ids)), dtype=np.float64)
     if upper_limit is None:
         # Any real shore cell gives a safe distance limit. Use the nearest
@@ -164,7 +138,7 @@ def bound_nearest_shore_distances(
         for entity_id in owner_entity_ids:
             coordinates, _ = indexes[entity_id]
             sample_cell_indices, sample_tree = coordinates["sample_index"]
-            _, sample_positions = sample_tree.query(sphere_points, k=1, workers=1)
+            _, sample_positions = sample_tree.query(points, k=1, workers=1)
             cell_indices = sample_cell_indices[sample_positions]
             measured = geodesic_distances(
                 longitudes,
@@ -181,21 +155,19 @@ def bound_nearest_shore_distances(
     # query, and a missed lookup supplies a finite lower bound at this cutoff.
     search_limit = float(np.max(upper_limit)) + _SHORE_LOOKUP_ALLOWANCE_METRES
     expanded_limit = search_limit + DISTANCE_BOUND_ROUNDING_METRES
-    chord_limit = np.inf
-    if expanded_limit < math.pi * MIN_RADIUS:
-        chord_limit = np.nextafter(
-            2 * math.sin(expanded_limit / (2 * MIN_RADIUS)), np.inf
-        )
-
     target_longitudes = np.zeros_like(lower_bounds)
     target_latitudes = np.zeros_like(lower_bounds)
     for owner_column, entity_id in enumerate(owner_entity_ids):
         coordinates, tree = indexes[entity_id]
         chords, cell_indices = tree.query(
-            sphere_points, k=1, workers=1, distance_upper_bound=chord_limit
+            points, k=1, workers=1, distance_upper_bound=expanded_limit
         )
         found = np.isfinite(chords)
-        lower_bounds[:, owner_column] = _distance_lower_bounds(chords)
+        # A straight line through the ellipsoid cannot be longer than a
+        # path along its surface. Both distances are already in metres.
+        lower_bounds[:, owner_column] = np.maximum(
+            0, chords - DISTANCE_BOUND_ROUNDING_METRES
+        )
         lower_bounds[~found, owner_column] = search_limit
         target_longitudes[found, owner_column] = coordinates["longitudes"][
             cell_indices[found]
@@ -223,36 +195,30 @@ def bound_nearest_shore_distances(
 
 
 def _scan_shore_for_closer_cell(
-    sphere_point: np.ndarray,
+    point: np.ndarray,
     longitude: float,
     latitude: float,
     coordinates: ShoreCenterCoordinates,
+    shore_points: np.ndarray,
     best_distance: float,
 ) -> float:
     """Search one shore in blocks for a closer cell.
 
     Args:
-        sphere_point: Query point on the unit sphere, with shape (3,).
+        point: Earth-centred query point in metres, with shape (3,).
         longitude: Query longitude in degrees.
         latitude: Query latitude in degrees.
         coordinates: Indexed shore coordinates.
+        shore_points: Earth-centred shore coordinates in tree order, in metres.
         best_distance: Already measured distance in metres.
 
     Returns:
         Smallest exact distance found, in metres.
     """
-    for first in range(
-        0, len(coordinates["unit_sphere_points"]), _SHORE_SEARCH_BATCH_CELLS
-    ):
+    for first in range(0, len(shore_points), _SHORE_SEARCH_BATCH_CELLS):
         last = first + _SHORE_SEARCH_BATCH_CELLS
-        # Compare straight-line distances on the unit sphere to skip cells
-        # that cannot beat the best WGS84 distance. The margins keep extra
-        # candidates in the search. Exact distances decide the winner.
-        angle = min(
-            math.pi, (best_distance + _SHORE_LOOKUP_ALLOWANCE_METRES) / MIN_RADIUS
-        )
-        chord = 2 * math.sin(angle / 2) + 1e-12
-        delta = coordinates["unit_sphere_points"][first:last] - sphere_point
+        chord = best_distance + DISTANCE_BOUND_ROUNDING_METRES
+        delta = shore_points[first:last] - point
         candidate_indices = first + np.flatnonzero(
             np.einsum("ij,ij->i", delta, delta) <= chord * chord
         )
@@ -268,7 +234,7 @@ def _scan_shore_for_closer_cell(
 
 
 def measure_nearest_shore_distances(
-    sphere_points: np.ndarray,
+    points: np.ndarray,
     longitudes: np.ndarray,
     latitudes: np.ndarray,
     coordinates: ShoreCenterCoordinates,
@@ -280,7 +246,7 @@ def measure_nearest_shore_distances(
     cell could still be closer on WGS84.
 
     Args:
-        sphere_points: (query count, 3) unit-sphere coordinates.
+        points: (query count, 3) Earth-centred coordinates in metres.
         longitudes: Matching query longitudes in degrees.
         latitudes: Matching query latitudes in degrees.
         coordinates: Shore coordinates indexed by the tree.
@@ -289,16 +255,14 @@ def measure_nearest_shore_distances(
     Returns:
         Float array of minimum WGS84 distances in metres.
     """
-    query_count = len(sphere_points)
+    query_count = len(points)
     best_distances = np.full(query_count, np.inf)
     shore_cell_count = int(tree.n)
     pending = np.arange(query_count)
     measure_count = 1
     while len(pending):
         lookup_count = min(shore_cell_count, measure_count + 1)
-        chords, cell_indices = tree.query(
-            sphere_points[pending], k=lookup_count, workers=1
-        )
+        chords, cell_indices = tree.query(points[pending], k=lookup_count, workers=1)
         lookup_shape = (len(pending), lookup_count)
         cell_indices = np.asarray(cell_indices).reshape(lookup_shape)
         # A longer lookup can reorder tied chords. Measure its whole prefix.
@@ -317,16 +281,16 @@ def measure_nearest_shore_distances(
         # The first unmeasured chord bounds all the remaining shore cells.
         next_chords = np.asarray(chords).reshape(lookup_shape)[:, measure_count]
         pending = pending[
-            _distance_lower_bounds(next_chords)
-            <= best_distances[pending] + _MEASURED_BOUND_ALLOWANCE_METRES
+            next_chords <= best_distances[pending] + DISTANCE_BOUND_ROUNDING_METRES
         ]
         if measure_count >= _SHORE_SEARCH_BATCH_CELLS:
             for query_index in pending:
                 best_distances[query_index] = _scan_shore_for_closer_cell(
-                    sphere_points[query_index],
+                    points[query_index],
                     float(longitudes[query_index]),
                     float(latitudes[query_index]),
                     coordinates,
+                    tree.data,
                     float(best_distances[query_index]),
                 )
             break
@@ -358,11 +322,11 @@ def assign_points_to_nearest_shore(
     # Distance columns follow entity ID order, so argmin breaks exact ties.
     owner_entity_ids = sorted(indexes)
     entity_ids_by_column = np.asarray(owner_entity_ids, dtype=np.uint32)
-    sphere_points = unit_sphere(latitudes, longitudes)
+    points = earth_centered_points(latitudes, longitudes)
     bounds = bound_nearest_shore_distances(
         latitudes,
         longitudes,
-        sphere_points,
+        points,
         owner_entity_ids,
         indexes,
         upper_limit=band,
@@ -392,7 +356,7 @@ def assign_points_to_nearest_shore(
         queries = pending[relevant]
         if len(queries):
             exact_distances[relevant, owner_column] = measure_nearest_shore_distances(
-                sphere_points[queries],
+                points[queries],
                 longitudes[queries],
                 latitudes[queries],
                 *indexes[entity_id],

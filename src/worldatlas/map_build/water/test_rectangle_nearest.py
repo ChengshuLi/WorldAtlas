@@ -1,7 +1,6 @@
 import unittest
 from unittest.mock import patch
 import numpy as np
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.water import nearest_shore_rectangles as r
 from worldatlas.map_build.water import shore_distance as s
@@ -37,7 +36,7 @@ class RectangleNearest(unittest.TestCase):
         owners = [17, 18]
         lat, lon = np.array([0, 0]), np.array([-5, 5])
         indexes = s.build_owner_shore_indexes(
-            dict(latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18]), unit_sphere_points=unit_sphere(lat, lon)),
+            dict(latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18])),
             owners,
         )
         settings = (
@@ -86,7 +85,6 @@ class RectangleNearest(unittest.TestCase):
             {
                 "latitudes": lat,
                 "longitudes": lon,
-                "unit_sphere_points": unit_sphere(lat, lon),
                 "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
             owners,
@@ -116,7 +114,7 @@ class RectangleNearest(unittest.TestCase):
         lon = rng.uniform(-180, 180, 120)
         categories = np.tile([17, 18, 19], 40).astype("u1")
         indexes = s.build_owner_shore_indexes(
-            {"latitudes": lat, "longitudes": lon, "unit_sphere_points": unit_sphere(lat, lon), "owner_entity_ids": categories},
+            {"latitudes": lat, "longitudes": lon, "owner_entity_ids": categories},
             owners,
         )
         point = lambda lat, lon: s.assign_points_to_nearest_shore(
@@ -141,7 +139,6 @@ class RectangleNearest(unittest.TestCase):
         data = {
             "latitudes": np.array([0.5]),
             "longitudes": np.array([0.5]),
-            "unit_sphere_points": unit_sphere(np.array([0.5]), np.array([0.5])),
             "owner_entity_ids": np.array([17], dtype="u1"),
         }
         indexes = s.build_owner_shore_indexes(data, [17])
@@ -164,7 +161,6 @@ class RectangleNearest(unittest.TestCase):
             {
                 "latitudes": lat,
                 "longitudes": lon,
-                "unit_sphere_points": unit_sphere(lat, lon),
                 "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
             owners,

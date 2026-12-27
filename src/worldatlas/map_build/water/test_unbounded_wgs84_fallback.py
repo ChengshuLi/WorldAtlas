@@ -1,19 +1,19 @@
 import unittest
 import numpy as np
 from scipy.spatial import cKDTree
-from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.geodesy.wgs84 import earth_centered_points
 from worldatlas.geodesy.wgs84 import geodesic_distances
 from worldatlas.map_build.water import shore_distance as s
 
 
 def run(lat, lon, qlat, qlon):
     d = {"latitudes": np.asarray(lat, dtype=float), "longitudes": np.asarray(lon, dtype=float)}
-    d["unit_sphere_points"] = unit_sphere(d["latitudes"], d["longitudes"])
-    t = cKDTree(d["unit_sphere_points"])
-    p = unit_sphere([qlat], [qlon])[0]
+    t = cKDTree(earth_centered_points(d["latitudes"], d["longitudes"]))
+    p = earth_centered_points([qlat], [qlon])[0]
 
     class Track:
         n = t.n
+        data = t.data
 
         def __init__(self):
             self.max_k = 0
@@ -45,9 +45,9 @@ class Tests(unittest.TestCase):
     def test_more_than_old_limit_is_complete_and_ties_choose_lowest_entity_id(self):
         n = 100005
         data = {"latitudes": np.zeros(n), "longitudes": np.zeros(n)}
-        data["unit_sphere_points"] = unit_sphere(data["latitudes"], data["longitudes"])
-        tree = cKDTree(data["unit_sphere_points"])
-        data["sample_index"] = (np.array([0]), cKDTree(data["unit_sphere_points"][:1]))
+        points = earth_centered_points(data["latitudes"], data["longitudes"])
+        tree = cKDTree(points)
+        data["sample_index"] = (np.array([0]), cKDTree(points[:1]))
         indexes = {18: (data, tree), 17: (data, tree)}
         codes = s.assign_points_to_nearest_shore(
             np.array([0.0]),
@@ -57,14 +57,18 @@ class Tests(unittest.TestCase):
         self.assertEqual(codes.tolist(), [17])
 
     def test_tied_chord_order_can_change_between_prefix_queries(self):
-        lat = np.zeros(33)
-        lon = np.full(33, 10.0)
-        lat[16] = 10.0
-        lon[16] = 0.0
+        # Pick an eastward shore with the same chord as the northern
+        # shore but a shorter surface distance. The fake index supplies
+        # the common chord to isolate the reordering between lookups.
+        lat = np.full(33, 9.043034850855566)
+        lon = np.zeros(33)
+        lat[16] = 0.0
+        lon[16] = 8.983119323728861
         data = {"latitudes": lat, "longitudes": lon}
-        data["unit_sphere_points"] = unit_sphere(lat, lon)
-        point = unit_sphere([0.0], [0.0])[0]
-        chord = float(np.linalg.norm(data["unit_sphere_points"][0] - point))
+        points = earth_centered_points(lat, lon)
+        point = earth_centered_points([0.0], [0.0])[0]
+        chord = np.linalg.norm(points[0] - point)
+        self.assertAlmostEqual(chord, np.linalg.norm(points[16] - point), delta=0.001)
 
         class TiedTree:
             n = 33
@@ -80,7 +84,7 @@ class Tests(unittest.TestCase):
         got = s.measure_nearest_shore_distances(
             point[None], np.array([0.0]), np.array([0.0]), data, TiedTree()
         )[0]
-        expected = float(geodesic_distances([0.0], [0.0], [0.0], [10.0])[0])
+        expected = float(geodesic_distances([0.0], [0.0], [lon[16]], [0.0])[0])
         self.assertAlmostEqual(got, expected, places=6)
 
     def test_antipodal_near_ties_and_poles(self):

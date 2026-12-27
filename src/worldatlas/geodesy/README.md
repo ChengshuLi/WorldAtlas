@@ -16,7 +16,7 @@ Positions contain two numbers in degree units, in longitude then latitude order.
 
 The WGS84 distance functions return metres. `geodesic_distance()` measures between two points. `geodesic_distances()` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
-`unit_sphere()` takes latitude then longitude arrays in degrees and returns one XYZ position per point. Spatial searches use these positions to find candidates. WGS84 surface distances determine the actual distance. [WGS84 helpers](wgs84.py)
+`unit_sphere()` and `earth_centered_points()` take latitude then longitude arrays in degrees. Both return XYZ positions. The first uses a sphere of radius one. The second gives positions on the WGS84 ellipsoid in metres. A straight line between those positions gives a lower bound on the surface distance for [nearest-shore searches](../map_build/water/README.md#how-one-check-can-assign-many-cells). [WGS84 helpers](wgs84.py)
 
 ### Pass shapes to GDAL
 

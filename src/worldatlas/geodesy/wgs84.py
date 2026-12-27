@@ -7,10 +7,11 @@ from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from pyproj import Geod
+from pyproj import Geod, Transformer
 from shapely.geometry import LineString, Point
 
 _GEOD = Geod(ellps="WGS84")
+_TO_ECEF = Transformer.from_crs(4979, 4978, always_xy=True)
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
 MAX_RADIUS = _GEOD.a / (1 - _GEOD.f)
 
@@ -141,6 +142,22 @@ def unit_sphere(latitudes: ArrayLike, longitudes: ArrayLike) -> np.ndarray:
     lat, lon = np.deg2rad(latitudes), np.deg2rad(longitudes)
     cosine = np.cos(lat)
     return np.column_stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)))
+
+
+def earth_centered_points(
+    latitudes: ArrayLike, longitudes: ArrayLike
+) -> NDArray[np.float64]:
+    """Convert WGS84 surface points to Earth-centred Cartesian metres.
+
+    Args:
+        latitudes: N geodetic latitudes in degrees.
+        longitudes: N matching longitudes in degrees.
+
+    Returns:
+        An N-by-3 array of (x, y, z) positions at zero ellipsoidal height.
+    """
+    heights = np.zeros_like(latitudes, dtype=np.float64)
+    return np.column_stack(_TO_ECEF.transform(longitudes, latitudes, heights))
 
 
 def geodesic_distance(first: Sequence[float], second: Sequence[float]) -> float:
