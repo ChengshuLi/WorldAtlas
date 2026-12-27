@@ -88,14 +88,24 @@ def check_cancelled() -> None:
 def run_threaded[Item, Result](
     work: Callable[[Item], Result], items: Sequence[Item], workers: int
 ) -> list[Result]:
-    """Share the worker budget between independent rules and their tiles.
+    """Apply work to independent items without nesting thread pools.
 
-    A single rule can use the threads for tiles. Inside a concurrent rule
-    each tile runs inline so the two levels never multiply the worker count.
+    Run in the calling thread when there is only one worker or item, or
+    when the caller is already a worker in a run_threaded pool.
+
+    For example, the map builder can process tiles in parallel for a single
+    rule. When rules run in parallel, each rule processes its tiles sequentially.
+
+    If a worker fails, signal its peers to stop and propagate the original
+    error even if a peer reports cancellation first.
+
+    Args:
+        work: Function to call once per item.
+        items: Inputs in the desired result order.
+        workers: Maximum number of worker threads.
 
     Returns:
-        Results in input order. A failure cancels peers and propagates the
-        original error even if a peer reports cancellation first.
+        Results in input order.
     """
 
     def run(item: Item) -> Result:
