@@ -541,6 +541,13 @@ class LandFacesTests(TestCase):
         self.assertEqual(first.coords[0], (0.5, 0.5))
         self.assertEqual(second.coords[-1], (0.5, 3.5))
         self.assertEqual(first.coords[-1], second.coords[0])
+        # Extending the second end must preserve the first extension and
+        # leave the original source line unchanged.
+        path = [(0.2, 0.3), (-3, 0), (0.2, 3.4)]
+        original = np.array([shp.LineString(path)])
+        extended = _coastal_terminals(self.grid, original, sources)
+        self.assertEqual(list(extended[0].coords), [(0.5, 0.5), *path, (0.5, 3.5)])
+        self.assertEqual(list(original[0].coords), path)
         # The horizontal arm stops at the middle of the vertical boundary.
         # Continuing it to the offshore centre would split a fourth face.
         junction = np.array(
