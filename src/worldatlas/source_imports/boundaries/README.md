@@ -118,7 +118,7 @@ New geodesic connectors require [explicit approval from Main](../../../../docs/g
 - **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
 - **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
 
-Connector lengths describe the portion retained between the final joins. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
+Connector lengths sum the WGS84 distances along the retained edges, including bends and vertices inserted at the date line. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
 
 For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
 
@@ -126,7 +126,7 @@ For `via` points, the constructor recalculates and reports the attachment points
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns source lines and geodesic connectors for trimming. It checks date-line contacts in signed coordinates so that shifting longitudes by 360° cannot close a gap through rounding. It preserves the original signed vertices when saving the line. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
+The constructor aligns all sections once for joins and trimming. It checks contacts at 180° on the continuous lines, so splitting a shared stretch at the date line cannot introduce a join. Elsewhere it checks signed coordinates so shifting longitudes by 360° cannot close a gap through rounding. Only retained vertices contribute to the saved line and its precision checks. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
 
 Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid. This also applies to lines used only to locate a divide intersection.
 

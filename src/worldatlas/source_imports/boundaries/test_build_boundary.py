@@ -436,6 +436,59 @@ class ConstructionTests(unittest.TestCase):
                 build_fixture(dict(lines=recipe['lines'], sections=[{'line': 'reference'}],
                                    joins=[], start=vertices[0], end=vertices[-1]), files)
 
+    def test_date_line_split_is_not_a_join_inside_a_shared_stretch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'lines.json'
+            for first, second, join in (
+                ([[179, 0], [-179, 0]], [[179.5, 0], [-178.5, 0]], [179.5, 0]),
+                ([[179, 0], [-179, 0]], [[-180, 0], [-179, 1]], [180, 0]),
+            ):
+                path.write_text(json.dumps({'features': [{'geometry': {
+                    'type': 'LineString', 'coordinates': points}} for points in (first, second)]}))
+                geometry, report = construct_boundary(
+                    {'data': path}, line_selections={
+                        name: dict(source='data', geojson_feature=i)
+                        for i, name in enumerate(('a', 'b'))},
+                    start=dict(line='a', vertex=0), end=dict(line='b', vertex=1),
+                    sections=[{'line': 'a'}, {'line': 'b'}], joins=[{'near': [180, 0]}],
+                )
+                self.assertEqual(report['joins'], [join])
+                self.assertEqual(geometry['coordinates'][0][1], join)
+                self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1])
+
+    def test_unused_vertices_cannot_invalidate_a_date_line_cut(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            points = [[179, 0], [-179, 1], [-100.10000000000002, 2], [-100.1, 2], [-98, 3]]
+            vertices = reference_vertices(files, recipe, points)
+            for start, end in ((0, 1), (1, 0)):
+                geometry, _ = build_fixture(dict(
+                    lines=recipe['lines'], sections=[{'line': 'reference'}],
+                    joins=[], start=vertices[start], end=vertices[end]), files)
+                self.assertEqual(geometry['coordinates'][0][0], points[start])
+                self.assertEqual(geometry['coordinates'][-1][-1], points[end])
+
+    def test_clipped_geodesic_length_follows_the_saved_bend(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'lines.json'
+            path.write_text(json.dumps({'features': [{'geometry': {
+                'type': 'LineString', 'coordinates': points}} for points in (
+                    [[-60, 60], [60, 60]], [[-30, 5], [-30, 90]])]}))
+            end = dict(line='guide', vertex=1)
+            geometry, report = construct_boundary(
+                {'data': path}, line_selections={
+                    name: dict(source='data', geojson_feature=i)
+                    for i, name in enumerate(('guide', 'coast'))},
+                start=dict(line='coast', vertex=0), end=end,
+                sections=[{'line': 'coast'}, {'geodesic': dict(
+                    start=dict(line='guide', vertex=0), end=end, max_step_m=4000000)}],
+                joins=[{'near': [-30, 62]}],
+            )
+            first, bend, last = geometry['coordinates'][1:]
+            expected = geodesic_distance(first, bend) + geodesic_distance(bend, last)
+            self.assertEqual(report['connectors']['1']['length_m'], expected)
+            self.assertGreater(expected, geodesic_distance(first, last))
+
     def test_westbound_geodesic_is_trimmed_before_splitting_at_the_date_line(self):
         geometry, report = build_connector(
             [[-179.75, 0.], [179.75, 0.], [-179.8, 0.], [179.8, 0.]], 15000.
@@ -447,7 +500,8 @@ class ConstructionTests(unittest.TestCase):
 
         self.assertEqual(report['connectors']['0'], {
             'start': [-179.8, 0.], 'end': [179.8, 0.],
-            'length_m': geodesic_distance((-179.8, 0.), (179.8, 0.)),
+            'length_m': sum(geodesic_distance(a, b) for part in geometry['coordinates']
+                            for a, b in zip(part, part[1:])),
         })
 
     def test_date_line_connector_meets_the_exact_source_vertex_in_both_directions(self):

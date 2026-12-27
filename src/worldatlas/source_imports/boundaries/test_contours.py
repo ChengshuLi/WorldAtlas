@@ -184,29 +184,29 @@ class OceanTests(unittest.TestCase):
             [(180, 0), (180, 1), (180, 2)],
             [(179, 0), (180, 1), (180, 2), (179, 3)],
         ]:
-            result, _, _ = assemble_boundary_line(
+            result = assemble_boundary_line(
                 [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), 0,
-            )
+            ).geometry
             self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, points))})
 
     def test_crossing_after_following_the_dateline_splits_only_on_departure(self):
         points = [(181, 0), (180, 1), (180, 2), (179, 3)]
-        result, _, _ = assemble_boundary_line(
+        result = assemble_boundary_line(
             [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), 0,
-        )
+        ).geometry
         self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
             [[-179, 0], [-180, 1], [-180, 2]], [[180, 2], [179, 3]],
         ]})
 
     def test_multiple_crossings_retain_order_and_exact_contacts(self):
         line = LineString([(179, 0), (181, 2), (179, 4)])
-        result, _, _ = assemble_boundary_line(
+        result = assemble_boundary_line(
             [Section(line)], [], Join((179, 0)), Join((179, 4)), 0,
-        )
+        ).geometry
         self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
             [[179, 0], [180, 1]], [[-180, 1], [-179, 2], [-180, 3]], [[180, 3], [179, 4]],
         ]})
-        result, _, _ = assemble_boundary_line(
+        result = assemble_boundary_line(
             [Section(line)], [], Join((180, 1)), Join((181, 2)), 0,
-        )
+        ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})

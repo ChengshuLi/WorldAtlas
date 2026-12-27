@@ -17,7 +17,6 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.wgs84 import (
     geodesic,
-    geodesic_distance,
     longitude_in_range,
 )
 from worldatlas.shared.files import JSONValue, sha256_file
@@ -29,10 +28,11 @@ from worldatlas.source_imports.boundaries.assembly import (
     Section,
     WaypointConnection,
     Waypoints,
+    align_sections,
     assemble_boundary_line,
     choose_intersection_join,
-    continuous_longitudes,
     point_on_grid,
+    section_join,
     signed_path,
 )
 from worldatlas.source_imports.boundaries.recipe import (
@@ -52,7 +52,6 @@ from worldatlas.source_imports.shared.storage import Feature, save_features
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
     StreamHeadConnection,
-    retained_stream_connector,
 )
 from worldatlas.source_imports.watersheds.calculation import (
     DrainageSettings,
@@ -307,28 +306,30 @@ def _assemble_sections(
                 )
             resolved.append(Section(divides[section['divide']], waypoints=via))
         elif 'flow' in section:
-            resolved.append(Section(watersheds.flow_lines[index]))
+            # Vertex zero is the neighboring cell across the divide.
+            resolved.append(
+                Section(
+                    watersheds.flow_lines[index],
+                    connector_start=watersheds.connections[str(index)]['flow_cells'],
+                )
+            )
         else:
             choice = section['geodesic']
             first = resolve_section_point(choice['start']).point
             last = resolve_section_point(choice['end']).point
             resolved.append(
-                Section(LineString(geodesic(first, last, choice['max_step_m'])))
+                Section(
+                    LineString(geodesic(first, last, choice['max_step_m'])),
+                    connector_start=0,
+                )
             )
-    continuous, longitude_origin = continuous_longitudes([s.path for s in resolved])
+    longitude_origin = align_sections(resolved)
     if longitude_origin == 0 and divides:
         raise ValueError('terrain drainage checks require signed longitudes')
-    # Turn each nearby hint into a real intersection before trimming the lines.
     chosen_joins = [
-        choose_intersection_join(a, b, choice['near'])
-        for (a, b), choice in zip(
-            pairwise(s.path for s in resolved), joins, strict=True
-        )
+        section_join(a, b, choice['near'])
+        for (a, b), choice in zip(pairwise(resolved), joins, strict=True)
     ]
-    for selected, path in zip(resolved, continuous, strict=True):
-        if longitude_origin == 0 and isinstance(selected.path, LineString):
-            selected.original = selected.path
-        selected.path = path
 
     def endpoint(specification: BoundaryPoint, selected: Section) -> Join:
         """Require an independently selected endpoint to lie on the path it cuts.
@@ -374,22 +375,15 @@ def _assemble_sections(
     # Only the retained span belongs in the report and saved measurements.
     connectors: dict[str, ConnectorReport] = {}
     ends = [first_join, *chosen_joins, last_join]
-    for index, section in enumerate(sections):
-        first_point, last_point = ends[index].point, ends[index + 1].point
-        if 'geodesic' in section:
+    for index, length in assembled.connector_lengths.items():
+        if 'geodesic' in sections[index]:
             connectors[str(index)] = {
-                'start': list(first_point),
-                'end': list(last_point),
-                'length_m': geodesic_distance(first_point, last_point),
+                'start': list(ends[index].point),
+                'end': list(ends[index + 1].point),
+                'length_m': length,
             }
-        elif 'flow' in section:
-            report = watersheds.connections[str(index)]
-            report['point_snap_m'] = retained_stream_connector(
-                watersheds.flow_lines[index],
-                report['flow_cells'],
-                first_point,
-                last_point,
-            )
+        else:
+            watersheds.connections[str(index)]['point_snap_m'] = length
     return assembled, chosen_joins, connectors
 
 

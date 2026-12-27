@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from itertools import chain, pairwise
+from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 import numpy as np
@@ -22,6 +22,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    geodesic_length,
     has_longitude_jump,
     longitude_in_range,
     split_dateline,
@@ -95,19 +96,37 @@ def choose_intersection_join(
     Raises:
         ValueError: The two sections have no intersection.
     """
+    first, second = Section(left), Section(right)
+    align_sections((first, second))
+    return section_join(first, second, near)
+
+
+def section_join(first: Section, second: Section, near: Sequence[float]) -> Join:
+    """Choose a join between two sections already on the same grid.
+
+    Args:
+        first: First aligned section.
+        second: Second aligned section.
+        near: Signed WGS84 hint for choosing a meeting point.
+
+    Returns:
+        The nearest crossing or end of a shared stretch and its divide edges.
+
+    Raises:
+        ValueError: The two sections have no intersection.
+    """
+    left, right = first.path, second.path
     if isinstance(left, LineString) and not isinstance(right, LineString):
         left, right = right, left
-    originals = left, right
-    (left, right), origin = continuous_longitudes(originals)
     if not isinstance(left, LineString):
         edges, lines = left.edge_ids_and_lines()
         if not isinstance(right, LineString):
             other_edges, other_lines = right.edge_ids_and_lines()
-            first, second = STRtree(other_lines).query(lines, predicate='intersects')
-            hits = intersect_geometries(lines[first], other_lines[second])
+            rows, columns = STRtree(other_lines).query(lines, predicate='intersects')
+            hits = intersect_geometries(lines[rows], other_lines[columns])
             candidates = [
                 Join(point, {left: edges[i], right: other_edges[j]})
-                for i, j, hit in zip(first, second, hits, strict=True)
+                for i, j, hit in zip(rows, columns, hits, strict=True)
                 for point in _join_candidate_points(hit)
             ]
         else:
@@ -119,21 +138,16 @@ def choose_intersection_join(
                 for point in _join_candidate_points(hit)
             ]
     else:
-        right = cast(LineString, right)
-        if origin == 0:
-            # A 360° shift can round distinct signed longitudes to the same
-            # number. Intersect in signed coordinates, keeping both sides of
-            # the seam available for lines that only touch it.
-            a, b = cast(tuple[LineString, LineString], originals)
-            hits = signed_path(a).intersection(signed_path(b))
-            points = _join_candidate_points(hits)
-            points.extend(
-                point
-                for point in _join_candidate_points(left.intersection(right))
-                if point[0] == 180
+        points = _join_candidate_points(left.intersection(cast(LineString, right)))
+        if first.original is not None and second.original is not None:
+            # Splitting an overlap at 180° creates artificial ends. Only the
+            # continuous paths establish contacts on that meridian. Elsewhere
+            # use the signed source values to avoid closing gaps by rounding.
+            signed = signed_path(first.original).intersection(
+                signed_path(second.original)
             )
-        else:
-            points = _join_candidate_points(left.intersection(right))
+            points = [p for p in points if p[0] == 180]
+            points.extend(p for p in _join_candidate_points(signed) if abs(p[0]) != 180)
         candidates = [Join(point) for point in points]
     if not candidates:
         raise ValueError('adjacent sections have no source-supported intersection')
@@ -303,7 +317,7 @@ def route_line_through_waypoints(
                 'points': [list(p) for p in group['points']],
                 'start': list(curve[0]),
                 'end': list(curve[-1]),
-                'length_m': sum(geodesic_distance(a, b) for a, b in pairwise(curve)),
+                'length_m': geodesic_length(curve),
             }
         )
     result.extend(map(tuple, coordinates[position:]))
@@ -376,29 +390,32 @@ type BoundaryGeometry = (
 )
 
 
-def continuous_longitudes(
-    lines: Sequence[LineString | Divide],
-) -> tuple[Sequence[LineString | Divide], LongitudeOrigin]:
-    """Find one continuous longitude range for intersections and trimming.
-
-    Prefer signed longitudes. For a crossing at 180°, try the 0–360° grid
-    instead. A line can touch or follow a grid edge from either side, so
-    try both representations of that meridian before changing grids.
+def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
+    """Align a route once for its intersections and cuts.
 
     Args:
-        lines: Selected lines, sampled connectors or native divide graphs.
+        sections: Resolved sections to align in place. Retain original lines
+            when shifting to the date-line grid.
 
     Returns:
-        Lines in source order and the western edge of the working grid.
+        Western edge of the chosen longitude grid in degrees.
 
     Raises:
         ValueError: The lines cannot share a continuous working grid.
     """
+    lines = [section.path for section in sections]
+    # Prefer signed longitudes. Try both copies of a grid edge for lines
+    # that touch or follow the meridian before changing grids.
     for origin in (-180, 0):
         for edge in (origin, origin + 360):
-            aligned = _lines_on_grid(lines, origin, edge)
-            if aligned is not None:
-                return aligned, origin
+            paths = _lines_on_grid(lines, origin, edge)
+            if paths is None:
+                continue
+            for section, path in zip(sections, paths, strict=True):
+                if origin == 0 and isinstance(section.path, LineString):
+                    section.original = section.path
+                section.path = path
+            return origin
     raise ValueError('a date-line boundary cannot also cross Greenwich')
 
 
@@ -474,43 +491,25 @@ def signed_path(line: LineString) -> MultiLineString:
     return MultiLineString(split_dateline(list(line.coords)))
 
 
-def _split_dateline(
-    points: list[list[float]], sections: Sequence[Section], ends: Sequence[Join]
-) -> BoundaryGeometry:
-    """Split at 180° and restore signed vertices after clipping.
+def _signed_parts(
+    points: Sequence[Sequence[float]], originals: dict[tuple[float, float], float]
+) -> list[list[list[float]]]:
+    """Split at 180° and restore retained source longitudes exactly.
 
     Args:
-        points: Continuous longitude and latitude pairs after checking all joins.
-        sections: The original source lines and their aligned copies.
-        ends: Signed endpoints and interior joins.
+        points: Trimmed coordinates on the 0–360° grid.
+        originals: Signed longitude keyed by the corresponding working vertex.
 
     Returns:
-        One line or ordered parts meeting at exactly the same latitude at ±180°.
-
-    Raises:
-        ValueError: Distinct signed vertices collapse to the same working point.
+        Ordered signed parts meeting at the date line.
     """
-    # Shifting a negative longitude by 360° and back can change its last
-    # digit. Restore it wherever the source vertex survives trimming.
-    vertices = (
-        point
-        for section in sections
-        if section.original is not None
-        for point in section.original.coords
-    )
-    originals = {}
-    for x, y in chain(vertices, (join.point for join in ends)):
-        if -180 < x <= 0:
-            key = (x + 360 - 360, y)
-            if originals.setdefault(key, x) != x:
-                raise ValueError('distinct vertices coincide on the working grid')
     parts = split_dateline(points)
     for part in parts:
         for point in part:
-            point[0] = originals.get((point[0], point[1]), point[0])
-    if len(parts) == 1:
-        return {'type': 'LineString', 'coordinates': parts[0]}
-    return {'type': 'MultiLineString', 'coordinates': parts}
+            x, y = point
+            if -180 < x <= 0:
+                point[0] = originals.get((x + 360, y), x)
+    return parts
 
 
 class Waypoints(NamedTuple):
@@ -529,6 +528,7 @@ class Section:
     arc_through: Sequence[float] | None = None
     waypoints: Waypoints | None = None
     original: LineString | None = None
+    connector_start: int | None = None
 
 
 class AssembledLine(NamedTuple):
@@ -537,6 +537,96 @@ class AssembledLine(NamedTuple):
     geometry: BoundaryGeometry
     followed_sources: list[LineString]
     connections: dict[str, WaypointConnection]
+    connector_lengths: dict[int, float]
+
+
+def _trim_line(
+    line: LineString,
+    first: Join,
+    last: Join,
+    through: Sequence[float] | None,
+    original: LineString | None,
+    originals: dict[tuple[float, float], float],
+) -> tuple[list[tuple[float, ...]], float, float]:
+    """Cut an aligned line, keeping the original longitude of each retained vertex.
+
+    Args:
+        line: Aligned source line, flow path or geodesic.
+        first: Starting join on the working grid.
+        last: Ending join on the working grid.
+        through: Optional arc hint on the working grid.
+        original: Unshifted source when working across the date line.
+        originals: Record signed longitudes for restoring the final geometry.
+
+    Returns:
+        Clipped coordinates and planar start and end positions in degrees.
+
+    Raises:
+        ValueError: The cut is empty or shifting collapses distinct vertices.
+    """
+    start = _line_position(line, first, through)
+    end = _line_position(line, last, through)
+    if original is not None:
+        # Shapely clips in XY and carries a third ordinate through substring.
+        # Use it locally to keep each source longitude attached to its vertex.
+        # Ignore interpolated ordinates at the ends, which have exact joins.
+        line = LineString(
+            np.column_stack((get_coordinates(line), get_coordinates(original)[:, 0]))
+        )
+    cut = (
+        substring(line, start, end)
+        if through is None
+        else _trim_closed_source_arc(line, start, end, through)
+    )
+    if not isinstance(cut, LineString) or cut.is_empty:
+        raise ValueError('boundary section has coincident or invalid joins')
+    points = list(cut.coords)
+    if original is not None:
+        for x, y, source_x in points[1:-1]:
+            if x > 180:
+                signed = longitude_in_range(source_x, -180)
+                if originals.setdefault((x, y), signed) != signed:
+                    raise ValueError('distinct vertices coincide on the working grid')
+        points = [p[:2] for p in points]
+    points[0], points[-1] = first.point, last.point
+    return points, start, end
+
+
+def _connector_length(
+    line: LineString,
+    connector_start: int,
+    points: list[tuple[float, ...]],
+    start: float,
+    end: float,
+    origin: LongitudeOrigin,
+    originals: dict[tuple[float, float], float],
+) -> float:
+    """Measure only the connector edges retained in the boundary.
+
+    Args:
+        line: Full geodesic or flow path on the working grid.
+        connector_start: Index of the first connector vertex in source order.
+        points: Clipped coordinates in traversal order.
+        start: Planar start position in degrees.
+        end: Planar end position in degrees.
+        origin: Western edge of the working grid.
+        originals: Signed longitudes to restore after splitting at 180°.
+
+    Returns:
+        Retained length in metres, or zero if the cut excludes the connector.
+    """
+    if connector_start:
+        # Flow paths only connect beyond their last cell center.
+        center = line.coords[connector_start]
+        offset = line.project(Point(center))
+        if max(start, end) <= offset:
+            return 0.0
+        if min(start, end) < offset:
+            pivot = points.index(center)
+            points = points[pivot:] if start < end else points[: pivot + 1]
+    if origin == 0:
+        return sum(geodesic_length(part) for part in _signed_parts(points, originals))
+    return geodesic_length(points)
 
 
 def assemble_boundary_line(
@@ -560,12 +650,16 @@ def assemble_boundary_line(
         longitude_origin: Western edge of the continuous longitude grid in degrees.
 
     Returns:
-        The WGS84 boundary, trimmed source lines and waypoint measurements.
+        The WGS84 boundary, trimmed source lines and connector measurements.
 
     Raises:
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
     ends = [start, *joins, end]
+    originals = {
+        (x + 360, y): x for x, y in (join.point for join in ends) if -180 < x < 0
+    }
+    lengths: dict[int, float] = {}
     coordinates, followed_sources = [], []
     connections: dict[str, WaypointConnection] = {}
     for index, selected in enumerate(sections):
@@ -573,6 +667,10 @@ def assemble_boundary_line(
         first, last = ends[index], ends[index + 1]
         if not isinstance(section, LineString):
             cut = section.shortest_divide_path(first, last)
+            if selected.waypoints:
+                cut, receipts = route_line_through_waypoints(cut, *selected.waypoints)
+                connections[str(index)] = {'waypoints': receipts}
+            points = list(cut.coords)
         else:
             first = Join(
                 point_on_grid(first.point, section, longitude_origin),
@@ -581,27 +679,22 @@ def assemble_boundary_line(
             last = Join(
                 point_on_grid(last.point, section, longitude_origin), vertex=last.vertex
             )
-            start_distance = _line_position(section, first, selected.arc_through)
-            end_distance = _line_position(section, last, selected.arc_through)
             through = selected.arc_through
             if through is not None:
                 through = point_on_grid(through, section, longitude_origin)
-            cut = (
-                substring(section, start_distance, end_distance)
-                if through is None
-                else _trim_closed_source_arc(
-                    section, start_distance, end_distance, through
+            points, start_distance, end_distance = _trim_line(
+                section, first, last, through, selected.original, originals
+            )
+            if selected.connector_start is not None:
+                lengths[index] = _connector_length(
+                    section,
+                    selected.connector_start,
+                    points,
+                    start_distance,
+                    end_distance,
+                    longitude_origin,
+                    originals,
                 )
-            )
-        if cut.geom_type != 'LineString' or cut.is_empty:
-            raise ValueError('boundary section has coincident or invalid joins')
-        if selected.waypoints:
-            cut, receipts = route_line_through_waypoints(
-                cast(LineString, cut), *selected.waypoints
-            )
-            connections[str(index)] = {'waypoints': receipts}
-        points = list(cut.coords)
-        points[0], points[-1] = first.point, last.point
         coordinates.extend(points)
         if selected.source is not None:
             followed_sources.append(LineString(points))
@@ -620,9 +713,13 @@ def assemble_boundary_line(
         raise ValueError(
             'assembled boundary is not a finite simple WGS84 line without a longitude discontinuity'
         )
-    geometry: BoundaryGeometry = (
-        _split_dateline(values.tolist(), sections, ends)
-        if longitude_origin == 0
-        else {'type': 'LineString', 'coordinates': values.tolist()}
-    )
-    return AssembledLine(geometry, followed_sources, connections)
+    geometry: BoundaryGeometry
+    if longitude_origin == 0:
+        parts = _signed_parts(values.tolist(), originals)
+        if len(parts) > 1:
+            geometry = {'type': 'MultiLineString', 'coordinates': parts}
+        else:
+            geometry = {'type': 'LineString', 'coordinates': parts[0]}
+    else:
+        geometry = {'type': 'LineString', 'coordinates': values.tolist()}
+    return AssembledLine(geometry, followed_sources, connections, lengths)

@@ -11,7 +11,8 @@ from worldatlas.source_imports.boundaries.assembly import (
     Section,
     assemble_boundary_line,
     choose_intersection_join,
-    continuous_longitudes,
+    align_sections,
+    section_join,
     route_line_through_waypoints,
 )
 from worldatlas.source_imports.watersheds.boundary import Divide
@@ -79,10 +80,10 @@ class AssemblyTests(unittest.TestCase):
 
     def test_source_line_can_be_cut_at_an_actual_interior_endpoint(self):
         source = LineString([(0., 0.), (.01, 0.), (.02, 0.)])
-        geometry, followed, _ = assemble_boundary_line(
+        assembled = assemble_boundary_line(
             [Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)), -180)
-        self.assertEqual(geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
-        self.assertEqual([list(line.coords) for line in followed], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
+        self.assertEqual(assembled.geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
+        self.assertEqual([list(line.coords) for line in assembled.followed_sources], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
 
     def test_closed_source_arc_is_selected_by_position_and_keeps_endpoint_order(self):
         ring = LineString([(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)])
@@ -119,10 +120,11 @@ class AssemblyTests(unittest.TestCase):
         ):
             for start, end in (((a, 0.), (b, 2.)), ((b, 2.), (a, 0.))):
                 with self.subTest(start=start, end=end):
-                    lines, origin = continuous_longitudes([LineString([start, end])])
-                    result, _, _ = assemble_boundary_line(
-                        [Section(lines[0])], [], Join(start), Join(end), origin,
-                    )
+                    sections = [Section(LineString([start, end]))]
+                    origin = align_sections(sections)
+                    result = assemble_boundary_line(
+                        sections, [], Join(start), Join(end), origin,
+                    ).geometry
                     if crosses:
                         self.assertEqual(result['type'], 'MultiLineString')
                         left, right = result['coordinates']
@@ -134,32 +136,32 @@ class AssemblyTests(unittest.TestCase):
     def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
         left = LineString([(179, 0), (180, 1)])
         right = LineString([(-180, 1), (-179, 2)])
-        (a, b), origin = continuous_longitudes([left, right])
-        join = choose_intersection_join(a, b, (-180, 1))
-        result, _, _ = assemble_boundary_line(
-            [Section(a), Section(b)], [join], Join((179, 0)), Join((-179, 2)), origin,
-        )
+        a, b = Section(left), Section(right)
+        origin = align_sections([a, b])
+        join = section_join(a, b, (-180, 1))
+        result = assemble_boundary_line(
+            [a, b], [join], Join((179, 0)), Join((-179, 2)), origin,
+        ).geometry
         self.assertEqual(result['coordinates'], [
             [[179, 0], [180, 1]], [[-180, 1], [-179, 2]],
         ])
         offset = LineString([(-180, 1.001), (-179, 2)])
-        (a, b), _ = continuous_longitudes([left, offset])
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(a, b, (180, 1))
+            choose_intersection_join(left, offset, (180, 1))
 
     def test_greenwich_join_uses_the_same_meridian_for_both_sources(self):
         west = LineString([(359, 0), (360, 1)])
         east = LineString([(0, 1), (1, 2)])
-        (a, b), origin = continuous_longitudes([west, east])
-        join = choose_intersection_join(a, b, (0, 1))
-        result, _, _ = assemble_boundary_line(
-            [Section(a), Section(b)], [join], Join((-1, 0)), Join((1, 2)), origin,
-        )
+        a, b = Section(west), Section(east)
+        origin = align_sections([a, b])
+        join = section_join(a, b, (0, 1))
+        result = assemble_boundary_line(
+            [a, b], [join], Join((-1, 0)), Join((1, 2)), origin,
+        ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-1, 0], [0, 1], [1, 2]]})
         offset = LineString([(0, 1.001), (1, 2)])
-        (a, b), _ = continuous_longitudes([west, offset])
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(a, b, (0, 1))
+            choose_intersection_join(west, offset, (0, 1))
 
     def test_cross_date_line_then_follow_greenwich_in_either_direction(self):
         for sign in (1, -1):
@@ -170,41 +172,43 @@ class AssemblyTests(unittest.TestCase):
                 [[-180 * sign, 1], [-179 * sign, 2], [-90 * sign, 3], [0, 4], [0, 5]],
             ]
             for coords in (points, [(x % 360, y) for x, y in points]):
-                lines, origin = continuous_longitudes([LineString(coords)])
+                sections = [Section(LineString(coords))]
+                origin = align_sections(sections)
                 for first, last, parts in [(points[0], points[-1], expected),
                                            (points[-1], points[0], [p[::-1] for p in expected[::-1]])]:
-                    result, _, _ = assemble_boundary_line(
-                        [Section(lines[0])], [], Join(first), Join(last), origin,
-                    )
+                    result = assemble_boundary_line(
+                        sections, [], Join(first), Join(last), origin,
+                    ).geometry
                     self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': parts})
 
     def test_ring_hint_uses_the_nearby_copy_of_the_meridian(self):
         ring = LineString([(178, 0), (179, 0), (179, 1), (178, 1), (178, 0)])
         for hint in (-180, 180):
-            result, _, _ = assemble_boundary_line(
+            result = assemble_boundary_line(
                 [Section(ring, arc_through=(hint, .5))], [],
                 Join((178.5, 0)), Join((178.5, 1)), -180,
-            )
+            ).geometry
             self.assertEqual(result['coordinates'], [[178.5, 0], [179, 0], [179, 1], [178.5, 1]])
 
     def test_ring_hint_on_the_western_side_selects_the_intended_arc(self):
-        ring = LineString([(179, 0), (-179, 0), (-179, 1), (179, 1), (179, 0)])
-        lines, origin = continuous_longitudes([ring])
-        result, _, _ = assemble_boundary_line(
-            [Section(lines[0], arc_through=(-179, .5))], [],
-            Join((179, 0)), Join((179, 1)), origin,
-        )
+        west = -110.877
+        ring = LineString([(179, 0), (west, 0), (west, 1), (179, 1), (179, 0)])
+        sections = [Section(ring, arc_through=(west, .5))]
+        origin = align_sections(sections)
+        result = assemble_boundary_line(
+            sections, [], Join((179, 0)), Join((179, 1)), origin,
+        ).geometry
         self.assertEqual(result['coordinates'], [
-            [[179, 0], [180, 0]], [[-180, 0], [-179, 0], [-179, 1], [-180, 1]],
+            [[179, 0], [180, 0]], [[-180, 0], [west, 0], [west, 1], [-180, 1]],
             [[180, 1], [179, 1]],
         ])
 
     def test_shift_cannot_invent_an_intersection_or_move_a_native_grid(self):
         line = LineString([(179, 0), (-179, 1)])
         with self.assertRaisesRegex(ValueError, 'Greenwich'):
-            continuous_longitudes([line, LineString([(-1, 1), (1, 1)])])
+            align_sections([Section(line), Section(LineString([(-1, 1), (1, 1)]))])
         with self.assertRaisesRegex(ValueError, 'native terrain'):
-            continuous_longitudes([line, Divide()])
+            align_sections([Section(line), Section(Divide())])
 
     def test_invalid_latitude_and_uncut_longitude_discontinuity_are_rejected(self):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:

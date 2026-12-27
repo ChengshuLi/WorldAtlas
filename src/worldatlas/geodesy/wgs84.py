@@ -164,6 +164,19 @@ def geodesic_distance(first: Sequence[float], second: Sequence[float]) -> float:
     return value
 
 
+def geodesic_length(points: Sequence[Sequence[float]]) -> float:
+    """Measure a path on WGS84, including each intermediate vertex.
+
+    Args:
+        points: Ordered longitude and latitude pairs in degrees.
+
+    Returns:
+        Total geodesic length of the consecutive edges in metres.
+    """
+    lon, lat = np.asarray(points, dtype=np.float64).T
+    return float(_GEOD.line_length(lon, lat))
+
+
 def geodesic_distances(
     lon1: ArrayLike, lat1: ArrayLike, lon2: ArrayLike, lat2: ArrayLike
 ) -> NDArray[np.float64]:

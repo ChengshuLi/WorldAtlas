@@ -9,7 +9,7 @@ from pyproj import CRS, Transformer
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 from shapely import linestrings
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString
 
 from worldatlas.geodesy.wgs84 import (
     geodesic,
@@ -373,35 +373,6 @@ def _cells_reachable_from_divide(
     if not len(eligible):
         raise ValueError('no source-backed divide flows to the selected drainage group')
     return eligible
-
-
-def retained_stream_connector(
-    route: LineString,
-    flow_cells: int,
-    first: tuple[float, float],
-    last: tuple[float, float],
-) -> float:
-    """Measure the geodesic portion of a clipped stream-head route.
-
-    Args:
-        route: Full route from the neighboring cell through the flow cells to the head.
-        flow_cells: Number of flow centers following the neighboring cell.
-        first: First retained point in boundary order.
-        last: Last retained point in boundary order.
-
-    Returns:
-        Metres of the final connector retained in either traversal direction.
-    """
-    # Vertex zero lies across the divide, so the last flow center is at
-    # index flow_cells. Only the segment beyond it is a geodesic connector.
-    center = route.coords[flow_cells]
-    (start, a), (end, b) = sorted(
-        (route.project(Point(point)), point) for point in (first, last)
-    )
-    offset = route.project(Point(center))
-    if end <= offset:
-        return 0.0
-    return geodesic_distance(center if start < offset else a, b)
 
 
 def connect_divide_to_stream_head(

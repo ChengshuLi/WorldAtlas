@@ -10,6 +10,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    geodesic_length,
     longitude_in_range,
     split_dateline,
 )
@@ -19,6 +20,14 @@ REFERENCE_GEOD = Geod(ellps="WGS84")
 
 class GeodesicTests(unittest.TestCase):
     """Cover segment spacing, longitude wrapping, and invalid inputs."""
+
+    def test_geodesic_length_keeps_bends_and_stationary_waypoints(self):
+        points = [(179., 45.), (180., 46.), (-179., 45.)]
+        length = geodesic_length(points)
+        self.assertEqual(length, sum(REFERENCE_GEOD.inv(*a, *b)[2]
+                                     for a, b in zip(points, points[1:])))
+        self.assertGreater(length, geodesic_distance(points[0], points[-1]))
+        self.assertEqual(geodesic_length(points[:1]), 0.)
 
     def test_longitude_conversion_preserves_points_already_in_range(self):
         self.assertEqual(longitude_in_range(-170, 0), 190)
