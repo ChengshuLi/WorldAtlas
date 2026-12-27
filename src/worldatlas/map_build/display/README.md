@@ -10,7 +10,9 @@ The map builder writes `map-modes.json` after assembling and encoding the divisi
 
 ### One grid, several views
 
-The builder projects each [map code](../README.md#reading-the-output) onto its owner at each built level. For example, a location’s code can display its province in the Province view. In `map-modes.json`, each mode lists the owner IDs in map-code order (`entity_ids_in_map_code_order`). A `null` entry means the cell has no owner at this level. The legend totals land and water cells by owner. All cells without an owner at this level, including water, count toward `unbuilt_cells`.
+The builder projects each [map code](../README.md#reading-the-output) onto its owner at each built level. For example, a location’s code can display its province in the Province view. In `map-modes.json`, each mode lists the owner IDs in map-code order (`entity_ids_in_map_code_order`). A `null` entry means the code is unused or its cells have no owner at this level.
+
+The legend totals land and water cells by owner. Only cells without an owner at this level count toward `unbuilt_cells`. Unused codes contribute zero cells.
 
 ### Find neighbors and choose colors
 
