@@ -12,6 +12,7 @@ from numba import njit
 
 from worldatlas.geodesy.wgs84 import MAX_RADIUS, earth_centered_points
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.tiles import tile_centers_and_angular_radii
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.water import shore_distance
 from worldatlas.map_build.water.shore_distance import ShoreIndexes
@@ -131,23 +132,14 @@ class _ShoreSearch:
             proven, and a Boolean array marking rectangles beyond the band.
         """
         top, bottom, left, right = rectangles
-        step = self.grid.step
-        latitudes = 90 - (self.first_row + (top + bottom) / 2) * step
-        longitudes = -180 + (self.first_column + (left + right) / 2) * step
-
-        # Longitude steps are widest at the latitude nearest the equator.
-        half_lat = (bottom - top - 1) * step / 2
-        half_lon = (right - left - 1) * step / 2
-        closest_to_equator = np.maximum(0, np.abs(latitudes) - half_lat)
-        radii = (
-            np.hypot(
-                MAX_RADIUS * np.deg2rad(half_lat),
-                MAX_RADIUS
-                * np.cos(np.deg2rad(closest_to_equator))
-                * np.deg2rad(half_lon),
-            )
-            + 0.01
+        latitudes, longitudes, angles = tile_centers_and_angular_radii(
+            self.grid,
+            self.first_column + left,
+            self.first_column + right,
+            self.first_row + top,
+            self.first_row + bottom,
         )
+        radii = MAX_RADIUS * angles + 0.01
 
         owners = np.zeros(len(top), dtype=np.uint32)
         band = self.band

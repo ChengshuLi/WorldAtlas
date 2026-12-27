@@ -1,6 +1,5 @@
 """Locate map tiles and split horizontal cell runs at tile boundaries."""
 
-import math
 from collections.abc import Iterator
 from typing import NamedTuple
 
@@ -35,32 +34,37 @@ def tile_cell_bounds(
     return first_column, end_column, first_row, end_row
 
 
-def tile_center_and_angular_radius(
-    grid: Grid, bounds: tuple[int, int, int, int]
-) -> tuple[float, float, float]:
-    """Find a tile's centre and a bound on its reach from that centre.
+def tile_centers_and_angular_radii(
+    grid: Grid,
+    left: np.ndarray,
+    right: np.ndarray,
+    top: np.ndarray,
+    bottom: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Bound the distance from each rectangle's centre to its cell centres.
 
     Args:
-        grid: Layout of the full map.
-        bounds: (first column, end column, first row, end row), with exclusive ends.
+        grid: Full map grid.
+        left: First columns.
+        right: Exclusive end columns.
+        top: First rows.
+        bottom: Exclusive end rows.
 
     Returns:
-        (centre latitude in degrees, centre longitude in degrees, radius in radians).
+        Centre latitudes and longitudes in degrees and angular bounds in radians.
     """
-    first_column, end_column, first_row, end_row = bounds
-    # Tile dimensions count cells. The distance check compares angles in radians.
-    # Half the height plus half the width bounds the angle to every cell.
-    angular_radius = (
-        ((end_row - first_row) + (end_column - first_column))
-        * grid.step
-        * math.pi
-        / 360
+    latitudes = grid.north - (top + bottom) * grid.step / 2
+    longitudes = grid.west + (left + right) * grid.step / 2
+    # Follow a straight path in latitude and longitude to any cell centre.
+    # The widest longitude step along it occurs nearest the equator. Using
+    # that width for the whole diagonal bounds the shorter great-circle arc.
+    half_lat = (bottom - top - 1) * grid.step / 2
+    half_lon = (right - left - 1) * grid.step / 2
+    closest = np.maximum(0, np.abs(latitudes) - half_lat)
+    radii = np.hypot(
+        np.deg2rad(half_lat), np.cos(np.deg2rad(closest)) * np.deg2rad(half_lon)
     )
-    return (
-        grid.north - (first_row + end_row) * grid.step / 2,
-        grid.west + (first_column + end_column) * grid.step / 2,
-        angular_radius,
-    )
+    return latitudes, longitudes, radii
 
 
 def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:

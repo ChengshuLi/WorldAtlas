@@ -13,7 +13,7 @@ from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
     split_runs_into_tile_columns,
-    tile_center_and_angular_radius,
+    tile_centers_and_angular_radii,
 )
 
 
@@ -52,15 +52,18 @@ class ShoreTileGeometry(NamedTuple):
             An N-by-3 array of centres on the unit sphere, N radii in radians,
             and N collections of owner IDs, all in the order of the input tiles.
         """
-        centers_and_radii = []
+        cells = []
         owner_entity_ids_by_tile = []
         for bounds, owner_entity_ids in bounds_and_owners:
-            centers_and_radii.append(tile_center_and_angular_radius(grid, bounds))
+            cells.append(bounds)
             owner_entity_ids_by_tile.append(owner_entity_ids)
-        geometry = np.asarray(centers_and_radii).reshape(-1, 3)
+        left, right, top, bottom = np.asarray(cells).reshape(-1, 4).T
+        latitudes, longitudes, radii = tile_centers_and_angular_radii(
+            grid, left, right, top, bottom
+        )
         return cls(
-            unit_sphere(geometry[:, 0], geometry[:, 1]),
-            geometry[:, 2].copy(),
+            unit_sphere(latitudes, longitudes),
+            radii,
             tuple(owner_entity_ids_by_tile),
         )
 

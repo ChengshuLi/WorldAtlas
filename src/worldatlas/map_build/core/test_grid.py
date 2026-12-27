@@ -6,7 +6,10 @@ import unittest
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.tiles import group_tile_indices
+from worldatlas.map_build.core.tiles import (
+    group_tile_indices,
+    tile_centers_and_angular_radii,
+)
 
 
 class GridTests(unittest.TestCase):
@@ -17,6 +20,31 @@ class GridTests(unittest.TestCase):
             [(k, ids.tolist()) for k, ids in group_tile_indices(keys)],
             [(1, [1, 4]), (3, [3]), (5, [0, 2])],
         )
+
+    def test_tile_radius_bounds_every_cell_center(self):
+        grid = Grid(360, 180, 1)
+        # A single cell, polar tiles at the seam, and an equator crossing.
+        boxes = np.array([
+            [15, 16, 6, 7],
+            [0, 35, 0, 4],
+            [325, 360, 176, 180],
+            [110, 145, 83, 96],
+            [0, 360, 0, 180],
+        ])
+        lat, lon, radius = tile_centers_and_angular_radii(grid, *boxes.T)
+        self.assertEqual(radius[0], 0)
+        self.assertLess(radius[1], radius[3])
+        for (left, right, top, bottom), y, x, bound in zip(boxes, lat, lon, radius):
+            rows, cols = np.mgrid[top:bottom, left:right]
+            phi = np.deg2rad(grid.latitude(rows))
+            delta = np.deg2rad(grid.longitude(cols) - x)
+            origin = math.radians(y)
+            hav = (
+                np.sin((phi - origin) / 2) ** 2
+                + math.cos(origin) * np.cos(phi) * np.sin(delta / 2) ** 2
+            )
+            arc = 2 * np.arcsin(np.sqrt(hav))
+            self.assertLessEqual(arc.max(), bound + 1e-14)
 
     def test_grid_rejects_bad_origins_steps_and_dimensions(self):
         for change in (
