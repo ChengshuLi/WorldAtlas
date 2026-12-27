@@ -94,7 +94,7 @@ def _scaled_segment(
 def _crossings(
     x0: int, y0: int, x1: int, y1: int, scale: int, rows: range
 ) -> Iterator[tuple[int, int, int]]:
-    """Intersect a nonhorizontal segment with a range of row centres.
+    """Intersect a segment with row centres after ordering it by increasing y.
 
     Yields:
         Row, column immediately west of the crossing, and division remainder.
@@ -125,18 +125,20 @@ def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, i
     # no cell centre. Compare offsets from the grid origin so equal
     # positions round the same way on both sides of each comparison.
     candidates = np.ones(len(endpoints), dtype=bool)
-    for offsets, cells in (
-        (endpoints[:, :, 0] - grid.west, np.arange(grid.width)),
-        (grid.north - endpoints[:, :, 1], np.arange(grid.height)),
+    for offsets, size in (
+        (endpoints[:, :, 0] - grid.west, grid.width),
+        (grid.north - endpoints[:, :, 1], grid.height),
     ):
-        centres = (cells + 0.5) * grid.step
-        lo, hi = np.sort(offsets, axis=1).T
+        centres = np.arange(0.5, size) * grid.step
+        start, end = offsets.T
+        lo, hi = np.minimum(start, end), np.maximum(start, end)
         candidates &= centres.searchsorted(lo) < centres.searchsorted(hi, side="right")
     hits: set[tuple[int, int]] = set()
     for i in np.flatnonzero(candidates):
         a, b = map(tuple, endpoints[i])
         interior = []
-        for point, cell in _centre_vertices(endpoints[i], grid, grid.bounds):
+        first, last = grid.exact_position(*a), grid.exact_position(*b)
+        for point, cell in _centre_vertices(first, last, grid):
             if cell is not None:
                 hits.add(cell)
             if point == a or point == b:
@@ -154,7 +156,9 @@ def insert_segment_centres(segments: np.ndarray, grid: Grid) -> set[tuple[int, i
 
 
 def _centre_vertices(
-    endpoints: np.ndarray, grid: Grid, bounds: tuple[int, int, int, int]
+    first: tuple[Fraction, Fraction],
+    last: tuple[Fraction, Fraction],
+    grid: Grid,
 ) -> Iterator[tuple[tuple[float, float], tuple[int, int] | None]]:
     """Keep the side of a centre stable when an overlay clips the segment.
 
@@ -162,28 +166,23 @@ def _centre_vertices(
         Geographic vertex and, only for an exact hit, its column and row.
         Columns can extend into the adjacent copy across the date line.
     """
-    left, right, top, bottom = bounds
-    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
-    a, b = endpoints
-    x0, y0, x1, y1, scale = _scaled_segment(
-        ((Fraction(a[0]) - west) / step, (north - Fraction(a[1])) / step),
-        ((Fraction(b[0]) - west) / step, (north - Fraction(b[1])) / step),
-    )
+    x0, y0, x1, y1, scale = _scaled_segment(first, last)
     # Scan columns on shallow lines so interpolation always uses the
     # longer axis. This also handles horizontal lines without a separate scan.
     columns = abs(x1 - x0) > abs(y1 - y0)
     if columns:
         x0, y0, x1, y1 = y0, x0, y1, x1
-        left, right, top, bottom = top, bottom, left, right
     if y0 == y1:
         return  # Repeated source vertex.
     reverse = y0 > y1
     if reverse:
         x0, y0, x1, y1 = x1, y1, x0, y0
     half = scale // 2
-    first = max(top, (y0 + half - 1) // scale)
-    stop = min(bottom, (y1 + half) // scale)
-    rows = range(first, stop)
+    # Clipping keeps a horizontal or vertical line's constant coordinate.
+    # Skip it unless it passes through cell centres.
+    if x0 == x1 and x0 % scale != half:
+        return
+    rows = range((y0 + half - 1) // scale, (y1 + half) // scale)
     if reverse:
         rows = rows[::-1]
     denominator = (y1 - y0) * scale
@@ -195,9 +194,10 @@ def _centre_vertices(
         if 2 * remainder > denominator:
             col += 1
             remainder -= denominator
-        if not left <= col < right or abs(remainder) / denominator > limit:
-            continue
         x, y = (row, col) if columns else (col, row)
+        # Longitude wraps across the seam. Only latitude has a hard limit.
+        if not 0 <= y < grid.height or abs(remainder) / denominator > limit:
+            continue
         lon, lat = float(grid.longitude(x)), float(grid.latitude(y))
         if remainder == 0:
             yield (lon, lat), (x, y)
@@ -206,7 +206,7 @@ def _centre_vertices(
             # on its true side, never onto the centre.
             origin = lat if columns else lon
             delta = -remainder if columns else remainder
-            value = float(Fraction(origin) + step * delta / denominator)
+            value = float(Fraction(origin) + Fraction(grid.step) * delta / denominator)
             if value == origin:
                 value = math.nextafter(origin, math.inf if delta > 0 else -math.inf)
             yield ((lon, value) if columns else (value, lat)), None
@@ -225,14 +225,9 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
     for a, b in pairwise(line.coords):
         shift = longitude_shift(a[0], b[0])
         if shift and a[1] != b[1]:
-            # Keep the original endpoint precision in the adjacent grid copy.
-            end = (Fraction(b[0]) + shift, b[1])
-            vertices = _centre_vertices(
-                np.asarray([a, end]),
-                grid,
-                (-grid.width, 2 * grid.width, 0, grid.height),
-            )
-            for point, _ in vertices:
+            first = grid.exact_position(*a)
+            last = grid.exact_position(*b, longitude_offset=shift)
+            for point, _ in _centre_vertices(first, last, grid):
                 if point != a and point != b:
                     points.append(point)
         points.append(b)
@@ -245,9 +240,8 @@ def _scan_crossings(
     x1: int,
     y1: int,
     scale: int,
-    row_count: int,
-    first_edge: int,
-    last_edge: int,
+    scanlines: range,
+    edges: range,
     *,
     scan_rows: bool,
 ) -> Iterator[tuple[int, int]]:
@@ -263,9 +257,8 @@ def _scan_crossings(
         x1: Scaled last endpoint along the scanline.
         y1: Scaled last endpoint across scanlines.
         scale: Integer units in one cell.
-        row_count: Number of scanlines.
-        first_edge: Smallest edge index to consider.
-        last_edge: Largest edge index to consider.
+        scanlines: Contiguous range of rows or columns to scan.
+        edges: Edge indices to keep along each scanline.
         scan_rows: True for east-west edges, false for north-south edges
             with the input axes swapped.
 
@@ -283,8 +276,8 @@ def _scan_crossings(
     # northern end. Looking west includes the eastern end instead.
     half = scale // 2
     endpoint_adjustment = int(scan_rows)
-    first_row = max(0, (y0 + half - endpoint_adjustment) // scale)
-    last_row = min(row_count - 1, (y1 - half - endpoint_adjustment) // scale)
+    first_row = max(scanlines.start, (y0 + half - endpoint_adjustment) // scale)
+    last_row = min(scanlines.stop - 1, (y1 - half - endpoint_adjustment) // scale)
     # When the crossing is exactly at a centre, the south step dominates.
     # On a row scan the crossing moves west only if the line slopes west as
     # it goes south. On a column scan the shifted centre is always farther
@@ -294,7 +287,7 @@ def _scan_crossings(
     for row, edge, remainder in _crossings(x0, y0, x1, y1, scale, rows):
         if remainder == 0 and use_previous_edge:
             edge -= 1
-        if first_edge <= edge <= last_edge:
+        if edge in edges:
             yield row, edge
 
 
@@ -307,9 +300,6 @@ def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
     """
     rings, faces = get_rings(parts, return_index=True)
     points, ids = get_coordinates(rings, return_index=True)
-    # Move the requested row to row zero for a single exact scanline.
-    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
-    north -= y * step
     # Exclude edges outside the eastward ray before exact arithmetic.
     east = points[:, 0] - grid.west
     south = grid.north - points[:, 1]
@@ -325,12 +315,13 @@ def face_at_centre(parts: np.ndarray, grid: Grid, x: int, y: int) -> int:
     # contributes its own crossings to the same polygon.
     inside = np.zeros(len(parts), dtype=bool)
     for i in np.flatnonzero(candidates):
-        a, b = [
-            ((Fraction(lon) - west) / step, (north - Fraction(lat)) / step)
-            for lon, lat in points[i : i + 2]
-        ]
+        a = grid.exact_position(*points[i])
+        b = grid.exact_position(*points[i + 1])
         for _ in _scan_crossings(
-            *_scaled_segment(a, b), 1, x, grid.width - 1, scan_rows=True
+            *_scaled_segment(a, b),
+            range(y, y + 1),
+            range(x, grid.width),
+            scan_rows=True,
         ):
             inside[faces[ids[i]]] ^= True
     (face,) = np.flatnonzero(inside)
@@ -355,6 +346,8 @@ def rasterize_barriers(
         convention for exact hits.
     """
     cuts = CutEdges()
+    rows, columns = range(height), range(width)
+    horizontal, vertical = range(-1, width - 1), range(height - 1)
 
     for path in paths:
         check_cancelled()
@@ -373,14 +366,14 @@ def rasterize_barriers(
             # Crossings on a row block moves between columns. Swap the axes
             # to find crossings on a column that block moves between rows.
             for y, x in _scan_crossings(
-                x0, y0, x1, y1, scale, height, -1, width - 2, scan_rows=True
+                x0, y0, x1, y1, scale, rows, horizontal, scan_rows=True
             ):
                 if x == -1:
                     cuts.add_wrap(y)
                 else:
                     cuts.add_h(y, x)
             for x, y in _scan_crossings(
-                y0, x0, y1, x1, scale, width, 0, height - 2, scan_rows=False
+                y0, x0, y1, x1, scale, columns, vertical, scan_rows=False
             ):
                 cuts.add_v(y, x)
     return cuts
@@ -440,7 +433,6 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         lines = [part.coords for part in get_parts(joined)]
 
     copies = []
-    west, north, step = map(Fraction, (grid.west, grid.north, grid.step))
     for line in lines:
         coordinates = tuple(map(tuple, line))
         coordinates = min(coordinates, coordinates[::-1])
@@ -450,12 +442,7 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         for lon, lat in coordinates:
             if previous is not None:
                 offset += longitude_shift(previous, lon)
-            path.append(
-                (
-                    (Fraction(lon) + offset - west) / step,
-                    (north - Fraction(lat)) / step,
-                )
-            )
+            path.append(grid.exact_position(lon, lat, longitude_offset=offset))
             previous = lon
         # A path can wrap around the globe more than once. Keep every copy
         # that reaches the grid or its one-column margin at the longitude seam.
