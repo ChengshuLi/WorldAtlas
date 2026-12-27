@@ -62,12 +62,15 @@ class CompiledRule(RuleSettings):
     targets: list[CompiledTarget]
 
 
-def cuts_landmass(rule: CompiledRule) -> bool:
-    """Decide whether to draw this rule's boundaries on coastal polygons.
+def uses_landmass_cut(rule: CompiledRule) -> bool:
+    """Check whether the rule cuts landmass polygons before assigning cells.
+
+    Args:
+        rule: Compiled rule with its scope selectors.
 
     Returns:
-        True for a land cut with point selectors. The unit determines how
-        to assign the pieces after the cut.
+        True for a land division with a component or landmass scope point.
+        The unit determines how to assign the pieces after the cut.
     """
     return (
         rule["operation"] == "divide_area"

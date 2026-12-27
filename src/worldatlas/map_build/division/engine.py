@@ -29,7 +29,7 @@ from worldatlas.map_build.division.contracts import (
     CompiledDivision,
     CompiledRule,
     DivisionReuseInputs,
-    cuts_landmass,
+    uses_landmass_cut,
 )
 from worldatlas.map_build.division.land_faces import scoped_components
 from worldatlas.map_build.division.nearest_rules import (
@@ -286,7 +286,7 @@ def execute_rule(
                     rule["targets"],
                     directory,
                     land_sources=context.land_sources(dry_land=False)
-                    if cuts_landmass(rule)
+                    if uses_landmass_cut(rule)
                     else None,
                     world=context.parent_id == 0,
                     workers=context.division_workers,
