@@ -141,6 +141,8 @@ class Scope:
         Raises:
             ValueError: A point does not identify dry land within the parent.
         """
+        if not points:
+            return set()
         dry_land = self.physical_component_grid("land")
         landmass = self.physical_component_grid("landmass")
         ids: set[int] = set()
@@ -183,7 +185,7 @@ class Scope:
                 a physical class the rule cannot claim.
         """
         scope_point_component_ids_by_class: dict[str, set[int]] = {
-            "land": self.components_on_landmasses(landmasses) if landmasses else set(),
+            "land": self.components_on_landmasses(landmasses),
             "water": set(),
         }
         rule_physical_class = self.rule["physical_class"]
