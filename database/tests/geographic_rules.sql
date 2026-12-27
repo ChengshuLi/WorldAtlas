@@ -35,6 +35,10 @@ UPDATE atlas.geographic_rule_features SET role='reference_landmass'
 WHERE rule_id='remaining' AND role='reference_component';
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
+-- References of both kinds can coexist on one nearest-land rule.
+INSERT INTO atlas.geographic_rule_features VALUES ('remaining','point','reference_component');
+SET CONSTRAINTS ALL IMMEDIATE;
+SET CONSTRAINTS ALL DEFERRED;
 -- A mixed query filter may feed a water-only owner. Actual emitted cells are
 -- checked against that owner's physical class during claim consolidation.
 INSERT INTO atlas.geographic_entities(id,name,level_id,parent_id,physical_class)
@@ -46,6 +50,14 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 DO $$ DECLARE feature text; invalid_settings record; invalid_band double precision;
 BEGIN
+ BEGIN
+  DELETE FROM atlas.geographic_rule_features WHERE rule_id='remaining';
+  INSERT INTO atlas.geographic_rule_features VALUES ('remaining','point','scope_component');
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'nearest land accepted a scope without a reference';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM NOT LIKE 'invalid feature role counts%' THEN RAISE; END IF;
+ END;
  BEGIN
   INSERT INTO atlas.geographic_rule_features VALUES ('water','point','scope_landmass');
   SET CONSTRAINTS ALL IMMEDIATE;
