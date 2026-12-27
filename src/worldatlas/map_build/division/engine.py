@@ -745,6 +745,7 @@ class ParentDivision:
         self,
         rules: Sequence[CompiledRule],
         snapshot: Path,
+        checkpoint_inputs: list[FilePin],
         starting_inputs: Mapping[str, JSONValue],
         saved_claims: Mapping[str, OwnershipReceipt],
     ) -> dict[str, OwnershipReceipt]:
@@ -753,19 +754,13 @@ class ParentDivision:
         Args:
             rules: Rules that can run independently.
             snapshot: Ownership layer before this group.
+            checkpoint_inputs: Files shared by the rules and their merge.
             starting_inputs: Shared division inputs and the starting grid's checksums.
             saved_claims: Claim receipts from an earlier build, keyed by rule ID.
 
         Returns:
             Claim receipts keyed by rule ID, in rule order.
         """
-        # Every rule reads the same starting ownership grid and writes its own
-        # claim grid. The caller merges the claims after the rules finish.
-        inputs = (
-            self.input_pins
-            + self.file_checksums.row_streams(snapshot)
-            + self.file_checksums.row_streams(self.membership_directory)
-        )
         # Resume verifies the files at their saved paths. Reuse across builds
         # compares their contents, which can match at different paths.
         starting_inputs_sha256 = hashlib.sha256(
@@ -807,36 +802,33 @@ class ParentDivision:
                 directory.name,
                 partial(execute_rule, self, rule, snapshot, directory),
                 [directory],
-                inputs=inputs,
+                inputs=checkpoint_inputs,
             )
             claim_directory = Path(result["directory"])
             return rule_id, OwnershipReceipt(
                 directory=str(claim_directory),
                 definition_sha256=rule_definition_sha256,
-                outputs=[
-                    *self.file_checksums.row_streams(claim_directory),
-                    self.file_checksums.pin(claim_directory / "report.json"),
-                ],
+                outputs=self.file_checksums.layer(claim_directory),
                 reused=False,
             )
 
         return dict(run_threaded(run, rules, self.division_workers))
 
     def merge_group_claims(
-        self, name: str, snapshot: Path, claim_receipts: Mapping[str, OwnershipReceipt]
+        self,
+        name: str,
+        snapshot: Path,
+        checkpoint_inputs: list[FilePin],
+        claim_receipts: Mapping[str, OwnershipReceipt],
     ) -> None:
         """Check a group's claims and advance the current ownership grid.
 
         Args:
             name: Name of the rule group.
             snapshot: Ownership layer before the group ran.
+            checkpoint_inputs: Files pinned before preparing the rules' claims.
             claim_receipts: Claim layers in rule order, keyed by rule ID.
         """
-        inputs = (
-            self.input_pins
-            + self.file_checksums.row_streams(snapshot)
-            + self.file_checksums.row_streams(self.membership_directory)
-        )
         directory = self.calculation_directory / name
         # The checkpoint verifies every claim file before the merge reads it.
         claim_pins = [
@@ -855,7 +847,7 @@ class ParentDivision:
                 self.child_eligibility,
             ),
             [directory],
-            inputs=inputs + claim_pins,
+            inputs=checkpoint_inputs + claim_pins,
         )
         self.current_ownership_directory = Path(result["directory"])
 
@@ -869,15 +861,14 @@ class ParentDivision:
         if not rules:
             return
         snapshot = self.current_ownership_directory
+        snapshot_pins = self.file_checksums.row_streams(snapshot)
         # Compare the starting grid's bytes so a new run can use the same
         # assignments even when they were written to a different directory.
         # Water groups leave the land owners intact. The starting grid still
         # contains the land labels used to choose shores.
         starting_inputs = {
             **self.shared_reuse_inputs,
-            "starting_ownership": [
-                pin["sha256"] for pin in self.file_checksums.row_streams(snapshot)
-            ],
+            "starting_ownership": [pin["sha256"] for pin in snapshot_pins],
         }
         group_reuse_inputs = {
             **starting_inputs,
@@ -898,20 +889,21 @@ class ParentDivision:
             receipt = saved_group.copy()
             receipt["reused"] = True
         else:
+            # The merge must reject any change to the inputs the rules used.
+            checkpoint_inputs = [
+                *self.input_pins,
+                *snapshot_pins,
+                *self.file_checksums.row_streams(self.membership_directory),
+            ]
             saved_claims = {} if saved_group is None else saved_group["claims"]
             claim_receipts = self.prepare_group_claims(
-                rules, snapshot, starting_inputs, saved_claims
+                rules, snapshot, checkpoint_inputs, starting_inputs, saved_claims
             )
-            self.merge_group_claims(name, snapshot, claim_receipts)
+            self.merge_group_claims(name, snapshot, checkpoint_inputs, claim_receipts)
             receipt = RuleGroupReceipt(
                 directory=str(self.current_ownership_directory),
                 definition_sha256=group_definition_sha256,
-                outputs=[
-                    *self.file_checksums.row_streams(self.current_ownership_directory),
-                    self.file_checksums.pin(
-                        self.current_ownership_directory / "report.json"
-                    ),
-                ],
+                outputs=self.file_checksums.layer(self.current_ownership_directory),
                 reused=False,
                 claims=claim_receipts,
             )
