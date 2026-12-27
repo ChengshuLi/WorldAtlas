@@ -473,6 +473,7 @@ class RuleIndex:
             # Resolve any attached point to geometry so the rule can use it
             # directly when assigning a piece to this child.
             compiled_targets: list[CompiledTarget] = []
+            seen_labels: set[str] = set()
             for target in self.targets.get(rule_id, ()):
                 child_id = target["entity_id"]
                 if child_id not in children:
@@ -482,6 +483,11 @@ class RuleIndex:
                 label_id = target["label_point_id"]
                 point = None
                 if label_id is not None:
+                    if label_id in seen_labels:
+                        raise ValueError(
+                            f"rule {rule_id!r}: duplicate label point {label_id!r}"
+                        )
+                    seen_labels.add(label_id)
                     feature = features.get(label_id)
                     if feature is None or feature["geometry"]["type"] != "Point":
                         raise ValueError(
