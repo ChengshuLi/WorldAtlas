@@ -38,10 +38,10 @@ Choose a new output directory whose parent exists.
 ```bash
 work=/absolute/path/to/WorldAtlas-work
 worldatlas-compare "$work/runs/preview" v8.3 "$work/runs/v8.3-diff" \
-  --work-dir "$work"
+  --cache-dir "$work/inputs"
 ```
 
-Pass the workspace root to `--work-dir`. The command appends `inputs/` itself. It compares each cell by entity ID and physical class. Renumbering map codes alone leaves the counts unchanged. Renumbering entities counts as a change even when their names match.
+The command compares each cell by entity ID and physical class. Renumbering map codes alone leaves the counts unchanged. Renumbering entities counts as a change even when their names match.
 
 `report.json` gives totals and counts by transition. Each transition uses the original map codes from the two builds. `changes.u32le` records the row, first column, exclusive end column, old code and new code for each changed span. `change-rows.u64le` indexes those records by row. [Comparison format](core/comparison.py)
 

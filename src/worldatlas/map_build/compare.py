@@ -23,7 +23,7 @@ from worldatlas.source_assets.cache import SourceCache
 
 
 def compare_release(
-    run: Path, release: str, output: Path, *, work_dir: Path
+    run: Path, release: str, output: Path, *, cache_dir: Path
 ) -> ComparisonReport:
     """Write a cell-change report for a completed build and a release.
 
@@ -31,7 +31,7 @@ def compare_release(
         run: Completed build directory containing the final grid and input selection.
         release: Official version or numbered release candidate to compare against.
         output: New directory for the report and binary change files.
-        work_dir: Workspace whose ``inputs/`` directory caches release files.
+        cache_dir: Directory holding cached release files.
 
     Returns:
         The JSON report with change counts, bounds, and stream checksums.
@@ -74,7 +74,7 @@ def compare_release(
         if sha256_file(final / name) != digest:
             raise ValueError("final map files changed after the build")
 
-    with closing(SourceCache(work_dir / "inputs")) as cache:
+    with closing(SourceCache(cache_dir)) as cache:
         pins = cache_release_reference(release, cache)
     rows, runs = pins["reference_rows"], pins["reference_runs"]
     config = read_json(pins["reference_config"])
@@ -117,15 +117,15 @@ def main() -> None:
     )
     parser.add_argument("output", type=Path, help="new directory for comparison files")
     parser.add_argument(
-        "--work-dir",
+        "--cache-dir",
         type=Path,
         required=True,
-        help="workspace with the shared inputs cache",
+        help="directory holding downloaded input files",
     )
     args = parser.parse_args()
     try:
         report = compare_release(
-            args.run, args.release, args.output, work_dir=args.work_dir
+            args.run, args.release, args.output, cache_dir=args.cache_dir
         )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

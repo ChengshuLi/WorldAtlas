@@ -668,7 +668,7 @@ class EndToEndTests(unittest.TestCase):
                     return_value=comparison_pins,
                 ):
                     compared = comparison_command.compare_release(
-                        run_path, "v9.0", comparison_path, work_dir=root
+                        run_path, "v9.0", comparison_path, cache_dir=inputs
                     )
                 self.assertEqual(compared["compared_by"], "entity_and_physical_class")
                 self.assertEqual(compared["changed_cells"], 0)

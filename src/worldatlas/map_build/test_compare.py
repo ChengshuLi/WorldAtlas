@@ -23,6 +23,7 @@ from worldatlas.shared.files import compact_json_bytes, pin_file, read_json, sha
 class CompareCommandTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.cache_dir = self.root / "shared-cache"
         self.run = self.root / "run"
         self.run.mkdir()
         self.grid = Grid(4, 1, 90)
@@ -108,7 +109,7 @@ class CompareCommandTests(unittest.TestCase):
 
     def compare(self):
         return command.compare_release(
-            self.run, "v8.3", self.output, work_dir=self.root
+            self.run, "v8.3", self.output, cache_dir=self.cache_dir
         )
 
     def test_command_compares_assignments_and_reuses_files_for_another_release(self):
@@ -121,8 +122,8 @@ class CompareCommandTests(unittest.TestCase):
                     str(self.run),
                     "v8.3",
                     str(self.output),
-                    "--work-dir",
-                    str(self.root),
+                    "--cache-dir",
+                    str(self.cache_dir),
                 ],
             ),
             redirect_stdout(io.StringIO()) as stdout,
@@ -144,7 +145,7 @@ class CompareCommandTests(unittest.TestCase):
 
         reissued = []
         for name, pin, decoded_hash in self.streams:
-            (self.root / "inputs" / pin["sha256"] / Path(pin["r2_key"]).name).unlink()
+            (self.cache_dir / pin["sha256"] / Path(pin["r2_key"]).name).unlink()
             reissued.append(
                 releases.ReleaseStream(
                     name, {**pin, "r2_key": f"another/{name}.u32le.gz"}, decoded_hash
@@ -152,7 +153,7 @@ class CompareCommandTests(unittest.TestCase):
             )
         self.release_assets.return_value = (reissued, self.config_pin)
         second = command.compare_release(
-            self.run, "v8.4-rc.2", self.root / "second", work_dir=self.root
+            self.run, "v8.4-rc.2", self.root / "second", cache_dir=self.cache_dir
         )
         self.assertEqual(second["input_sha256"], report["input_sha256"])
         self.assertEqual(self.storage.get_object.call_count, 3)
@@ -167,8 +168,8 @@ class CompareCommandTests(unittest.TestCase):
                     str(self.run),
                     "v8.3",
                     str(self.output),
-                    "--work-dir",
-                    str(self.root),
+                    "--cache-dir",
+                    str(self.cache_dir),
                 ],
             ),
             redirect_stderr(io.StringIO()) as stderr,
@@ -212,5 +213,5 @@ class CompareCommandTests(unittest.TestCase):
             ValueError, "decoded reference stream hash mismatch"
         ):
             self.compare()
-        self.assertEqual(list((self.root / "inputs").glob("release-*/*")), [])
+        self.assertEqual(list(self.cache_dir.glob("release-*/*")), [])
         self.assertFalse(self.output.exists())
