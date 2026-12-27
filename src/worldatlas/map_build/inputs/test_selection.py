@@ -353,6 +353,9 @@ class HierarchyConcurrencyTests(unittest.TestCase):
                                     "INSERT INTO atlas.geographic_entities(id,name,level_id,parent_id,physical_class) VALUES (7,'Atlantic','continent',0,'water')"
                                 )
                                 started.set()
+                                # The deferred check can reject the commit. Keep
+                                # connection cleanup outside that failing operation.
+                                child.commit()
                             return "committed"
                         except psycopg.errors.RaiseException:
                             return "rejected"
