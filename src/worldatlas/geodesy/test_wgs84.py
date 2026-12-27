@@ -12,6 +12,8 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distances,
     geodesic_length,
     longitude_in_range,
+    planar_coordinates,
+    signed_longitudes,
     split_dateline,
 )
 
@@ -42,6 +44,17 @@ class GeodesicTests(unittest.TestCase):
             expected = [longitude_in_range(float(x), origin) for x in before]
             np.testing.assert_array_equal(longitude_in_range(source, origin), expected)
         np.testing.assert_array_equal(source, before)
+
+    def test_reversible_plane_preserves_every_vertex_in_both_directions(self):
+        for xs in ([179., -120., -110.4, -115.2], [179., -120., -10.1],
+                   [-179., 120., 10.1], [179., -100.10000000000002, -100.1]):
+            original = np.column_stack((xs, np.arange(len(xs))))
+            xy, centre = planar_coordinates([original])
+            reverse, back = planar_coordinates([original[::-1]])
+            self.assertEqual(centre, back)
+            np.testing.assert_array_equal(xy, reverse[::-1])
+            np.testing.assert_array_equal(original[:, 0], xs)
+            np.testing.assert_array_equal(signed_longitudes(xy[:, 0], centre), xs)
 
     def test_signed_date_line_crossings_preserve_original_vertices(self):
         west = -179.12345678901234

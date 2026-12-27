@@ -11,11 +11,16 @@ from osgeo import gdal, ogr
 from pydantic import Field, FiniteFloat
 from pyproj import CRS, Transformer
 from scipy.ndimage import gaussian_filter
-from shapely.geometry import LineString, MultiPoint, Point
+from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
-from worldatlas.geodesy.wgs84 import LongitudeOrigin, longitude_copies
+from worldatlas.geodesy.wgs84 import (
+    ExactPoint,
+    LongitudeOrigin,
+    exact_point,
+    longitude_copies,
+)
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.proximity import nearest_line
 from worldatlas.source_imports.watersheds.terrain import (
@@ -36,7 +41,7 @@ class OceanContourSettings(TypedDict, closed=True):
 
 
 def _nearest_contour(
-    raster: gdal.Dataset, level: float, hint: Point | MultiPoint, *, unit: str = ''
+    raster: gdal.Dataset, level: float, hint: tuple[ExactPoint, ...], *, unit: str = ''
 ) -> LineString:
     """Trace one level and select its connected line nearest the hint.
 
@@ -89,10 +94,13 @@ def trace_elevation_contour(
         heights = gaussian_filter(heights, smoothing_sigma_cells)
     raster = wrap_array_as_raster(heights, grid)
     crs = CRS.from_user_input(grid.crs)
-    if crs.equals(CRS.from_epsg(4326), ignore_axis_order=True):
-        return _nearest_contour(raster, elevation_m, longitude_copies(near), unit='m')
     from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True)
-    hint = Point(from_wgs84.transform(*near, errcheck=True))
+    native = from_wgs84.transform(*near, errcheck=True)
+    if crs.is_geographic:
+        period = math.tau / crs.axis_info[0].unit_conversion_factor
+        hint = longitude_copies(native, period=period)
+    else:
+        hint = (exact_point(native),)
     contour = _nearest_contour(raster, elevation_m, hint, unit='m')
     to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
     x, y = contour.xy

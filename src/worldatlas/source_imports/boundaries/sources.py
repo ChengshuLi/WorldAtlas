@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
-import numpy as np
 import osmium
 from osmium.filter import IdFilter
 from osmium.osm import NODE, Node
@@ -26,9 +25,10 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
 from worldatlas.geodesy.wgs84 import (
-    align_longitudes,
     fits_signed_grid,
     longitude_in_range,
+    planar_coordinates,
+    signed_longitudes,
 )
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
@@ -197,18 +197,7 @@ def _aligned_polygons(
     centre = 0
     if not all(map(fits_signed_grid, polygons)):
         rings = get_rings(get_parts(polygons))
-        origin, offsets = align_longitudes(
-            [get_coordinates(ring)[:, 0] for ring in rings]
-        )
-        centre = origin + 180
-        xy = get_coordinates(polygons)
-        shifts = np.concatenate(offsets) - centre
-        # Centring at 180 keeps nearby longitudes exact on both sides.
-        # A rounded vertex could manufacture a shared basin boundary.
-        moved = xy[:, 0] + shifts
-        if not np.array_equal(moved - shifts, xy[:, 0]):
-            raise ValueError('cannot align polygon vertices exactly')
-        xy[:, 0] = moved
+        xy, centre = planar_coordinates([get_coordinates(ring) for ring in rings])
         polygons = list(set_coordinates(polygons, xy))
     if not all(p.is_valid for p in polygons):
         raise ValueError('expected valid geometry')
@@ -258,9 +247,7 @@ def _polygon_ring_arc(
     )
     aligned = line
     if not fits_signed_grid(line):
-        xy = get_coordinates(line)
-        origin, (offsets,) = align_longitudes([xy[:, 0]])
-        xy[:, 0] += offsets - (origin + 180)
+        xy, _ = planar_coordinates([get_coordinates(line)])
         aligned = LineString(xy)
     if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
@@ -347,11 +334,9 @@ def _shared_basin_edge(
     edge = line_merge(shared)
     if not isinstance(edge, LineString):
         raise ValueError('basin groups must share one continuous, unbranched line')
-    if centre:
-        xy = get_coordinates(edge)
-        xy[:, 0] += np.where(xy[:, 0] > 0, -180, 180)
-        return LineString(xy)
-    return edge
+    xy = get_coordinates(edge)
+    xy[:, 0] = signed_longitudes(xy[:, 0], centre)
+    return LineString(xy)
 
 
 def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:

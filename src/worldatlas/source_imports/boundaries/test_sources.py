@@ -378,7 +378,12 @@ class SourceGeometryTests(unittest.TestCase):
 
     def test_polygon_alignment_must_not_round_a_vertex_onto_another(self):
         ring = [[179., 0.], [-10.1, 0.], [-10.1, 1.], [179., 1.], [179., 0.]]
-        with self.assertRaisesRegex(ValueError, 'align polygon vertices exactly'):
+        line = _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
+        self.assertEqual(list(map(list, line.coords)), ring)
+
+        # Neither side of Greenwich can shift without losing a digit.
+        ring = [[10.1, 0], [179, 0], [-10.1, 0], [-10.1, 1], [179, 1], [10.1, 1], [10.1, 0]]
+        with self.assertRaisesRegex(ValueError, 'align source vertices exactly'):
             _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
 
     def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):

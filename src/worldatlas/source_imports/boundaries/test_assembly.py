@@ -232,17 +232,24 @@ class AssemblyTests(unittest.TestCase):
                     ).geometry
                     self.assertEqual(result, {'type': 'LineString', 'coordinates': parts})
 
-    def test_date_line_path_keeps_a_tiny_west_longitude_on_either_grid_edge(self):
-        west = -1e-15
-        self.assertEqual(west + 360, 360.)
+    def test_greenwich_contact_and_crossing_have_the_same_rule_on_both_sides(self):
+        tiny = 1e-15
+        self.assertEqual(360 - tiny, 360.)
         for sign in (-1, 1):
-            points = [(179 * sign, 0), (-179 * sign, 1), (-60 * sign, 2), (west, 3)]
-            sections = [Section(LineString(points))]
-            origin = align_sections(sections)
-            line = assemble_boundary_line(
-                sections, [], Join(points[0]), Join(points[-1]), origin,
-            )
-            self.assertEqual(line.geometry['coordinates'][-1], [west, 3])
+            path = [(179 * sign, 0), (-179 * sign, 1), (-60 * sign, 2)]
+            for x in (0., -sign * tiny, sign * tiny):
+                points = [*path, (x, 3)]
+                for order in (points, points[::-1]):
+                    sections = [Section(LineString(order))]
+                    if x == sign * tiny:
+                        with self.assertRaisesRegex(ValueError, 'Greenwich'):
+                            align_sections(sections)
+                    else:
+                        origin = align_sections(sections)
+                        line = assemble_boundary_line(
+                            sections, [], Join(order[0]), Join(order[-1]), origin,
+                        )
+                        self.assertEqual(line.geometry['coordinates'], list(map(list, order)))
 
     def test_ring_selection_is_independent_of_meridian_and_source_direction(self):
         for sign in (-1, 1):
@@ -258,6 +265,50 @@ class AssemblyTests(unittest.TestCase):
                         self.assertEqual(result['coordinates'], [
                             [mid, 0], [near, 0], [near, 2], [mid, 2],
                         ])
+
+    def test_sloping_ring_ties_are_independent_of_grid_and_traversal(self):
+        # Reflection about 180 degrees makes the distances identical. Switching
+        # the hint by one representable step must then select the nearer side.
+        rng = np.random.default_rng(55)
+        for _ in range(12):
+            # The binary fraction survives conversion to either longitude grid.
+            x = float(rng.integers(91 * 1024, 179 * 1024)) / 1024
+            bottom, y, top = sorted(map(float, rng.uniform(-70, 70, 3)))
+            hint_y = float(rng.uniform(bottom, top))
+            first, last = (180., bottom), (180., top)
+            for west in (-x, 360 - x):
+                path = [first, (x, y), last, (west, y), first]
+                for ring in (path, path[::-1]):
+                    for sign in (-1, 1):
+                        start, end = (first, last) if sign == 1 else (last, first)
+                        seam = sign * 180.
+                        section = Section(LineString(ring), arc_through=(seam, hint_y))
+                        origin = align_sections([section])
+                        args = ([section], [], Join(start), Join(end), origin)
+                        with self.assertRaisesRegex(ValueError, 'unique arc'):
+                            assemble_boundary_line(*args)
+                        section.arc_through = (float(np.nextafter(seam, 0.)), hint_y)
+                        line = assemble_boundary_line(*args)
+                        self.assertEqual(line.geometry['coordinates'],
+                                         [list(start), [sign * x, y], list(end)])
+
+    def test_shifted_validation_preserves_a_near_miss_and_rejects_a_crossing(self):
+        for sign in (-1, 1):
+            for direction, simple in [(0., True), (-180., False)]:
+                end = float(np.nextafter(-115.2, direction))
+                points = [(179, -3), (-179, -2), (-120, 0), (-110.4, 2),
+                          (-107.4, 2), (end, 1)]
+                path = [(sign * x, y) for x, y in points]
+                for coords in (path, path[::-1]):
+                    sections = [Section(LineString(coords))]
+                    args = (sections, [], Join(coords[0]), Join(coords[-1]),
+                            align_sections(sections))
+                    if simple:
+                        result = assemble_boundary_line(*args)
+                        self.assertEqual(result.geometry['coordinates'], list(map(list, coords)))
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'simple'):
+                            assemble_boundary_line(*args)
 
     def test_ring_hint_on_the_western_side_selects_the_intended_arc(self):
         west = -110.877

@@ -18,9 +18,11 @@ For a polygon that may cross the date line, use `read_geometry()` to check the s
 
 `longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°.
 
-`longitude_shift()` decides the direction of an edge from the original coordinates. `longitude_offsets()` accumulates these whole turns along a path. `align_longitudes()` places several paths on a common grid while preserving those decisions. Keep the offsets separate from the source. For example, subtracting 360 from a rounded working longitude can change the last digit of the source vertex.
+`longitude_shift()` decides the direction of an edge from its original longitudes. `longitude_offsets()` accumulates whole turns along a path. `align_longitudes()` chooses a shared grid and retains those integer offsets. Shifted coordinates can narrow the search for intersections. Use the originals with their offsets to resolve contacts.
 
-For a planar distance in degrees, use `longitude_copies()` on the signed hint. It gives Shapely the point and its two neighbors one turn away. A hint at 179.9° E can then select a line at 179° W even if the line stays entirely west of the date line.
+Use `planar_coordinates()` before making topology decisions on paths that cross the date line. It shifts the paths together, normally centering them on 180°. The shift must be reversible for every vertex. If none of the supported meridians preserves all coordinates, the operation stops. Retain original vertices for storage. Use `signed_longitudes()` to return the result of a planar overlay to the signed grid.
+
+For geographic distance queries, `longitude_copies()` places the hint and its neighbors one turn away on the same plane. A hint at 179.9° E can select a line at 179° W even if the line stays entirely west of the date line. The copies preserve exact offsets for [arc and contour selection](../source_imports/boundaries/README.md#crossing-the-date-line).
 
 Use `split_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
 

@@ -8,7 +8,7 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
-from shapely.geometry import LineString, MultiPoint, Point
+from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
 _GEOD = Geod(ellps="WGS84")
@@ -45,18 +45,41 @@ def longitude_in_range[T: (float, Fraction, NDArray[np.float64])](
     return longitude
 
 
-def longitude_copies(point: Sequence[float]) -> MultiPoint:
-    """Represent a signed geographic hint on either longitude grid.
+type ExactPoint = tuple[Fraction, Fraction]
+
+
+def exact_point(source: np.ndarray | tuple[float, float], shift: int = 0) -> ExactPoint:
+    """Apply a longitude offset without rounding a coordinate.
 
     Args:
-        point: Signed WGS84 longitude and latitude in degrees.
+        source: Original coordinate pair in native units.
+        shift: Whole-turn offset in degrees.
 
     Returns:
-        The point and its neighbors one turn west and east. For any path
-        within −360° to 360°, one of these copies is the nearest in degrees.
+        Exact coordinates on the working grid.
+    """
+    x, y = source
+    return Fraction(x) + shift, Fraction(y)
+
+
+def longitude_copies(
+    point: Sequence[float], *, centre: int = 0, period: float = 360
+) -> tuple[ExactPoint, ...]:
+    """Place a geographic hint on a continuous grid and its neighboring turns.
+
+    Args:
+        point: Longitude and latitude in the grid's angular units.
+        centre: Meridian subtracted from the path in degrees.
+        period: One full turn in the raster's units, normally degrees.
+
+    Returns:
+        Three equivalent points for a planar distance query. Subtract the
+        centre in the same operation as the turn to preserve nearby hints.
     """
     lon, lat = point
-    return MultiPoint([(lon - 360, lat), (lon, lat), (lon + 360, lat)])
+    x, y = Fraction(lon) - centre, Fraction(lat)
+    turn = Fraction(period)
+    return ((x - turn, y), (x, y), (x + turn, y))
 
 
 def longitude_shift(first: float, last: float) -> int:
@@ -133,16 +156,120 @@ def align_longitudes(
         for edge in (origin, origin + 360):
             result = []
             for x, offsets in zip(paths, turns, strict=True):
-                target = longitude_in_range(x, origin)
-                target[(target == origin) | (target == origin + 360)] = edge
-                # Recover only the integer turn, never the source longitude.
-                shifts = np.rint((target - x) / 360).astype(np.int64) * 360
+                # Decide membership before shifting. A longitude just west
+                # of Greenwich can round to 360 without touching Greenwich.
+                shifts = np.zeros(len(x), dtype=np.int64)
+                shifts[x < origin] = 360
+                shifts[x > origin + 360] = -360
+                shifts[x == origin] = edge - origin
+                shifts[x == origin + 360] = edge - origin - 360
                 if not np.array_equal(shifts - shifts[0], offsets):
                     break
                 result.append(shifts)
             else:
                 return origin, result
     raise ValueError('a date-line boundary cannot also cross Greenwich')
+
+
+def planar_coordinates(paths: Sequence[np.ndarray]) -> tuple[np.ndarray, int]:
+    """Place paths on one plane without rounding any source longitude.
+
+    Args:
+        paths: Ordered N-by-2 arrays of longitude and latitude in degrees.
+            Each ring, line or isolated point is a separate array.
+
+    Returns:
+        Concatenated coordinates in input order and the meridian subtracted
+        from the aligned longitudes. The input arrays are unchanged.
+
+    Raises:
+        ValueError: No common grid preserves the edges and vertices.
+    """
+    origin, offsets = align_longitudes([path[:, 0] for path in paths])
+    xy = np.concatenate(paths)
+    x = xy[:, 0]
+    turns = np.concatenate(offsets)
+    # Near the date line, subtracting 180 from eastern longitudes and adding
+    # 180 to western ones keeps both sides exact. Near Greenwich a different
+    # meridian may be needed. Choose once for the whole operation.
+    for centre in (0,) if origin == -180 else (180, 0, 360):
+        shifts = turns - centre
+        moved = x + shifts
+        if np.array_equal(moved - shifts, x):
+            xy[:, 0] = moved
+            return xy, centre
+    raise ValueError('cannot align source vertices exactly on one longitude grid')
+
+
+def signed_longitudes(x: np.ndarray, centre: int) -> np.ndarray:
+    """Restore signed longitudes from a reversible planar operation.
+
+    Args:
+        x: Longitudes relative to the working meridian in degrees.
+        centre: Meridian returned by planar_coordinates.
+
+    Returns:
+        Longitudes in the signed WGS84 range, without a rounded intermediate.
+    """
+    return x + np.where(x > 180 - centre, centre - 360, centre)
+
+
+def point_on_grid(
+    point: Sequence[float], section: LineString, origin: LongitudeOrigin
+) -> tuple[float, float]:
+    """Use the same representation of a meridian as the line being trimmed.
+
+    Args:
+        point: Source endpoint as longitude and latitude.
+        section: Line in the working grid.
+        origin: Western edge of that grid in degrees.
+
+    Returns:
+        Longitude and latitude on the section's side of the grid edge.
+    """
+    x = longitude_in_range(point[0], origin)
+    if point[0] in (origin, origin + 360):
+        x = min(
+            (origin, origin + 360),
+            key=lambda edge: section.distance(Point(edge, point[1])),
+        )
+    return x, point[1]
+
+
+def signed_path(
+    source: Sequence[tuple[float, ...]], aligned: Sequence[tuple[float, ...]]
+) -> list[tuple[float, ...]]:
+    """Encode a continuous date-line path as signed WGS84 vertices.
+
+    Args:
+        source: Retained original vertices and cuts in traversal order.
+        aligned: Corresponding points on the continuous 0 to 360 grid.
+
+    Returns:
+        Signed vertices, inserting a midpoint only to preserve the direction
+        of an exact half-turn.
+    """
+    result: list[tuple[float, ...]] = []
+    for i, (x, y) in enumerate(source):
+        lon = longitude_in_range(x, -180)
+        if abs(lon) == 180:
+            lon = aligned[i][0]
+        if i and abs(lon - result[-1][0]) == 180:
+            # A half-turn from 90 to 270 goes east. Its signed endpoints
+            # alone would send the map west through Greenwich.
+            before, latitude = aligned[i - 1]
+            previous = result[-1][0]
+            if (aligned[i][0] > before) != (
+                lon + longitude_shift(previous, lon) > previous
+            ):
+                result.append(
+                    (
+                        longitude_in_range((before + aligned[i][0]) / 2, -180),
+                        (latitude + y) / 2,
+                    )
+                )
+        result.append((lon, y))
+    return result
 
 
 def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:

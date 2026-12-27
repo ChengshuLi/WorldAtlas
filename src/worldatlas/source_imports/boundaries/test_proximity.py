@@ -1,0 +1,51 @@
+"""Check distance pruning against exhaustive exact projections."""
+
+import unittest
+from fractions import Fraction
+from itertools import pairwise
+
+import numpy as np
+from shapely.geometry import LineString
+
+from worldatlas.geodesy.wgs84 import exact_point, longitude_copies
+from worldatlas.source_imports.boundaries.proximity import nearest_edge, nearest_line
+
+
+def exhaustive(xy, point):
+    """Project onto every edge and measure the exact residual vector."""
+    distances = []
+    for (x, y), (u, v) in pairwise(map(exact_point, xy)):
+        dx, dy = u - x, v - y
+        a, b = point[0] - x, point[1] - y
+        denominator = dx**2 + dy**2
+        t = min(1, max(0, (a * dx + b * dy) / denominator)) if denominator else 0
+        distances.append((a - t * dx)**2 + (b - t * dy)**2)
+    best = min(distances)
+    return best, distances.index(best)
+
+
+class ProximityTests(unittest.TestCase):
+    def test_pruning_matches_every_segment_including_displaced_hints(self):
+        rng = np.random.default_rng(55)
+        for _ in range(32):
+            xy = rng.uniform([-180, -90], [180, 90], (12, 2))
+            xy[2] = xy[1]
+            for point in longitude_copies(xy[0]) + longitude_copies(xy.mean(axis=0)):
+                self.assertEqual(nearest_edge(xy, point), exhaustive(xy, point))
+
+    def test_only_ties_at_the_minimum_matter(self):
+        left, right, middle = [
+            LineString([(x, -1), (x, 1)]) for x in (-1, 1, 0)
+        ]
+        for order in ((left, right, middle), (middle, right, left)):
+            self.assertIs(nearest_line(order, longitude_copies((0, 0)), 'line'), middle)
+
+    def test_neighboring_longitudes_survive_a_whole_turn(self):
+        # These hints coincide if the turn is added in floating point.
+        x = -100.1
+        west = float(np.nextafter(x, -180))
+        self.assertEqual(west + 360, x + 360)
+        edge = np.array([[x + 360, -1.], [x + 360, 1.]])
+        for lon in (x, west):
+            distance, _ = nearest_edge(edge, longitude_copies((lon, 0))[-1])
+            self.assertEqual(distance, (Fraction(lon) + 360 - Fraction(x + 360))**2)

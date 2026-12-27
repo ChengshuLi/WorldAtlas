@@ -65,6 +65,22 @@ class TerrainTests(unittest.TestCase):
         grid = read_native_elevation_crop([path], [.4, .4, 1.6, 1.6])
         np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
 
+    def test_equivalent_hints_on_geographic_rasters_select_the_same_contour(self):
+        for code in (4326, 4979, 4269):
+            dem = self.raster(f'{code}.tif', [[2, 8, 8, 2]] * 4,
+                              (-180., 1., 0., 55., 0., -1.), crs=code)
+            for hint in (-180., 180., 179.9):
+                with self.subTest(code=code, hint=hint):
+                    contour = dict(rasters=['dem'], bounds=[-179.9, 51.1, -176.1, 54.9],
+                                   elevation_m=5., near=[hint, 53.])
+                    geometry, _ = construct_boundary(
+                        {'dem': dem}, line_selections={'rim': dict(contour=contour)},
+                        sections=[dict(line='rim')], joins=[],
+                        start=dict(line='rim', vertex=0), end=dict(line='rim', vertex=5),
+                    )
+                    for x, _ in geometry['coordinates']:
+                        self.assertAlmostEqual(x, -179, places=3)
+
     def test_dateline_contour_matches_one_continuous_grid_after_smoothing(self):
         values = np.arange(36).reshape(6, 6)
         paths = [self.raster('west.tif', values[:, :3], (177., 1., 0., 3., 0., -1.)),

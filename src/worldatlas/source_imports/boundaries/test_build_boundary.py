@@ -458,7 +458,7 @@ class ConstructionTests(unittest.TestCase):
                         {'geometry': {'type': 'LineString', 'coordinates': points}}
                         for points in (line, [[x, 1], [x, 2]])
                     ]}))
-                    for start, keep in ((coast[0], a), (coast[-1], b)):
+                    for start in (coast[0], coast[-1]):
                         recipe = dict(
                             line_selections=selections,
                             sections=[{'line': 'coast'}, {'line': 'bank'}],
@@ -466,13 +466,12 @@ class ConstructionTests(unittest.TestCase):
                             end=dict(line='bank', vertex=1), joins=[{'near': [x, 1]}],
                         )
                         with self.subTest(x=x, start=start, order=line[0]):
-                            if x != keep:
-                                with self.assertRaisesRegex(ValueError, 'distinct vertices'):
-                                    construct_boundary({'data': path}, **recipe)
-                            else:
-                                geometry, report = construct_boundary({'data': path}, **recipe)
-                                self.assertEqual(report['joins'], [[x, 1]])
-                                self.assertEqual(geometry['coordinates'][-2:], [[x, 1], [x, 2]])
+                            geometry, report = construct_boundary({'data': path}, **recipe)
+                            walk = coast if start == coast[0] else coast[::-1]
+                            cut = walk.index([x, 1])
+                            self.assertEqual(report['joins'], [[x, 1]])
+                            self.assertEqual(report['after_edges'], [cut])
+                            self.assertEqual(geometry['coordinates'], walk[:cut + 1] + [[x, 2]])
 
     def test_date_line_shift_cannot_collapse_distinct_vertices_inside_a_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -480,11 +479,13 @@ class ConstructionTests(unittest.TestCase):
             points = [[179., 0.], [-100.10000000000002, 1.], [-100.1, 1.], [-98., 2.]]
             vertices = reference_vertices(files, recipe, points)
             for start, end in ((0, 3), (0, 2), (2, 0), (1, 3), (1, 2)):
-                with self.subTest(start=start, end=end), self.assertRaisesRegex(
-                    ValueError, 'distinct vertices'
-                ):
-                    build_fixture(dict(lines=recipe['lines'], sections=[{'line': 'reference'}],
-                                       joins=[], start=vertices[start], end=vertices[end]), files)
+                with self.subTest(start=start, end=end):
+                    geometry, _ = build_fixture(dict(
+                        lines=recipe['lines'], sections=[{'line': 'reference'}],
+                        joins=[], start=vertices[start], end=vertices[end]), files)
+                    expected = points[min(start, end):max(start, end) + 1]
+                    self.assertEqual(geometry['coordinates'],
+                                     expected if start < end else expected[::-1])
 
     def test_date_line_split_is_not_a_join_inside_a_shared_stretch(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -990,6 +991,31 @@ class StorageTests(unittest.TestCase):
             'end': {'line': last, 'vertex': len(lines[last]) - 1},
         }
         return raw
+
+    def test_touching_an_earlier_edge_fails_with_or_without_a_date_line_prefix(self):
+        # The endpoint is exactly halfway along the sloping edge.
+        points = [[179, -3], [-179, -2], [-120, 0], [-110.4, 2], [-107.4, 2], [-115.2, 1]]
+        self.vector_recipe({'line': points})
+        for first, last in [(0, 5), (5, 0), (1, 5), (5, 1)]:
+            with self.subTest(first=first, last=last):
+                self.recipe.update(start=dict(line='line', vertex=first),
+                                   end=dict(line='line', vertex=last))
+                self.store()
+                with self.assertRaisesRegex(ValueError, 'simple'):
+                    self.build()
+                self.assertIsNone(self.row())
+
+    def test_both_date_line_hints_reject_a_symmetric_ring(self):
+        self.vector_recipe({'rim': [
+            [180, -1], [100.1, 0], [180, 1], [-100.1, 0], [180, -1],
+        ]})
+        self.recipe['end']['vertex'] = 2
+        for hint in (180, -180):
+            self.recipe['sections'][0]['arc_through'] = [hint, 0]
+            self.store()
+            with self.assertRaisesRegex(ValueError, 'arc_through'):
+                self.build()
+            self.assertIsNone(self.row())
 
     def test_arc_hint_at_an_intersection_cannot_pick_a_side_by_rounding(self):
         x = -100.1
