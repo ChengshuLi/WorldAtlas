@@ -10,20 +10,13 @@ Follow the [geographic boundary policy](../../../../docs/geography.md#plan-the-d
 
 ### Review a division
 
-For `divide_area` with `unit=component`, check how the [majority rule](#boundary-cuts-and-assignments) affects islands crossed by a boundary. For a completed division, follow the [review and handoff instructions](../../../../docs/geography.md#review-the-map-and-the-cells).
+For `divide_area` with `unit=component`, check how the [ownership majority](#boundary-cuts-and-assignments) affects islands crossed by a boundary. Follow the geography guide to [review the map](../../../../docs/geography.md#review-the-map-and-the-cells) and [hand off the division](../../../../docs/geography.md#report-and-hand-off-the-division).
 
-#### Pacific Ocean worked example (v8.6)
+### Example — Pacific Ocean
 
-In v8.6, the Pacific Ocean parent (entity `8`) had the same water cells and S-130 scope geometries as the saved pilot. The table shows the pilot's child counts for that footprint.
+Two `assign_area` rules divide the Pacific Ocean into the North Pacific Ocean and South Pacific Ocean. Each uses its corresponding [IHO S-130 polygon](../../source_imports/iho/README.md) as `scope_area` and claims the parent’s water cells whose centres fall inside it. Both rules run in the same step with `physical_class=water`, `unit=cell` and `unassigned_only=false`.
 
-The raw source `iho-s130-global-sea-areas-1.0.0` is the IHO S-130 Global Dataset ZIP, Edition 1.0.0, July 2026. The construction `s130-ocean-features-construction` uses method `s130_areas`. It takes that `source_id`, `gml_member` set to `S-130/DATASET_FILES/01AA/13001AA_GLOBAL01.gml`, and `selections` pairing the following source area IDs with Neon feature IDs. The importer assembles their linked surfaces and saves two GeoJSON `MultiPolygon` features, split at the longitude seam. [S-130 importer](../../source_imports/iho/README.md)
-
-| Source area ID | Neon feature used as `scope_area` | Rule | Target | Water cells |
-| --- | --- | --- | --- | ---: |
-| `urn:mrn:iho:00AA:01810:113969139775` | `iho-north-pacific-ocean` | `pacific-pilot-north` | North Pacific Ocean (`17`) | 778,678,159 |
-| `urn:mrn:iho:00AA:01810:059531097551` | `iho-south-pacific-ocean` | `pacific-pilot-south` | South Pacific Ocean (`18`) | 980,576,324 |
-
-Both rules use `assign_area`, `physical_class=water`, `unit=cell`, and `unassigned_only=false`. Each explicitly claims Pacific water cells whose centres its polygon covers. Both run in the same step. Their two outputs cover all 1,759,254,483 parent cells without gaps or overlaps. Review the departures from the equator near Galápagos and the northern Gilbert Islands, including the disconnected South Pacific pocket near the Gilbert Islands.
+Check that the two claims cover the parent without gaps or overlaps. The S-130 boundary departs from the equator near the Galápagos and the northern Gilbert Islands. Near the Gilberts, check that the disconnected South Pacific pocket follows the source polygon.
 
 ## How it works
 
@@ -31,7 +24,7 @@ The [execution order](../README.md#inside-one-parent-division) determines when e
 
 A rule's scope combines its `scope_area` polygons and scope points within the parent. Without scope selectors, the rule covers the whole parent. `physical_class` limits which cells the rule can claim. With `unassigned_only=true`, it can claim only cells that had no owner when the rule group started.
 
-GDAL determines which map cell centres fall inside a `scope_area` polygon. With `unit=cell`, the polygon selects those cells. With `unit=component`, the combined polygons must cover more than half of a component's cells to select it. For example, 51 of 100 cells select the whole island. A scope point can still select that island independently.
+GDAL determines which map cell centres fall inside a `scope_area` polygon. With `unit=cell`, the polygon selects those cells. With `unit=component`, the combined polygons select a whole component only if they cover more than half its cells. For example, covering 51 of 100 cells selects the entire island. A scope point can also select it directly. This test decides which components enter the rule. For `divide_area`, a separate [majority decides ownership](#boundary-cuts-and-assignments).
 
 ### Land selectors
 
@@ -58,7 +51,7 @@ For polygon cuts, the builder tests cell centres in geographic coordinates to av
 Label points identify the child that owns each piece. Labels on the same piece must agree.
 
 - **`unit=cell`.** Each eligible cell receives its piece's owner. An eligible cell on an unlabelled piece stops the build.
-- **`unit=component`.** Count each child's labelled cells across all pieces of the selected component. A child must have more than half the component's cells or the build stops. For example, a child with two pieces of three cells each wins a ten-cell island. Only eligible cells receive the winning owner.
+- **`unit=component`.** To decide ownership, count each child's labelled cells across all pieces of the selected component. A child must have more than half of all cells in the component or the build stops. For example, a child with two pieces of three cells each wins a ten-cell island. Only eligible cells receive the winning owner.
 
 ### Process claims
 
@@ -98,18 +91,18 @@ Each division checks that only its direct children claim cells and that they cov
 
 | File | Responsibility |
 | --- | --- |
-| `contracts.py` | Resolve frozen rule, feature and target links. |
+| [`contracts.py`](contracts.py) | Resolve frozen rule, feature and target links. |
 | [`database_contracts.py`](database_contracts.py) | Generate [database checks](../../../../database/README.md#editing-and-replay) from the same rule requirements. |
-| `scope.py` | Use the parent, rule selectors and starting assignments to find eligible cells or components. |
-| `claim_merge.py` | Merge claims from a rule group and reject conflicting or ineligible owners. |
-| `connectivity.py` | Build shared connected-component domains for reference-point scopes. |
-| `areas.py` | Uniform assignment and labelled geometric division. |
-| `land_faces.py` | Clip land to the parent, cut boundary lines and join unchanged tiles. |
-| `shores.py` | Shared physical shore extraction, owner attachment and indexes. |
-| `nearest_rules.py` | Choose the shore references and eligible cells for each of the four nearest operations. |
-| `nearest_shore_claims.py` | Write the cells or components claimed by each nearest-shore rule. |
-| `engine.py` | Parent execution, checkpoints, stage dependencies and coverage. |
-| `hierarchy.py` | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
-| `encoding.py` | Convert ownership and physical class to published map codes. |
+| [`scope.py`](scope.py) | Use the parent, rule selectors and starting assignments to find eligible cells or components. |
+| [`claim_merge.py`](claim_merge.py) | Merge claims from a rule group and reject conflicting or ineligible owners. |
+| [`connectivity.py`](connectivity.py) | Build shared connected-component domains for reference-point scopes. |
+| [`areas.py`](areas.py) | Uniform assignment and labelled geometric division. |
+| [`land_faces.py`](land_faces.py) | Clip land to the parent, cut boundary lines and join unchanged tiles. |
+| [`shores.py`](shores.py) | Shared physical shore extraction, owner attachment and indexes. |
+| [`nearest_rules.py`](nearest_rules.py) | Choose the shore references and eligible cells for each of the four nearest operations. |
+| [`nearest_shore_claims.py`](nearest_shore_claims.py) | Write the cells or components claimed by each nearest-shore rule. |
+| [`engine.py`](engine.py) | Parent execution, checkpoints, stage dependencies and coverage. |
+| [`hierarchy.py`](hierarchy.py) | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
+| [`encoding.py`](encoding.py) | Convert ownership and physical class to published map codes. |
 
-Tests beside the code cover rule contracts, area selection, connectivity, nearest assignments, merging claims and hierarchical reuse. Run the [map-building suite](../README.md#code-and-tests).
+Tests beside the code cover rule contracts, area selection, connectivity, nearest assignments, merging claims and hierarchical reuse. Run the [map-building suite](../README.md#run-the-tests).
