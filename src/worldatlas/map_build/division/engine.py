@@ -605,8 +605,10 @@ class ParentDivision:
                 components = self._open_grid_resources.enter_context(
                     ComponentGrid(directory, self.grid)
                 )
-                # Compute counts under the lock before sharing the grid with workers.
-                components.cell_counts_by_component
+                # Only dry-land and water rules use component sizes. Compute them
+                # under the lock so concurrent rules share one calculation.
+                if physical_class != "landmass":
+                    components.cell_counts_by_component
                 self._physical_components_by_class[physical_class] = components
             return self._physical_components_by_class[physical_class]
 
