@@ -50,6 +50,15 @@ class ExactCrossings(unittest.TestCase):
         self.assertEqual(list(segments[0].coords), [(30, 30), (22.5, 22.5), (7.5, 7.5)])
         self.assertEqual(list(segments[1].coords), [(7.5, 7.5), (0, 0)])
 
+    def test_axis_aligned_near_misses_need_no_added_vertices(self):
+        # Both offsets round to the same grid positions as the centres.
+        x = math.nextafter(7.5, math.inf)
+        y = math.nextafter(7.5, -math.inf)
+        segments = linestrings([[(x, -60), (x, 60)], [(-60, y), (60, y)]])
+        original = segments.copy()
+        self.assertEqual(insert_segment_centres(segments, self.grid), set())
+        self.assertEqual(segments.tolist(), original.tolist())
+
     def test_one_float_step_to_each_side_of_a_cell_centre(self):
         for longitude, edge in (
             (math.nextafter(7.5, -math.inf), 11),
