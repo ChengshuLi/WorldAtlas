@@ -36,8 +36,11 @@ from worldatlas.map_build.physical.land_tiles import (
     save_tile,
 )
 from worldatlas.map_build.physical.land_topology import (
+    WINDOW_SIDE,
+    Borders,
     CutFaces,
     LandTile,
+    WindowComponents,
     polygon_contacts,
     polygon_parts,
 )
@@ -191,46 +194,96 @@ def cut_landmasses(
     scoped_components(grid, sources, parent, directory, workers=workers, cut=cut)
 
 
-def _parent_land_mask(
+def _expand_runs(
+    tile: GridWindow,
+    rows: np.ndarray,
+    starts: np.ndarray,
+    stops: np.ndarray,
+    *,
+    values: np.ndarray | int = 1,
+) -> np.ndarray:
+    """Expand nonoverlapping tile-local runs with cancelling adjacent endpoints.
+
+    Returns:
+        A binary mask or polygon IDs, indexed by row and column.
+    """
+    dtype = np.int8 if isinstance(values, int) else np.int32
+    edges = np.zeros((tile.bottom - tile.top, tile.right - tile.left + 1), dtype=dtype)
+    edges[rows, starts] += values
+    edges[rows, stops] -= values
+    np.cumsum(edges, axis=1, dtype=dtype, out=edges)
+    return edges[:, :-1]
+
+
+def _whole_windows(
+    tile: GridWindow,
+    parent: np.ndarray,
+    labels: np.ndarray,
+    counts: np.ndarray,
+    edges: np.ndarray,
+) -> dict[GridWindow, WindowComponents]:
+    """Recover pre-join components only where the full window belongs to the parent.
+
+    Returns:
+        Window-local labels and contacts for a fresh round of joins.
+    """
+    contacts = [Borders([], [], [], []) for _ in counts]
+    for i, side, a, b, k in edges.tolist():
+        contacts[int(i)][int(side)].append((a, b, int(k)))
+    result = {}
+    offset = 0
+    for window, count, borders in zip(
+        tile.tiles(WINDOW_SIDE), counts.tolist(), contacts, strict=True
+    ):
+        region = np.s_[
+            window.top - tile.top : window.bottom - tile.top,
+            window.left - tile.left : window.right - tile.left,
+        ]
+        if parent[region].all():
+            # Adjacent windows can disappear after clipping. Remove the old
+            # offset before TileGraph numbers the surviving pieces again.
+            local = labels[region]
+            np.subtract(local, offset, out=local, where=local != 0)
+            result[window] = WindowComponents(local, count, borders)
+        offset += count
+    return result
+
+
+def _parent_land(
     archive: ZipFile,
     key: int | None,
     tile: GridWindow,
     spans: np.ndarray | None,
     expansion: np.ndarray | None = None,
-) -> np.ndarray:
-    """Restrict the physical tile and any additional scope cells to the parent.
+) -> tuple[np.ndarray, dict[GridWindow, WindowComponents]]:
+    """Restrict physical land and any additional scope cells to the parent.
 
     Returns:
-        A row by column mask. Clipping can break connections between land
-        cells but cannot change which cell centres are on land.
+        The masked land cells and the intact dry windows within the parent.
     """
-    left, right, top, bottom = tile
-
-    def mask_from_runs(
-        rows: np.ndarray, starts: np.ndarray, stops: np.ndarray
-    ) -> np.ndarray:
-        """Expand nonoverlapping tile-local spans.
-
-        Returns:
-            A binary mask where adjacent runs share a cancelling endpoint.
-        """
-        edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
-        edges[rows, starts] += 1
-        edges[rows, stops] -= 1
-        np.cumsum(edges, axis=1, dtype=np.int8, out=edges)
-        return edges[:, :-1]
-
-    if key is None:
-        mask = np.zeros((bottom - top, right - left), dtype=np.int8)
-    else:
-        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
-            mask = mask_from_runs(*saved["runs"][:3])
-    if expansion is not None:
-        mask |= expansion
+    parent = None
     if spans is not None:
         y, x0, x1 = spans
-        mask &= mask_from_runs(y - top, x0 - left, x1 - left)
-    return mask
+        parent = _expand_runs(tile, y - tile.top, x0 - tile.left, x1 - tile.left)
+    reuse = {}
+    if key is None:
+        mask = np.zeros((tile.bottom - tile.top, tile.right - tile.left), dtype=np.int8)
+    else:
+        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
+            locations = saved["runs"][:3]
+            if parent is not None and 'window_ids' in saved:
+                labels = _expand_runs(tile, *locations, values=saved['window_ids'])
+                mask = (labels != 0).astype(np.int8)
+                reuse = _whole_windows(
+                    tile, parent, labels, saved['window_counts'], saved['window_edges']
+                )
+            else:
+                mask = _expand_runs(tile, *locations)
+    if expansion is not None:
+        mask |= expansion
+    if parent is not None:
+        mask &= parent
+    return mask, reuse
 
 
 def scoped_components(
@@ -314,11 +367,11 @@ def scoped_components(
                 shapes = polygon_parts(shp.intersection(shapes, area))
             # A scope polygon can extend into a tile with no physical land.
             # Every other tile retains its original centres inside the parent.
-            land = _parent_land_mask(
+            land, reuse = _parent_land(
                 archive, k if str(k) in index else None, tile, spans, expansion
             )
             holes = sources.water_index(rows) if len(shapes) else None
-            result = LandTile(grid, tile, shp.STRtree(shapes)).components(
+            result = LandTile(grid, tile, shp.STRtree(shapes), reuse=reuse).components(
                 holes, mask=land, cut=cut
             )
             path = tiles / f'{k}.npz'

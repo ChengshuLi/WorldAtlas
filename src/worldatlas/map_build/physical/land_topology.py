@@ -284,36 +284,78 @@ def label_land(
     return labels
 
 
+WINDOW_SIDE = 128
+type LandPartition = Callable[[BaseGeometry, Grid, GridWindow], CutFaces | None]
+
+
+class WindowComponents(NamedTuple):
+    """Local polygon IDs, polygon count and open edges before joining windows."""
+
+    labels: np.ndarray
+    polygon_count: int
+    borders: Borders
+
+
+class WindowIndex:
+    """Preserve dry polygon IDs and contacts before joining across windows."""
+
+    def __init__(self, tile: GridWindow) -> None:
+        """Allocate the overlay's label grid and index its windows in map order."""
+        self.labels = np.zeros(
+            (tile.bottom - tile.top, tile.right - tile.left), np.int32
+        )
+        self.windows = {w: i for i, w in enumerate(tile.tiles(WINDOW_SIDE))}
+        self.counts = np.zeros(len(self.windows), np.int32)
+        self.edges: list[tuple[int, int, float, float, int]] = []
+
+    def add(self, tile: GridWindow, count: int, borders: Borders) -> None:
+        """Keep contacts even for polygons with no map cell centre."""
+        index = self.windows[tile]
+        self.counts[index] = count
+        for side, edge in enumerate(borders):
+            self.edges.extend((index, side, a, b, k) for a, b, k in edge)
+
+
 class LandTile:
     """Share the clipped landmass geometry between the two component layers."""
 
-    def __init__(self, grid: Grid, window: GridWindow, coastline: shp.STRtree) -> None:
+    def __init__(
+        self,
+        grid: Grid,
+        window: GridWindow,
+        coastline: shp.STRtree,
+        *,
+        reuse: dict[GridWindow, WindowComponents] | None = None,
+    ) -> None:
         """Clip the original coastline once per overlay window.
 
         Args:
             grid: Physical map grid.
             window: Global columns and rows in this tile.
             coastline: Index of land polygons before subtracting inland water.
+            reuse: Dry windows fully covered by the parent footprint.
         """
         self.grid = grid
         self.window = window
-        self._pieces: list[tuple[GridWindow, shp.Polygon, BaseGeometry]] = []
-        for tile in window.tiles(128):
+        self._pieces: dict[
+            GridWindow, tuple[shp.Polygon, BaseGeometry] | WindowComponents
+        ] = {}
+        for tile in window.tiles(WINDOW_SIDE):
+            if reuse is not None and tile in reuse:
+                self._pieces[tile] = reuse[tile]
+                continue
             box = tile.polygon(grid)
             land = _coverage(coastline, box)
             if not land.is_empty:
-                self._pieces.append((tile, box, land))
+                self._pieces[tile] = (box, land)
 
     def components(
         self,
         water: shp.STRtree | None,
         *,
         mask: np.ndarray,
-        cut: Callable[
-            [BaseGeometry, Grid, GridWindow],
-            CutFaces | None,
-        ]
-        | None = None,
+        record: WindowIndex | None = None,
+        cut: LandPartition | None = None,
     ) -> tuple[np.ndarray, int, Borders]:
         """Join connected pieces across windows, optionally subtracting water.
 
@@ -321,6 +363,7 @@ class LandTile:
             water: Inland-water polygons for dry land, or None for landmasses.
             mask: Physical cells to preserve, by row and column. Cuts can add
                 scope polygons but cannot remove these cells.
+            record: Collect dry windows for reuse inside smaller parents.
             cut: Optional partition into labelled faces. A window without a
                 dividing line uses the ordinary physical polygons.
 
@@ -328,36 +371,59 @@ class LandTile:
             Local polygon IDs by row and column, component count including
             unsampled pieces, and land intervals on the four sides.
         """
-        grid, window = self.grid, self.window
+        window = self.window
         graph = TileGraph(window, wrap=False)
-        labels = np.zeros(
-            (window.bottom - window.top, window.right - window.left), np.int32
-        )
-        for tile, box, land in self._pieces:
-            surface = land
-            if water is not None:
-                inland = _coverage(water, box, masked_land=land)
-                if not inland.is_empty:
-                    surface = land.difference(inland)
+        labels = record.labels if record is not None else np.zeros(mask.shape, np.int32)
+        for tile, piece in self._pieces.items():
             x, r, y, b = tile
             region = np.s_[
                 y - window.top : b - window.top, x - window.left : r - window.left
             ]
-            faces = cut(surface, grid, tile) if cut is not None else None
-            if faces is None:
-                # Both the physical build and windows away from a
-                # dividing line use the uncut polygons.
-                parts = polygon_parts(surface)
-                if not len(parts):
-                    continue
-                contacts = polygon_contacts(parts, box)
-                ties = {}
+            if isinstance(piece, WindowComponents):
+                local, count, contacts = piece
             else:
-                # Only open edges may connect faces across a tile boundary.
-                parts, contacts, ties = faces
-            local = label_land(parts, grid, tile, mask[region], ties)
-            graph.add(tile, len(parts), contacts)
+                result = self._overlay(tile, *piece, water, mask[region], cut)
+                if result is None:
+                    continue
+                local, count, contacts = result
+            if record is not None:
+                record.add(tile, count, contacts)
+            graph.add(tile, count, contacts)
             # Apply the same offset to cell and edge IDs. Zero stays water.
             np.add(local, graph.offsets[tile], out=labels[region], where=local != 0)
         groups, borders = graph.resolve()
         return groups[labels], int(groups.max()), borders
+
+    def _overlay(
+        self,
+        tile: GridWindow,
+        box: shp.Polygon,
+        land: BaseGeometry,
+        water: shp.STRtree | None,
+        mask: np.ndarray,
+        cut: LandPartition | None,
+    ) -> WindowComponents | None:
+        """Calculate polygon connectivity inside one window.
+
+        Returns:
+            Local labels and contacts, or None for an empty surface.
+        """
+        surface = land
+        if water is not None:
+            inland = _coverage(water, box, masked_land=land)
+            if not inland.is_empty:
+                surface = land.difference(inland)
+        faces = cut(surface, self.grid, tile) if cut is not None else None
+        if faces is None:
+            # Both the physical build and windows away from a
+            # dividing line use the uncut polygons.
+            parts = polygon_parts(surface)
+            if not len(parts):
+                return None
+            contacts = polygon_contacts(parts, box)
+            ties = {}
+        else:
+            # Only open edges may connect faces across a tile boundary.
+            parts, contacts, ties = faces
+        local = label_land(parts, self.grid, tile, mask, ties)
+        return WindowComponents(local, len(parts), contacts)

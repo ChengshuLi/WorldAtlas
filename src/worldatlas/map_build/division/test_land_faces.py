@@ -20,7 +20,7 @@ from worldatlas.map_build.division.engine import ParentDivision, execute_rule
 from worldatlas.map_build.division.land_faces import (
     LandCut,
     _parent_area,
-    _parent_land_mask,
+    _parent_land,
     _parent_tiles,
     cut_landmasses,
     label_faces,
@@ -38,7 +38,7 @@ from worldatlas.map_build.physical.land_tiles import (
     index_tile_sources,
     save_tile,
 )
-from worldatlas.map_build.physical.land_topology import Borders, LandTile, label_land
+from worldatlas.map_build.physical.land_topology import Borders, LandTile, WindowIndex, label_land
 from worldatlas.map_build.test_support import physical_mask, write_test_coastline
 from worldatlas.shared.files import pin_file
 
@@ -406,12 +406,45 @@ class LandFacesTests(TestCase):
         membership = np.array([[0, 1, 1, 1, 1, 1], [0, 0, 0, 0, 0, 0]], np.uint32)
         spans = np.array([[85], [121], [126]])
         with ZipFile(path) as archive:
-            mask = _parent_land_mask(archive, 7, tile, spans)
-            expanded = _parent_land_mask(
+            mask, _ = _parent_land(archive, 7, tile, spans)
+            expanded, _ = _parent_land(
                 archive, None, tile, spans, np.ones_like(labels, dtype=bool)
             )
             np.testing.assert_array_equal(expanded, membership)
         self.assertEqual(mask.tolist(), [[0, 1, 1, 0, 1, 1], [0, 0, 0, 0, 0, 0]])
+
+    def test_parent_removes_bridge_outside_two_whole_windows(self):
+        grid = self.grid
+        tile = GridWindow(0, 300, 80, 85)
+        # The top and bottom bars join only within the middle window.
+        bridge = shp.union_all([
+            shp.box(-180, 9, 120, 10), shp.box(-180, 5, 120, 6),
+            shp.box(-41, 5, -40, 10),
+        ])
+        coast = shp.STRtree([bridge])
+        record = WindowIndex(tile)
+        result = LandTile(grid, tile, coast).components(
+            None, mask=physical_mask(grid, tile, [bridge]), record=record
+        )
+        self.assertEqual(result[1], 1)
+        save_tile(self.root / '0.npz', *result, record)
+        path = self.root / 'tiles.zip'
+        with ZipFile(path, 'w') as archive:
+            archive.write(self.root / '0.npz', '0.npz')
+        spans = np.array([(row, x, r) for row in range(80, 85)
+                          for x, r in [(0, 139), (140, 300)]]).T
+        with ZipFile(path) as archive:
+            mask, reuse = _parent_land(archive, 0, tile, spans)
+        self.assertEqual(list(reuse), list(tile.tiles(128))[::2])
+        clipped = shp.STRtree(shp.get_parts(bridge.intersection(_parent_area(grid, spans))))
+        labels, count, edges = LandTile(grid, tile, clipped, reuse=reuse).components(
+            None, mask=mask
+        )
+        self.assertEqual(count, 4)
+        self.assertEqual(len(set(labels[[0, 4]][:, [0, -1]].flat)), 4)
+        self.assertFalse(labels[:, 139].any())
+        self.assertEqual(len(edges.west), 2)
+        self.assertEqual(len(edges.east), 2)
 
     def test_parallel_scope_tiles_agree_across_the_seam_and_skip_empty_tiles(self):
         # Only the two ends of this strip are selected. Their shared seam

@@ -29,7 +29,7 @@ from worldatlas.map_build.inputs.configuration import (
     LandSettings,
     PhysicalConfiguration,
 )
-from worldatlas.map_build.physical.land_topology import Borders, LandTile
+from worldatlas.map_build.physical.land_topology import Borders, LandTile, WindowIndex
 from worldatlas.map_build.physical.sources import (
     checked_files,
     open_coastline_layer,
@@ -328,7 +328,10 @@ def render_tiles(
                 mask = raster.ReadAsArray(x, y, r - x, b - y)
                 # Each GDAL block belongs to just one tile.
                 raster.FlushCache()
-                labels, count, borders = tile.components(holes, mask=mask)
+                record = WindowIndex(tiles[key]) if raster is dry_land else None
+                labels, count, borders = tile.components(
+                    holes, mask=mask, record=record
+                )
                 if not np.array_equal(labels != 0, mask):
                     raise ValueError(
                         f"{archive} differs from the physical mask in tile {key}"
@@ -340,6 +343,7 @@ def render_tiles(
                     labels,
                     count,
                     borders,
+                    record,
                 )
     return landmass_cells
 
@@ -358,11 +362,31 @@ def _tile_runs(labels: np.ndarray) -> np.ndarray:
     return np.stack((y[keep], x[keep], stop[keep], code[keep])).astype('<u4')
 
 
-def save_tile(path: Path, labels: np.ndarray, count: int, borders: Borders) -> None:
+def save_tile(
+    path: Path,
+    labels: np.ndarray,
+    count: int,
+    borders: Borders,
+    record: WindowIndex | None = None,
+) -> None:
     """Save the centres and all edge intervals, including unsampled pieces."""
+    extra = {}
+    if record is None:
+        runs = _tile_runs(labels)
+    else:
+        # A parent can cut a connection outside an intact window. Keep the
+        # pre-join ID alongside each run so the parent can redo just the joins.
+        runs = _tile_runs(record.labels)
+        extra = dict(
+            window_ids=runs[3].copy(),
+            window_counts=record.counts,
+            window_edges=np.asarray(record.edges, dtype=np.float64).reshape(-1, 5),
+        )
+        runs[3] = labels[runs[0], runs[1]]
     np.savez_compressed(
         path,
-        runs=_tile_runs(labels),
+        runs=runs,
+        **extra,
         count=count,
         allow_pickle=False,
         **{

@@ -50,12 +50,12 @@ The physical stage saves three files under `components/` alongside its `report.j
 | File | Contents |
 | --- | --- |
 | `landmass.zip` | Landmass IDs and tile-edge contacts. |
-| `dry-land.zip` | Dry component IDs and tile-edge contacts. |
+| `dry-land.zip` | Dry component IDs and edge contacts for tiles and their smaller windows. |
 | `source-index.npz` | Locations of the original coastline features and inland-water Parquet rows for each tile in the shared source cache. |
 
 Both archives store tile-local IDs as runs of map cells. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
 
-The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The builder checks the total against the coastline mask before subtracting inland water. This catches omitted tiles even when water covers every landmass cell in the tile. Each division reuses intact tiles and recomputes only those affected by its footprint or dividing lines. [How divisions use the tiles](../division/README.md#how-it-works)
+The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The builder checks the total against the coastline mask before subtracting inland water. This catches omitted tiles even when water covers every landmass cell in the tile. Each division reuses intact tiles. When a parent covers part of a tile, the builder reuses the dry polygons’ cell IDs and contacts in each fully covered window. It joins the windows again because clipping can remove a connection elsewhere in the tile. [How divisions use the tiles](../division/README.md#how-it-works)
 
 ### Checkpoints and outputs
 
