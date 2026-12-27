@@ -55,11 +55,12 @@ def _strips(
         """Use the same tile for edge connections and cell runs.
 
         Returns:
-            A parent-clipped or rule-cut file when present, otherwise the
-            original tile from the shared physical archive.
+            A local file path or an in-memory file that NumPy can read.
         """
+        # The caller already saved clipped or newly cut tiles as separate files.
         if key in patches:
             return patches[key]
+        # Read unchanged tiles from the shared ZIP without extracting them to disk.
         return BytesIO(archive.read(f'{key}.npz'))
 
     world = grid.bounds
