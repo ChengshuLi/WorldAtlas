@@ -7,16 +7,18 @@ import tempfile
 import unittest
 import numpy as np
 from shapely import linestrings
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
+    _face_rows,
     divide_regions,
     geographic_cuts,
     insert_segment_centres,
     rasterize_barriers,
     split_grid_line,
 )
+from worldatlas.map_build.core.rle import RowRunIndex
 
 
 class ExactCrossings(unittest.TestCase):
@@ -275,6 +277,20 @@ class ContinuousFaces(unittest.TestCase):
         row_index, owners = divide_regions(self.intervals, self.grid, cuts, labels, directory)
         nodes = np.fromfile(directory / "nodes.u32le", dtype="<u4").reshape(-1, 3)
         return owners, row_index, nodes
+
+    def test_face_rows_keep_long_edges_and_clip_to_occupied_rows(self):
+        face = Polygon(
+            [(2, -4), (2, 3), (10, 4), (10, 10), (12, 10), (12, 3), (4, 2), (4, -4)]
+        )
+        index = RowRunIndex(1, np.arange(6))
+        bounds = list(_face_rows(face, index))
+        self.assertEqual([y for y, _, _ in bounds], list(range(1, 6)))
+        self.assertLess(bounds[0][2], bounds[-1][1])
+        for y, start, end in bounds:
+            for x in range(14):
+                if face.contains(Point(x + 0.5, y + 0.5)):
+                    self.assertTrue(start <= x < end)
+        self.assertEqual(list(_face_rows(face, RowRunIndex(12, np.arange(5)))), [])
 
     def test_narrow_same_face_strip_needs_no_additional_geographic_label(self):
         with tempfile.TemporaryDirectory() as temp:
