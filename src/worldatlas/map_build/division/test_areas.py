@@ -11,7 +11,7 @@ from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import open_grid
-from worldatlas.map_build.division.areas import divide_area
+from worldatlas.map_build.division.areas import divide_area, owner_spans
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.component_builder import build_components
@@ -94,6 +94,19 @@ class AreaOperations(unittest.TestCase):
                 for entity, x, y in labels
             ]
             return divide_area(scope, lines, targets, root / "division")
+
+    def test_owner_spans_skip_unlabelled_runs_without_changing_source_ids(self):
+        runs = np.array(
+            [(0, 2, 8), (2, 4, 3), (4, 6, 0), (6, 7, 8), (7, 10, 12)], dtype=np.uint32
+        )
+        runs.flags.writeable = False
+        ids = np.array([0, 8], dtype=np.uint32)
+        owners = np.array([101, 202], dtype=np.uint32)
+        self.assertEqual(
+            owner_spans(runs, ids, owners).tolist(),
+            [[0, 2, 202], [4, 6, 101], [6, 7, 202]],
+        )
+        self.assertEqual(owner_spans(runs, ids[:0], owners[:0]).shape, (0, 3))
 
     def test_two_lines_label_four_faces_including_land_and_context_water(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -18,6 +18,33 @@ from worldatlas.map_build.core.rle import open_mapped_array, open_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 
 
+def match_component_runs(
+    run_component_ids: np.ndarray, component_ids: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find the runs that belong to the selected components.
+
+    Args:
+        run_component_ids: One component ID per run in the batch.
+        component_ids: Selected IDs in ascending order.
+
+    Returns:
+        Two integer arrays in run order. The first indexes the matching
+        runs within the batch. The second indexes their IDs in component_ids.
+    """
+    if not len(component_ids):
+        empty = np.empty(0, dtype=np.int64)
+        return empty, empty
+    component_positions_by_run = np.searchsorted(component_ids, run_component_ids)
+    # Clip lookup positions for run IDs above the largest selected ID.
+    comparison_positions = np.minimum(
+        component_positions_by_run, len(component_ids) - 1
+    )
+    selected_run_indices = np.flatnonzero(
+        component_ids[comparison_positions] == run_component_ids
+    )
+    return selected_run_indices, component_positions_by_run[selected_run_indices]
+
+
 class ComponentGrid:
     """Read connected components as horizontal runs.
 
