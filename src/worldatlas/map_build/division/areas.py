@@ -129,12 +129,14 @@ class Faces:
         )
 
 
-def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
+def component_owners(
+    scope: Scope, faces: Faces
+) -> dict[str, tuple[np.ndarray, np.ndarray]]:
     """Assign each selected component to the child labelling most of its cells.
 
     Suppose land component 42 is a ten-cell island. The cut gives entity 101
     two separate pieces of three cells each and gives entity 202 four cells.
-    Entity 101 has six of the ten cells, so the result is ``{"land": {42: 101}}``.
+    Entity 101 has six of the ten cells, so it owns the entire island.
 
     Args:
         scope: Rule scope giving eligible physical components.
@@ -142,7 +144,8 @@ def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
             same child and contribute to that child's total.
 
     Returns:
-        Physical class mapped to dictionaries of component ID to child ID.
+        Physical class mapped to sorted component IDs and their matching child
+        IDs, both one-dimensional uint32 arrays.
 
     Raises:
         ValueError: No child labels more than half of a selected component.
@@ -185,7 +188,9 @@ def component_owners(scope: Scope, faces: Faces) -> dict[str, dict[int, int]]:
                 raise ValueError(
                     f"rule {scope.rule['id']}: component {root} has no majority owner"
                 )
-        results[physical_class] = result
+        # Scope already supplies sorted IDs for the row lookups.
+        owners = np.asarray([result[int(root)] for root in roots], dtype=np.uint32)
+        results[physical_class] = roots, owners
     return results
 
 
@@ -196,22 +201,21 @@ def divide_area(
     directory: Path | str,
     *,
     land_sources: LandSources | None = None,
-    world: bool = False,
     workers: int = 1,
 ) -> LayerReport:
     """Cut the geographic scope along lines and assign each labelled region.
 
-    The cuts use the whole geographic scope. Physical class and existing
-    owners filter the cells the rule can claim after the split.
+    A landmass cut follows polygons within the parent, including across
+    inland water. A grid cut uses the rule's geographic scope. Both claim
+    only eligible cells after the split.
 
     Args:
         scope: Prepared area and output filters.
         boundaries: Source features holding boundary lines.
         targets: Child IDs and their label point geometries.
-        land_sources: Original source tiles for a continuous landmass cut.
-        world: Whether the parent covers every map cell.
-        workers: Available threads for independent polygon tiles.
         directory: New directory for the claim layer.
+        land_sources: Source tiles for a polygon cut. Without them, cut the grid.
+        workers: Available threads for independent polygon tiles.
 
     Returns:
         Layer report with the assigned bounds and cell counts by owner.
@@ -235,107 +239,102 @@ def divide_area(
         if cell is None:
             raise ValueError("divided-face label is outside the grid")
         labels.append((target["entity_id"], *cell))
-    with task_scratch(directory) as scratch:
+    with task_scratch(directory) as scratch, ExitStack() as stack:
         faces_directory = scratch / "faces"
-        with ExitStack() as stack:
-            if land_sources is not None:
-                cut_landmasses(
-                    grid,
-                    land_sources,
-                    None if world else scope.parent_membership,
-                    boundaries,
-                    scope.rule["features"].get("scope_area", ()),
-                    faces_directory,
-                    components=scope.physical_component_grid("landmass").directory,
-                    workers=workers,
-                )
-                land = stack.enter_context(ComponentGrid(faces_directory, grid))
-                faces = Faces(
-                    land.row_index, land.runs, label_faces(land, labels), grid
-                )
-            else:
-                cuts = geographic_cuts([dict(f["geometry"]) for f in boundaries], grid)
-                row_index, owners = divide_regions(
-                    scope.geographic_scope_spans_for_row,
-                    grid,
-                    cuts,
-                    labels,
-                    faces_directory,
-                    rows=geographic_rows,
-                )
-                nodes = stack.enter_context(
-                    open_mapped_array(faces_directory / "nodes.u32le", "<u4")
-                )
-                faces = Faces(row_index, nodes, owners, grid)
-            component_owner_lookup_by_class = {}
-            if scope.rule["unit"] == "component":
-                for physical_class, owner_by_component in component_owners(
-                    scope, faces
-                ).items():
-                    sorted_component_ids = sorted(owner_by_component)
-                    component_owner_lookup_by_class[physical_class] = (
-                        np.asarray(sorted_component_ids, dtype=np.uint32),
-                        np.asarray(
-                            [
-                                owner_by_component[component_id]
-                                for component_id in sorted_component_ids
-                            ],
-                            dtype=np.uint32,
-                        ),
-                    )
-
-            def claim_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-                """Read each eligible row and claim the owner chosen by the split.
-
-                Yields:
-                    (row, run_ends, owner_ids) covering the whole row.
-                    Owner 0 marks cells the rule does not claim.
-
-                Raises:
-                    ValueError: An eligible cell has no owner.
-                """
-                for row_index in scope.assignment_row_range:
-                    eligible_cell_runs = scope.eligible_cell_runs_for_row(row_index)
-                    if component_owner_lookup_by_class:
-                        owner_spans_by_class = []
-                        for physical_class, (
-                            component_ids,
-                            child_ids,
-                        ) in component_owner_lookup_by_class.items():
-                            component_spans = scope.physical_component_grid(
-                                physical_class
-                            ).row(row_index)
-                            selected_spans = component_spans[
-                                selected(component_spans[:, 2], component_ids)
-                            ]
-                            owner_ids = child_ids[
-                                np.searchsorted(component_ids, selected_spans[:, 2])
-                            ]
-                            owner_spans_by_class.append(
-                                np.column_stack((selected_spans[:, :2], owner_ids))
-                            )
-                        # Put the land and water spans back into column order.
-                        owner_spans = np.concatenate(owner_spans_by_class)
-                        proposed_owner_runs = complete_row(
-                            grid.width,
-                            owner_spans[np.argsort(owner_spans[:, 0], kind="stable")],
-                        )
-                    else:
-                        proposed_owner_runs = faces.row(row_index)
-                    starts, ends, (eligible_codes, proposed_owner_ids) = overlay(
-                        eligible_cell_runs, proposed_owner_runs
-                    )
-                    missing_owner = (eligible_codes != 0) & (proposed_owner_ids == 0)
-                    if missing_owner.any():
-                        column_index = int(starts[np.flatnonzero(missing_owner)[0]])
-                        raise ValueError(
-                            f"rule {scope.rule['id']}: eligible cell "
-                            f"{column_index},{row_index} has no face label"
-                        )
-                    owner_ids = np.where(eligible_codes != 0, proposed_owner_ids, 0)
-                    if owner_ids.any():
-                        yield row_index, ends.astype(np.uint32, copy=False), owner_ids
-
-            return write_run_rows(
-                directory / "claims", grid, claim_rows(), trim_empty_rows=True
+        if land_sources is not None:
+            # For land selected by scope_component or scope_landmass, cut
+            # the original polygons to keep narrow land bridges. Any extra
+            # scope_area polygons join the same cut.
+            cut_landmasses(
+                grid,
+                land_sources,
+                scope.parent_membership,
+                boundaries,
+                scope.rule["features"].get("scope_area", ()),
+                faces_directory,
+                components=scope.physical_component_grid("landmass").directory,
+                workers=workers,
             )
+            land = stack.enter_context(ComponentGrid(faces_directory, grid))
+            faces = Faces(land.row_index, land.runs, label_faces(land, labels), grid)
+        else:
+            # Cut the grid for water, mixed rules and land without either
+            # point selector. A scope_area can then connect islands across
+            # open water even when only land cells receive assignments.
+            cuts = geographic_cuts([dict(f["geometry"]) for f in boundaries], grid)
+            row_index, owners = divide_regions(
+                scope.geographic_scope_spans_for_row,
+                grid,
+                cuts,
+                labels,
+                faces_directory,
+                rows=geographic_rows,
+            )
+            nodes = stack.enter_context(
+                open_mapped_array(faces_directory / "nodes.u32le", "<u4")
+            )
+            faces = Faces(row_index, nodes, owners, grid)
+        return write_run_rows(
+            directory / "claims", grid, _claim_rows(scope, faces), trim_empty_rows=True
+        )
+
+
+def _claim_rows(
+    scope: Scope, faces: Faces
+) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+    """Apply the labelled faces to eligible cells or whole components.
+
+    Args:
+        scope: Selected cells and assignment filters.
+        faces: Owner labels from either cut method.
+
+    Yields:
+        (row, run ends, owner IDs) for each row with claims. Zero marks
+        cells the rule does not claim.
+
+    Raises:
+        ValueError: An eligible cell has no owner.
+    """
+    # A cell takes its face's owner directly. A whole component needs one
+    # majority owner across all its faces, determined before writing any row.
+    owners_by_class = (
+        component_owners(scope, faces) if scope.rule["unit"] == "component" else {}
+    )
+    for row_index in scope.assignment_row_range:
+        eligible_cell_runs = scope.eligible_cell_runs_for_row(row_index)
+        if owners_by_class:
+            owner_spans_by_class = []
+            for physical_class, (component_ids, child_ids) in owners_by_class.items():
+                component_spans = scope.physical_component_grid(physical_class).row(
+                    row_index
+                )
+                selected_spans = component_spans[
+                    selected(component_spans[:, 2], component_ids)
+                ]
+                owner_ids = child_ids[
+                    np.searchsorted(component_ids, selected_spans[:, 2])
+                ]
+                owner_spans_by_class.append(
+                    np.column_stack((selected_spans[:, :2], owner_ids))
+                )
+            # Put the land and water spans back into column order.
+            owner_spans = np.concatenate(owner_spans_by_class)
+            proposed_owner_runs = complete_row(
+                scope.grid.width,
+                owner_spans[np.argsort(owner_spans[:, 0], kind="stable")],
+            )
+        else:
+            proposed_owner_runs = faces.row(row_index)
+        starts, ends, (eligible_codes, proposed_owner_ids) = overlay(
+            eligible_cell_runs, proposed_owner_runs
+        )
+        missing_owner = (eligible_codes != 0) & (proposed_owner_ids == 0)
+        if missing_owner.any():
+            column_index = int(starts[np.flatnonzero(missing_owner)[0]])
+            raise ValueError(
+                f"rule {scope.rule['id']}: eligible cell "
+                f"{column_index},{row_index} has no face label"
+            )
+        owner_ids = np.where(eligible_codes != 0, proposed_owner_ids, 0)
+        if owner_ids.any():
+            yield row_index, ends.astype(np.uint32, copy=False), owner_ids

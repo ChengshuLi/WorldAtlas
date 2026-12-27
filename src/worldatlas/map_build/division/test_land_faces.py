@@ -201,7 +201,7 @@ class LandFacesTests(TestCase):
         cut_landmasses(
             self.grid,
             self.sources,
-            None,
+            self.context.membership_grid,
             [line],
             [],
             self.root / 'faces',
@@ -297,10 +297,6 @@ class LandFacesTests(TestCase):
         directory = self.root / "strips"
         write_layer(directory, grid, patch_rows(mask, grid.bounds, grid))
         windows = list(grid.bounds.tiles(2))
-        self.assertEqual(
-            list(_parent_tiles(None, {14, 8, 1}, windows)),
-            [(1, None), (8, None), (14, None)],
-        )
         with (
             open_grid(directory, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
@@ -427,16 +423,24 @@ class LandFacesTests(TestCase):
         with ZipFile(self.root / "landmass.zip", "w"):
             pass
         sources = LandSources(index, [], None)
+        mask = self.root / "full"
+        write_layer(mask, grid, [(y, [(0, grid.width, 1)]) for y in range(grid.height)])
         with (
+            open_grid(mask, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 3),
             patch("worldatlas.map_build.physical.components.TILE_SIDE", 3),
         ):
+            windows = list(grid.bounds.tiles(3))
+            self.assertEqual(
+                list(_parent_tiles(parent, {3, 0, 2}, windows)),
+                [(0, None), (2, None), (3, None)],
+            )
             for workers in (1, 2):
                 out = self.root / f"tiles-{workers}"
                 cut_landmasses(
                     grid,
                     sources,
-                    None,
+                    parent,
                     [],
                     areas,
                     out,
@@ -454,7 +458,7 @@ class LandFacesTests(TestCase):
         cut_landmasses(
             self.grid,
             self.sources,
-            None,
+            self.context.membership_grid,
             [],
             [area],
             self.root / 'extended',
@@ -537,7 +541,7 @@ class LandFacesTests(TestCase):
         for end, crosses in [(-43.8, False), (-43.7, True)]:
             out = self.root / str(end)
             cut_landmasses(
-                self.grid, sources, None,
+                self.grid, sources, self.context.membership_grid,
                 [feature(shp.LineString([(-61, 0.3), (end, 0.3)]))],
                 [], out, components=self.root / 'components',
             )

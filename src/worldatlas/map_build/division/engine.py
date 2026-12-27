@@ -288,7 +288,6 @@ def execute_rule(
                     land_sources=context.land_sources(dry_land=False)
                     if uses_landmass_cut(rule)
                     else None,
-                    world=context.parent_id == 0,
                     workers=context.division_workers,
                 )
             case "nearest_land":
@@ -424,7 +423,6 @@ class ParentDivision:
                     [membership_directory],
                     inputs=self.input_pins,
                 )
-                self._parent_physical_grid_directory = self.full_physical_grid_directory
             self.membership_directory = Path(membership_directory)
             self.full_physical_grid = self._open_grid_resources.enter_context(
                 open_grid(self.full_physical_grid_directory, grid)
@@ -432,6 +430,8 @@ class ParentDivision:
             self.membership_grid = self._open_grid_resources.enter_context(
                 open_grid(self.membership_directory, grid)
             )
+            if self.membership_grid.is_full_mask:
+                self._parent_physical_grid_directory = self.full_physical_grid_directory
             self.current_ownership_directory = empty_ownership_directory
         except BaseException:
             # Release grids that opened before setup failed.
@@ -513,7 +513,7 @@ class ParentDivision:
         """Prepare the physical grid only if a rule needs it.
 
         Returns:
-            Original physical grid for World or the clipped grid for this parent.
+            Original physical grid for a full mask, otherwise the clipped grid.
         """
         with self._cache_lock:
             if self._parent_physical_grid_directory is None:
@@ -584,9 +584,9 @@ class ParentDivision:
     def physical_component_grid(self, physical_class: str) -> ComponentGrid:
         """Find or build the parent's physical components of one class.
 
-        World joins the saved land tiles. Descendants clip land to their own
-        footprint before labelling connected pieces. Water follows paths
-        through the parent's water map cells.
+        A full mask reuses the saved land tiles. Otherwise, clip land to the
+        parent before labelling connected pieces. Water follows paths through
+        the parent's water map cells.
 
         Args:
             physical_class: "land" for dry land, "landmass" before subtracting
@@ -634,7 +634,7 @@ class ParentDivision:
             directory = self.temporary_directory / f"{archive.stem}-components"
 
             inputs = [self.file_checksums.pin(archive)]
-            if self.parent_id == 0:
+            if self.membership_grid.is_full_mask:
                 operation = partial(write_world_grid, self.grid, archive, directory)
             else:
                 inputs += [
