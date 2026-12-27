@@ -16,9 +16,7 @@ The **Terrain** toggle appears on release pages under `/releases/` when the bund
 
 ## How it works
 
-The viewer reads grid dimensions, file paths, checksums and geographic modes from the [release configuration](../../src/worldatlas/map_releases/README.md#release-files-and-input-archive).
-
-The viewer verifies the SHA-256 of each decompressed stream before using the grid. The release label shows the first 12 characters of the combined hash supplied by the release configuration. Its tooltip shows the full hash. [How release packaging calculates these hashes](../../src/worldatlas/map_releases/README.md#release-files-and-input-archive)
+The viewer reads grid dimensions, file paths, checksums and geographic modes from the [release configuration](../../src/worldatlas/map_releases/README.md#release-files-and-input-archive). It verifies the SHA-256 checksum of each decompressed stream before using the grid. The release label shows the first 12 characters of the combined hash from the configuration. Its tooltip shows the full hash.
 
 The viewer sizes WebGL textures to fit the device and uploads the grid in batches to reduce temporary memory. When the grid exceeds those limits, graphics setup fails, or the browser loses WebGL after loading, Canvas draws from the same verified grid already in memory.
 
@@ -28,6 +26,12 @@ The switcher appears when the release has multiple [geographic modes](../../src/
 
 ## Code and tests
 
-[`app.js`](app.js) connects the interface to the grid and legend. [`grid-data.js`](grid-data.js) loads and verifies streams. [`grid-renderer.js`](grid-renderer.js) draws the map. [`legend-model.js`](legend-model.js) reads and sorts the legend. [`terrain.js`](terrain.js) loads and draws the optional relief overlay.
+| File | Responsibility |
+| --- | --- |
+| [`app.js`](app.js) | Connect the interface to the grid and legend. |
+| [`grid-data.js`](grid-data.js) | Load and verify the grid streams. |
+| [`grid-renderer.js`](grid-renderer.js) | Draw the map using WebGL or Canvas. |
+| [`legend-model.js`](legend-model.js) | Map cell codes to entities and sort the legend. |
+| [`terrain.js`](terrain.js) | Load and draw the optional relief overlay. |
 
 The browser suite checks desktop WebGL, mobile touch and the Canvas fallback, separate homepage and preview files, the sources dialog, keyboard navigation, legend totals, and changing modes without reloading the map. It also checks errors for missing configuration or map data and corrupted grid checksums. [Run the website tests](../README.md#code-and-tests)
