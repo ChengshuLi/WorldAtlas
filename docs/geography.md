@@ -43,13 +43,13 @@ For a water-only parent, use published child extents with `assign_area` or a sup
 
 ### Choose the land scope
 
-Choose the first option that fits each [landmass and its dry components](../src/worldatlas/map_build/physical/README.md#physical-connectivity) within the parent. A single rule can combine selections for different landmasses.
+For each [landmass and its dry components](../src/worldatlas/map_build/physical/README.md#physical-connectivity) within the parent, start at priority 1. Move down only when geographic evidence rules out the higher priorities. One rule can use different scopes for different landmasses.
 
-1. **Default to `scope_landmass`.** Apply the boundary to all dry land on the selected landmass within the parent, including inland islands.
-2. **Use `scope_component` when islands should follow the nearest shore.** Select each mainland dry component that should receive the result. Leave intervening islands to `nearest_land`.
-3. **Add `scope_area` when only some islands should follow the boundary.** Keep the mainland `scope_component` points. In the same `divide_area` rule, add the fewest source polygons that cover the intended islands in specific lakes or river reaches. Check for holes and partial coverage. Use the [exterior ring](../src/worldatlas/source_imports/vector/README.md#vector-selections) when the whole lake extent is intended. Leave other islands to `nearest_land`.
+- **Priority 1 — `scope_landmass` (default).** Apply the boundary to all dry land on the landmass, including inland islands. If the [boundary cut](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments) splits an island that belongs on one side, check the banks and channels and correct any routing error before changing scope.
+- **Priority 2 — `scope_component` + `nearest_land`.** If the boundary should apply only to the mainland, select the mainland dry components and let the nearest eligible shore determine island ownership.
+- **Priority 3 — `scope_component` + `scope_area` + `nearest_land`.** If proximity misassigns islands in specific lakes or river reaches, add source polygons for those waters to the same mainland `divide_area` rule. Use as few polygons as possible. Leave other islands to `nearest_land`. Check for holes and partial coverage. Use the [exterior ring](../src/worldatlas/source_imports/vector/README.md#vector-selections) when the whole lake extent is intended.
 
-If a [boundary cut](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments) splits an island that belongs on one side, check the banks and channels and correct any routing error first. Do not preassign inland islands with `assign_area` before a mainland cut.
+If none fits, revisit the boundary and its sources. Do not preassign inland islands with `assign_area` before a mainland cut.
 
 ## Choose and document sources
 
@@ -59,7 +59,7 @@ If a [boundary cut](../src/worldatlas/map_build/division/README.md#boundary-cuts
 
 3. **Prove each source exception.** Name the default and show why the alternative fits the same feature substantially better. For a boundary, compare the strongest available default route on the same stretch. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
 
-4. **Justify each calculated connector.** Look for a continuous route through published geometry, including routes that move the junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. Keep connectors short and reproducible. Explain why no geographically sound route closes the gap or why the connector fits the intended feature substantially better.
+4. **Use zero geodesic connectors by default.** Try continuous routes through published geometry and supported calculations, including alternative junctions. Never follow an unrelated feature or tune parameters solely to avoid a connector. If a gap remains, obtain Main’s explicit approval before adopting a connector. Show its source-derived endpoints, length and the strongest alternative on a map. Explain why the alternative is geographically inadequate. Keep the connector short and reproducible.
 
 ### Default sources
 
