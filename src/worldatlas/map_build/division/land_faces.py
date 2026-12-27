@@ -74,6 +74,7 @@ def _parent_tiles(
         Tile number and global (row, start, stop) arrays in map order.
         A complete tile needs no clipping and yields None for its spans.
     """
+    # With no parent edge to clip, skip splitting full rows into tile spans.
     if parent.is_full_mask:
         for key in sorted(keys):
             yield key, None
