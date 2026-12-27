@@ -85,11 +85,39 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(assembled.geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
         self.assertEqual([list(line.coords) for line in assembled.followed_sources], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
 
+    def test_crossing_on_either_side_of_a_vertex_keeps_the_short_edge(self):
+        path = [(-150, 0), (1, 0), (2, 0)]
+        for x, start in (
+            (float(np.nextafter(1., 2.)), -150), (float(np.nextafter(1., 0.)), 2),
+        ):
+            b = LineString([(x, -1), (x, 1)])
+            for points in (path, path[::-1]):
+                a = LineString(points)
+                join = choose_intersection_join(a, b, (1, 0))
+                first = Join((start, 0), vertex=points.index((start, 0)))
+                result = assemble_boundary_line(
+                    [Section(a), Section(b)], [join], first, Join((x, 1)), -180,
+                )
+                self.assertEqual(
+                    result.geometry['coordinates'], [[start, 0], [1, 0], [x, 0], [x, 1]],
+                )
+
+    def test_two_close_cuts_on_the_same_edge_keep_their_order(self):
+        x = float(np.nextafter(1., 0.))
+        y = float(np.nextafter(x, 0.))
+        for start, end in (((-150, 0), (1, 0)), ((1, 0), (-150, 0))):
+            result = assemble_boundary_line(
+                [Section(LineString([start, end]))], [],
+                Join((x, 0)), Join((y, 0)), -180,
+            )
+            self.assertEqual(result.geometry['coordinates'], [[x, 0], [y, 0]])
+
     def test_closed_source_arc_is_selected_by_position_and_keeps_endpoint_order(self):
         ring = LineString([(0, 0), (2, 0), (2, 2), (0, 2), (0, 0)])
         start, end = (1., 0.), (1., 2.)
         for first, last, through, expected in (
             (start, end, (2., 1.), [start, (2., 0.), (2., 2.), end]),
+            (start, end, (3., -1.), [start, (2., 0.), (2., 2.), end]),
             (end, start, (0., 1.), [end, (0., 2.), (0., 0.), start]),
             ((0., 0.), end, (0., 1.), [(0., 0.), (0., 2.), end]),
         ):
@@ -233,6 +261,12 @@ class AssemblyTests(unittest.TestCase):
         second = LineString([(0, 1), (1, -1), (2, 0), (3, 0), (4, 1)])
         self.assertEqual(choose_intersection_join(first, second, (.5, 0.)).point, (.5, 0.))
         self.assertEqual(choose_intersection_join(first, second, (3., 0.)).point, (3., 0.))
+
+    def test_join_hint_can_select_an_interior_vertex_from_either_source(self):
+        a = LineString([(0, 0), (2, 0), (4, 0)])
+        b = LineString([(1, 0), (3, 0), (5, 0)])
+        for x in (1, 2, 3, 4):
+            self.assertEqual(choose_intersection_join(a, b, (x + .1, 0)).point, (x, 0))
 
     def test_assembly_rejects_coincident_joins(self):
         line = LineString([(0., 0.), (.01, 0.)])

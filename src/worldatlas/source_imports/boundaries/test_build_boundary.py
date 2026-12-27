@@ -366,6 +366,24 @@ class ConstructionTests(unittest.TestCase):
             recipe['sections'][0]['arc_through'] = [1, 0]
             recipe.update(start=vertices[3], end=vertices[4])
             self.assertEqual(build_fixture(recipe, files)[0]['coordinates'], square[3::-1])
+            recipe['sections'][0]['arc_through'] = square[0]
+            with self.assertRaisesRegex(ValueError, 'arc_through'):
+                build_fixture(recipe, files)
+
+    def test_indexed_cut_preserves_vertices_at_the_same_cumulative_distance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            points = [[-150, 0], [1, 0], [1.0000000000000002, 0], [10, 0]]
+            vertices = reference_vertices(files, recipe, points)
+            single = dict(lines=recipe['lines'], sections=[{'line': 'reference'}], joins=[])
+            for first, last in ((0, 2), (1, 2), (1, 3)):
+                expected = points[first:last + 1]
+                for start, end, ordered in (
+                    (first, last, expected), (last, first, expected[::-1]),
+                ):
+                    selection = dict(single, start=vertices[start], end=vertices[end])
+                    geometry, _ = build_fixture(selection, files)
+                    self.assertEqual(geometry['coordinates'], ordered)
 
     def test_flow_measurements_follow_the_retained_connector(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -432,15 +450,19 @@ class ConstructionTests(unittest.TestCase):
             files, recipe = fixtures(Path(directory))
             points = [[179., 0.], [-100.10000000000002, 1.], [-100.1, 1.], [-98., 2.]]
             vertices = reference_vertices(files, recipe, points)
-            with self.assertRaisesRegex(ValueError, 'distinct vertices'):
-                build_fixture(dict(lines=recipe['lines'], sections=[{'line': 'reference'}],
-                                   joins=[], start=vertices[0], end=vertices[-1]), files)
+            for start, end in ((0, 3), (0, 2), (2, 0), (1, 3), (1, 2)):
+                with self.subTest(start=start, end=end), self.assertRaisesRegex(
+                    ValueError, 'distinct vertices'
+                ):
+                    build_fixture(dict(lines=recipe['lines'], sections=[{'line': 'reference'}],
+                                       joins=[], start=vertices[start], end=vertices[end]), files)
 
     def test_date_line_split_is_not_a_join_inside_a_shared_stretch(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'lines.json'
             for first, second, join in (
                 ([[179, 0], [-179, 0]], [[179.5, 0], [-178.5, 0]], [179.5, 0]),
+                ([[179, 0], [180, 0], [-179, 0]], [[179.5, 0], [-178.5, 0]], [180, 0]),
                 ([[179, 0], [-179, 0]], [[-180, 0], [-179, 1]], [180, 0]),
             ):
                 path.write_text(json.dumps({'features': [{'geometry': {

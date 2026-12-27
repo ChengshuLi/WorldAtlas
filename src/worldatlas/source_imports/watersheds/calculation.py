@@ -188,10 +188,11 @@ class WatershedSections:
     """Collect calculated sections, their measurements and the networks to check."""
 
     divides: dict[str, Divide] = field(default_factory=dict)
-    flow_lines: dict[int, LineString] = field(default_factory=dict)
+    routes: dict[int, tuple[LineString, StreamHeadConnection]] = field(
+        default_factory=dict
+    )
     networks: dict[Waterways, dict[str, dict[str, int]]] = field(default_factory=dict)
     terrain: dict[str, TerrainAnalysisReport] = field(default_factory=dict)
-    connections: dict[str, StreamHeadConnection] = field(default_factory=dict)
 
     def check_crossings(
         self, line: LineString, followed_sources: Sequence[LineString]
@@ -263,9 +264,7 @@ def calculate_watersheds(
             sources, lines, name, settings, terrain_drainage, sections
         )
         result.divides[name] = divide
-        for index, (curve, receipt) in routes.items():
-            result.flow_lines[index] = curve
-            result.connections[str(index)] = receipt
+        result.routes.update(routes)
         result.terrain[name] = {
             **terrain_report,
             'network_seconds': network_seconds,

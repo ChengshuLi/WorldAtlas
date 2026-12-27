@@ -36,7 +36,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
 
-A join hint chooses an actual intersection. It cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
+A join hint selects the nearest crossing. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A point added only to split a line at 180° is ineligible. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
 
 ### Source lines and vertices
 

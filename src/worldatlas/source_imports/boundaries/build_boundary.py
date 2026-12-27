@@ -212,7 +212,11 @@ def construct_boundary(
         sources, lines, watersheds, sections, joins, start, end
     )
     geometry = assembled.geometry
-    details['connections'].update(watersheds.connections)
+    for index, (_, receipt) in watersheds.routes.items():
+        details['connections'][str(index)] = {
+            **receipt,
+            'point_snap_m': assembled.connector_lengths[index],
+        }
     details['connections'].update(assembled.connections)
     if connectors:
         details['connectors'] = connectors
@@ -249,8 +253,7 @@ def _assemble_sections(
     Args:
         sources: Resolver for points named in the recipe.
         lines: Complete source lines by recipe name.
-        watersheds: Divide graphs and flow paths. Update their connector
-            measurements to describe the retained sections.
+        watersheds: Named divides and flow paths by section index.
         sections: Ordered recipe selections for the boundary.
         joins: One coordinate hint per adjacent pair of sections.
         start: Selection for the first boundary point.
@@ -307,12 +310,8 @@ def _assemble_sections(
             resolved.append(Section(divides[section['divide']], waypoints=via))
         elif 'flow' in section:
             # Vertex zero is the neighboring cell across the divide.
-            resolved.append(
-                Section(
-                    watersheds.flow_lines[index],
-                    connector_start=watersheds.connections[str(index)]['flow_cells'],
-                )
-            )
+            curve, receipt = watersheds.routes[index]
+            resolved.append(Section(curve, connector_start=receipt['flow_cells']))
         else:
             choice = section['geodesic']
             first = resolve_section_point(choice['start']).point
@@ -349,7 +348,10 @@ def _assemble_sections(
         # GEOS can round an intersection off its input line. The intersection
         # itself establishes membership when that line supplied the crossing.
         if 'line' in specification and specification['line'] == selected.source:
-            join.vertex = specification['vertex']
+            # With an arc hint the first and closing vertices are the same
+            # location. The hint chooses which way around the ring to go.
+            if selected.arc_through is None:
+                join.vertex = specification['vertex']
         elif isinstance(path, LineString) and not (
             'intersection' in specification
             and selected.source in specification['intersection']
@@ -382,8 +384,6 @@ def _assemble_sections(
                 'end': list(ends[index + 1].point),
                 'length_m': length,
             }
-        else:
-            watersheds.connections[str(index)]['point_snap_m'] = length
     return assembled, chosen_joins, connectors
 
 

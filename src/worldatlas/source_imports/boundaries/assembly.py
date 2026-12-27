@@ -9,11 +9,11 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, Literal, NamedTuple, TypedDict, cast
 
 import numpy as np
-from shapely import get_coordinates, linestrings, remove_repeated_points
+from shapely import distance, get_coordinates, linestrings, remove_repeated_points
 from shapely import intersection as intersect_geometries
 from shapely.geometry import LineString, MultiLineString, Point
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
-from shapely.ops import substring
+from shapely.ops import nearest_points
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString, Geometry
@@ -59,7 +59,8 @@ def _join_candidate_points(geometry: BaseGeometry) -> list[tuple[float, float]]:
         geometry: Intersection of two boundary lines.
 
     Returns:
-        Coordinate tuples for isolated intersections and both ends of shared stretches.
+        Isolated crossings and endpoints of each shared segment, including
+        source vertices inside a longer overlap.
     """
     if geometry.is_empty:
         return []
@@ -110,7 +111,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
         near: Signed WGS84 hint for choosing a meeting point.
 
     Returns:
-        The nearest crossing or end of a shared stretch and its divide edges.
+        The nearest crossing or shared segment endpoint and its divide edges.
 
     Raises:
         ValueError: The two sections have no intersection.
@@ -224,6 +225,19 @@ class WaypointConnection(TypedDict):
     waypoints: list[WaypointConnector]
 
 
+def _line_edges(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
+    """Create straight edges in source order.
+
+    Args:
+        starts: N-by-2 array of starting vertices.
+        ends: N-by-2 array of corresponding ending vertices.
+
+    Returns:
+        One Shapely line per pair of vertices.
+    """
+    return cast(np.ndarray, linestrings(np.stack((starts, ends), axis=1)))
+
+
 def route_line_through_waypoints(
     line: LineString, points: Sequence[Sequence[float]], max_step_m: float
 ) -> tuple[LineString, list[WaypointConnector]]:
@@ -249,9 +263,7 @@ def route_line_through_waypoints(
         raise ValueError('positive geodesic spacing is required')
     coordinates = np.asarray(line.coords)
     groups = _nearest_waypoint_attachments(coordinates, points)
-    edges = cast(
-        np.ndarray, linestrings(np.stack((coordinates[:-1], coordinates[1:]), axis=1))
-    )
+    edges = _line_edges(coordinates[:-1], coordinates[1:])
     tree = STRtree(edges)
 
     def connector(group: _WaypointAttachments) -> list[tuple[float, ...]]:
@@ -329,60 +341,48 @@ def route_line_through_waypoints(
     return connected, receipts
 
 
-def _line_position(
-    line: LineString, join: Join, through: Sequence[float] | None
-) -> float:
-    """Locate a cut in provider order, preserving a closing vertex's position.
+class _LinePosition(NamedTuple):
+    """Order cuts by vertex, then by position along the following edge."""
+
+    vertex: int
+    inside_edge: bool = False
+    order: float = 0.0
+
+
+def _line_position(xy: np.ndarray, join: Join) -> _LinePosition:
+    """Locate a point on a line in source order.
 
     Args:
-        line: Source path on the working longitude grid.
-        join: Selected endpoint or intersection.
-        through: Optional arc hint which chooses the side of a ring explicitly.
+        xy: N-by-2 coordinates on the working longitude grid.
+        join: Indexed vertex, intersection or projected arc hint on that grid.
 
     Returns:
-        Planar distance from the start in coordinate degrees.
+        The exact vertex or the preceding vertex and order within its edge.
     """
-    if through is None and join.vertex is not None:
-        if join.vertex == 0:
-            return 0.0
-        if join.vertex == len(line.coords) - 1:
-            return line.length
-        return LineString(get_coordinates(line)[: join.vertex + 1]).length
-    return line.project(Point(join.point))
+    if join.vertex is not None:
+        return _LinePosition(join.vertex)
+    offsets = xy - join.point
+    bounds = np.abs(offsets).sum(axis=1)
+    nearest = int(bounds.argmin())
+    radius = bounds[nearest]
+    if radius == 0:
+        return _LinePosition(nearest)
 
-
-def _trim_closed_source_arc(
-    line: LineString, start: float, end: float, through: Sequence[float]
-) -> LineString | Point:
-    """Keep the arc of a closed source that passes nearest a reviewed point.
-
-    For a ring ordered A–B–C–D–A, a cut from B to D can go through C or A.
-    A hint near C keeps B–C–D. A hint near A keeps B–A–D.
-
-    Args:
-        line: Complete closed source line.
-        start: Distance along the source to the first endpoint, in degrees.
-        end: Distance along the source to the last endpoint, in degrees.
-        through: WGS84 position nearest the desired arc between the endpoints.
-
-    Returns:
-        The selected arc, ordered from the first endpoint to the last.
-
-    Raises:
-        ValueError: The line has no two distinct arcs or the hint selects an endpoint.
-    """
-    hint_distance = line.project(Point(through))
-    if not line.is_ring or start == end or hint_distance in (start, end):
-        raise ValueError('arc_through must select one arc between two points on a ring')
-    low, high = sorted((start, end))
-    if low < hint_distance < high:
-        return substring(line, start, end)
-
-    # The alternative passes through the closing vertex of the provider's ring.
-    after = substring(line, high, line.length)
-    before = substring(line, 0, low)
-    coordinates = [*after.coords, *list(before.coords)[1:]]
-    return LineString(coordinates if start > end else coordinates[::-1])
+    # The nearest edge is at most as far away as any vertex. Use the
+    # vertex's Manhattan distance as a conservative search radius, then
+    # compare exact distances only for edges whose bounds meet the square.
+    low = np.minimum(offsets[:-1], offsets[1:])
+    high = np.maximum(offsets[:-1], offsets[1:])
+    candidates = np.flatnonzero(((low <= radius) & (high >= -radius)).all(axis=1))
+    edges = _line_edges(xy[candidates], xy[candidates + 1])
+    index = int(candidates[np.argmin(distance(edges, Point(join.point)))])
+    # Order points on this edge by its dominant coordinate. Converting to
+    # distance from either end can round distinct crossings to the same value.
+    delta = xy[index + 1] - xy[index]
+    axis = int(np.argmax(np.abs(delta)))
+    coordinate = join.point[axis]
+    order = coordinate if delta[axis] > 0 else -coordinate
+    return _LinePosition(index, inside_edge=True, order=order)
 
 
 type BoundaryGeometry = (
@@ -540,15 +540,34 @@ class AssembledLine(NamedTuple):
     connector_lengths: dict[int, float]
 
 
+def _record_longitude(
+    originals: dict[tuple[float, float], float], x: float, y: float, source_x: float
+) -> None:
+    """Preserve a retained vertex's signed longitude on the shifted grid.
+
+    Args:
+        originals: Update the mapping from working coordinates to longitude.
+        x: Longitude on the continuous grid in degrees.
+        y: Latitude in degrees.
+        source_x: Longitude before alignment.
+
+    Raises:
+        ValueError: Two distinct longitudes would become the same vertex.
+    """
+    signed = longitude_in_range(source_x, -180)
+    if originals.setdefault((x, y), signed) != signed:
+        raise ValueError('distinct vertices coincide on the working grid')
+
+
 def _trim_line(
     line: LineString,
     first: Join,
     last: Join,
-    through: Sequence[float] | None,
+    through: tuple[float, float] | None,
     original: LineString | None,
     originals: dict[tuple[float, float], float],
-) -> tuple[list[tuple[float, ...]], float, float]:
-    """Cut an aligned line, keeping the original longitude of each retained vertex.
+) -> tuple[list[tuple[float, ...]], _LinePosition, _LinePosition]:
+    """Cut an aligned line by index so short edges survive long paths.
 
     Args:
         line: Aligned source line, flow path or geodesic.
@@ -559,56 +578,62 @@ def _trim_line(
         originals: Record signed longitudes for restoring the final geometry.
 
     Returns:
-        Clipped coordinates and planar start and end positions in degrees.
+        Clipped coordinates and their start and end positions in source order.
 
     Raises:
-        ValueError: The cut is empty or shifting collapses distinct vertices.
+        ValueError: The cut is empty, the hint is ambiguous or shifting collapses
+            distinct vertices.
     """
-    start = _line_position(line, first, through)
-    end = _line_position(line, last, through)
-    if original is not None:
-        # Shapely clips in XY and carries a third ordinate through substring.
-        # Use it locally to keep each source longitude attached to its vertex.
-        # Ignore interpolated ordinates at the ends, which have exact joins.
-        line = LineString(
-            np.column_stack((get_coordinates(line), get_coordinates(original)[:, 0]))
-        )
-    cut = (
-        substring(line, start, end)
-        if through is None
-        else _trim_closed_source_arc(line, start, end, through)
-    )
-    if not isinstance(cut, LineString) or cut.is_empty:
+    xy = get_coordinates(line)
+    start = _line_position(xy, first)
+    end = _line_position(xy, last)
+    low, high = sorted((start, end))
+    # Include only vertices strictly between the two exact join points.
+    left = low.vertex + 1
+    right = high.vertex + int(high.inside_edge)
+    wrap = False
+    if through is not None:
+        projected, _ = nearest_points(line, Point(through))
+        hint = _line_position(xy, Join((projected.x, projected.y)))
+        if not line.is_ring or start == end or hint in (start, end):
+            raise ValueError(
+                'arc_through must select one arc between two points on a ring'
+            )
+        wrap = not low < hint < high
+    elif start == end:
         raise ValueError('boundary section has coincident or invalid joins')
-    points = list(cut.coords)
+    if wrap:
+        # The closing vertex and vertex zero denote the same point.
+        indices = np.concatenate((np.arange(right, len(xy)), np.arange(1, left)))
+    else:
+        indices = np.arange(left, right)
+    if (start > end) != wrap:
+        indices = indices[::-1]
+    interior = xy[indices]
     if original is not None:
-        for x, y, source_x in points[1:-1]:
+        for (x, y), source_x in zip(
+            interior, get_coordinates(original)[indices, 0], strict=True
+        ):
             if x > 180:
-                signed = longitude_in_range(source_x, -180)
-                if originals.setdefault((x, y), signed) != signed:
-                    raise ValueError('distinct vertices coincide on the working grid')
-        points = [p[:2] for p in points]
-    points[0], points[-1] = first.point, last.point
-    return points, start, end
+                _record_longitude(originals, x, y, float(source_x))
+    return [first.point, *map(tuple, interior), last.point], start, end
 
 
 def _connector_length(
-    line: LineString,
     connector_start: int,
     points: list[tuple[float, ...]],
-    start: float,
-    end: float,
+    start: _LinePosition,
+    end: _LinePosition,
     origin: LongitudeOrigin,
     originals: dict[tuple[float, float], float],
 ) -> float:
     """Measure only the connector edges retained in the boundary.
 
     Args:
-        line: Full geodesic or flow path on the working grid.
         connector_start: Index of the first connector vertex in source order.
         points: Clipped coordinates in traversal order.
-        start: Planar start position in degrees.
-        end: Planar end position in degrees.
+        start: Start position on the uncut line.
+        end: End position on the uncut line.
         origin: Western edge of the working grid.
         originals: Signed longitudes to restore after splitting at 180°.
 
@@ -617,13 +642,12 @@ def _connector_length(
     """
     if connector_start:
         # Flow paths only connect beyond their last cell center.
-        center = line.coords[connector_start]
-        offset = line.project(Point(center))
-        if max(start, end) <= offset:
+        center = _LinePosition(connector_start)
+        if max(start, end) <= center:
             return 0.0
-        if min(start, end) < offset:
-            pivot = points.index(center)
-            points = points[pivot:] if start < end else points[: pivot + 1]
+        if min(start, end) < center:
+            pivot = connector_start - min(start, end).vertex
+            points = points[pivot:] if start < end else points[:-pivot]
     if origin == 0:
         return sum(geodesic_length(part) for part in _signed_parts(points, originals))
     return geodesic_length(points)
@@ -656,9 +680,11 @@ def assemble_boundary_line(
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
     ends = [start, *joins, end]
-    originals = {
-        (x + 360, y): x for x, y in (join.point for join in ends) if -180 < x < 0
-    }
+    originals: dict[tuple[float, float], float] = {}
+    if longitude_origin == 0:
+        for x, y in (join.point for join in ends):
+            if -180 < x < 0:
+                _record_longitude(originals, x + 360, y, x)
     lengths: dict[int, float] = {}
     coordinates, followed_sources = [], []
     connections: dict[str, WaypointConnection] = {}
@@ -682,16 +708,15 @@ def assemble_boundary_line(
             through = selected.arc_through
             if through is not None:
                 through = point_on_grid(through, section, longitude_origin)
-            points, start_distance, end_distance = _trim_line(
+            points, start_position, end_position = _trim_line(
                 section, first, last, through, selected.original, originals
             )
             if selected.connector_start is not None:
                 lengths[index] = _connector_length(
-                    section,
                     selected.connector_start,
                     points,
-                    start_distance,
-                    end_distance,
+                    start_position,
+                    end_position,
                     longitude_origin,
                     originals,
                 )
