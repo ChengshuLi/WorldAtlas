@@ -17,75 +17,6 @@ from worldatlas.map_build.water import shore_distance
 from worldatlas.map_build.water.shore_distance import ShoreIndexes
 
 
-@njit(cache=True)
-def build_rectangle_count_table(mask: np.ndarray, tile_side_cells: int) -> np.ndarray:
-    """Build one cumulative count table per tile of the mask.
-
-    Args:
-        mask: Nonempty two-dimensional Boolean grid of selected cells.
-        tile_side_cells: Maximum width and height of a tile in cells.
-
-    Returns:
-        An int32 array of shape (tile rows, tile columns, tile height + 1,
-        tile width + 1). Within each tile, entry [r, c] counts selected
-        cells in rows [0, r) and columns [0, c).
-    """
-    mask_rows, mask_columns = mask.shape
-    tile_height = min(tile_side_cells, mask_rows)
-    tile_width = min(tile_side_cells, mask_columns)
-    tile_rows = (mask_rows + tile_height - 1) // tile_height
-    tile_columns = (mask_columns + tile_width - 1) // tile_width
-    # A 64-by-64 tile in the build holds at most 4,096 selected cells.
-    table = np.zeros(
-        (tile_rows, tile_columns, tile_height + 1, tile_width + 1), dtype=np.int32
-    )
-    for tile_row in range(tile_rows):
-        for tile_column in range(tile_columns):
-            first_row = tile_row * tile_height
-            first_column = tile_column * tile_width
-            sums = table[tile_row, tile_column]
-            for row in range(tile_height):
-                mask_row = first_row + row
-                row_sum = 0
-                for column in range(tile_width):
-                    mask_column = first_column + column
-                    # Pad partial tiles with unselected cells.
-                    if mask_row < mask_rows and mask_column < mask_columns:
-                        row_sum += int(mask[mask_row, mask_column])
-                    # Add this row's count to the rectangle above it.
-                    sums[row + 1, column + 1] = sums[row, column + 1] + row_sum
-    return table
-
-
-def count_selected_cells(
-    table: np.ndarray, rectangles: "_RectangleBatch"
-) -> np.ndarray:
-    """Count selected cells in rectangles that each lie in a single tile.
-
-    Args:
-        table: Cumulative cell counts from ``build_rectangle_count_table()``.
-        rectangles: Matching arrays of start and exclusive end bounds in mask
-            coordinates. Each rectangle must fit within one tile.
-
-    Returns:
-        A one-dimensional integer array with one count per rectangle.
-    """
-    first_rows, end_rows, first_columns, end_columns = rectangles
-    tile_height, tile_width = table.shape[2] - 1, table.shape[3] - 1
-    tile_row, tile_column = first_rows // tile_height, first_columns // tile_width
-    row_offset, column_offset = tile_row * tile_height, tile_column * tile_width
-    top, bottom = first_rows - row_offset, end_rows - row_offset
-    left, right = first_columns - column_offset, end_columns - column_offset
-    # Subtract the cells above and to the left of the rectangle. Add back
-    # the top-left corner, which both subtractions removed.
-    return (
-        table[tile_row, tile_column, bottom, right]
-        - table[tile_row, tile_column, top, right]
-        - table[tile_row, tile_column, bottom, left]
-        + table[tile_row, tile_column, top, left]
-    )
-
-
 class _RectangleBatch(NamedTuple):
     """Hold four matching arrays of rectangle bounds in mask coordinates."""
 
@@ -130,6 +61,52 @@ class _RectangleBatch(NamedTuple):
             (children.first_rows < children.end_rows)
             & (children.first_columns < children.end_columns)
         )
+
+
+@njit(cache=True)
+def count_selected_cells(mask: np.ndarray, rectangles: _RectangleBatch) -> np.ndarray:
+    """Count water directly within each rectangle still under consideration.
+
+    Args:
+        mask: Two-dimensional Boolean grid of selected water.
+        rectangles: Matching arrays of start and exclusive end bounds.
+
+    Returns:
+        One count per rectangle.
+    """
+    top, bottom, left, right = rectangles
+    counts = np.zeros(len(top), dtype=np.int64)
+    for i in range(len(top)):
+        count = 0
+        for y in range(top[i], bottom[i]):
+            for x in range(left[i], right[i]):
+                count += int(mask[y, x])
+        counts[i] = count
+    return counts
+
+
+@njit(cache=True)
+def _assign_rectangles(
+    output: np.ndarray,
+    mask: np.ndarray,
+    rectangles: _RectangleBatch,
+    owners: np.ndarray,
+) -> None:
+    """Write only the eligible cells in rectangles with a proven owner.
+
+    Args:
+        output: Owner grid to update in place.
+        mask: Selected water cells.
+        rectangles: Bounds of classified rectangles.
+        owners: One owner per rectangle, or zero to leave it untouched.
+    """
+    top, bottom, left, right = rectangles
+    for i in range(len(top)):
+        if owners[i]:
+            for y in range(top[i], bottom[i]):
+                for x in range(left[i], right[i]):
+                    if mask[y, x]:
+                        output[y, x] = owners[i]
 
 
 @dataclass(frozen=True)
@@ -262,7 +239,7 @@ def assign_water_cells_to_nearest_shore(
     if block <= 0:
         raise ValueError("tile side length must be positive")
     output = np.zeros(water.shape, dtype=np.uint32)
-    total_selected_cells = int(water.sum())
+    total_selected_cells = np.count_nonzero(water)
     if not total_selected_cells:
         return output
     search = _ShoreSearch(
@@ -273,7 +250,6 @@ def assign_water_cells_to_nearest_shore(
         indexes,
         band,
     )
-    count_table = build_rectangle_count_table(water, block)
     rows, columns = np.meshgrid(
         np.arange(0, mask_rows, block), np.arange(0, mask_columns, block), indexing="ij"
     )
@@ -286,22 +262,16 @@ def assign_water_cells_to_nearest_shore(
     resolved_cell_count = 0
     unresolved_rows, unresolved_columns = [], []
     while len(rectangles.first_rows):
-        rectangles = rectangles.select(
-            count_selected_cells(count_table, rectangles) > 0
-        )
+        counts = count_selected_cells(water, rectangles)
+        active = counts > 0
+        rectangles = rectangles.select(active)
         if not len(rectangles.first_rows):
             break
         check_cancelled()
         owners, beyond_band = search.classify(rectangles)
-        assigned = owners != 0
-        for top, bottom, left, right, owner in zip(
-            *rectangles.select(assigned), owners[assigned], strict=True
-        ):
-            output[top:bottom, left:right] = owner
-        resolved = assigned | beyond_band
-        resolved_cell_count += int(
-            count_selected_cells(count_table, rectangles.select(resolved)).sum()
-        )
+        _assign_rectangles(output, water, rectangles, owners)
+        resolved = (owners != 0) | beyond_band
+        resolved_cell_count += int(counts[active][resolved].sum())
 
         pending = rectangles.select(~resolved)
         top, bottom, left, right = pending
@@ -319,5 +289,4 @@ def assign_water_cells_to_nearest_shore(
     # Zero is a valid result beyond the coastal limit. Verify coverage by count.
     if resolved_cell_count != total_selected_cells:
         raise RuntimeError("rectangle classification accounting mismatch")
-    output[~water] = 0
     return output

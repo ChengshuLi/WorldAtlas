@@ -62,7 +62,6 @@ class RectangleNearest(unittest.TestCase):
             if shape == (95, 197):
                 water[:64, :64] = True
                 water[:64, 64:128] = False
-            table = r.build_rectangle_count_table(water, block)
             rectangles = []
             for y in range(0, shape[0], block):
                 for x in range(0, shape[1], block):
@@ -75,7 +74,7 @@ class RectangleNearest(unittest.TestCase):
             bounds = r._RectangleBatch(*np.array(rectangles).T)
             expected = [water[a:b, c:d].sum() for a, b, c, d in rectangles]
             np.testing.assert_array_equal(
-                r.count_selected_cells(table, bounds), expected
+                r.count_selected_cells(water, bounds), expected
             )
 
     def test_coastal_band_filters_distant_cells(self):

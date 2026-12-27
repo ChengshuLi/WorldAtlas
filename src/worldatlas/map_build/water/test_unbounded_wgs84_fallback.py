@@ -47,7 +47,7 @@ class Tests(unittest.TestCase):
         data = {"latitudes": np.zeros(n), "longitudes": np.zeros(n)}
         points = earth_centered_points(data["latitudes"], data["longitudes"])
         tree = cKDTree(points)
-        data["sample_index"] = (np.array([0]), cKDTree(points[:1]))
+        data["sample_index"] = cKDTree(points[:1])
         indexes = {18: (data, tree), 17: (data, tree)}
         codes = s.assign_points_to_nearest_shore(
             np.array([0.0]),

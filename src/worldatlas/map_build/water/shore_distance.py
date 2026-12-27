@@ -38,7 +38,7 @@ class OwnedShoreCenters(ShoreCenterCoordinates):
 class IndexedShoreCoordinates(ShoreCenterCoordinates):
     """Store one entity's shore coordinates and a sample for starting distance bounds."""
 
-    sample_index: tuple[np.ndarray, cKDTree]
+    sample_index: cKDTree
 
 
 # Each key is a child entity ID. The tree indexes every shore cell for that child.
@@ -69,16 +69,16 @@ def build_owner_shore_indexes(
         latitudes = centers["latitudes"][owner_cells]
         longitudes = centers["longitudes"][owner_cells]
         points = earth_centered_points(latitudes, longitudes)
-        # Keep one real shore cell per occupied degree tile. A measured
-        # distance to any real cell gives a safe starting limit for the search.
-        tile_ids = np.floor(latitudes + 90).astype(np.int64) * 360
-        tile_ids += np.floor((longitudes + 180) % 360).astype(np.int64)
-        _, sample_cell_indices = np.unique(tile_ids, return_index=True)
-        del tile_ids
+        # A degree tile needs just one real shore cell for the starting bound.
+        # Index the occupied tiles directly instead of sorting all shore cells.
+        tile_ids = np.floor(latitudes + 90).astype(np.intp) * 360
+        tile_ids += np.floor((longitudes + 180) % 360).astype(np.intp)
+        first = np.full(tile_ids.max() + 1, len(points), dtype=np.intp)
+        np.minimum.at(first, tile_ids, np.arange(len(points)))
         coordinates = IndexedShoreCoordinates(
             latitudes=latitudes,
             longitudes=longitudes,
-            sample_index=(sample_cell_indices, cKDTree(points[sample_cell_indices])),
+            sample_index=cKDTree(points[first[first < len(points)]]),
         )
         # Midpoint splits avoid sorting millions of coastal cells into equal
         # halves. Exact distance comparisons still decide the winner.
@@ -137,24 +137,13 @@ def bound_nearest_shore_distances(
     query_count = len(points)
     lower_bounds = np.empty((query_count, len(owner_entity_ids)), dtype=np.float64)
     if upper_limit is None:
-        # Any real shore cell gives a safe distance limit. Use the nearest
-        # sample from each owner to get a tight starting limit for each query.
-        starting_limits = np.full(query_count, np.inf)
+        # The nearest full-tree chord cannot exceed the chord to a sample.
+        # Only the full-tree candidate needs a measured surface distance.
+        upper_limit = np.full(query_count, np.inf)
         for entity_id in owner_entity_ids:
-            coordinates, _ = indexes[entity_id]
-            sample_cell_indices, sample_tree = coordinates["sample_index"]
-            _, sample_positions = sample_tree.query(points, k=1, workers=1)
-            cell_indices = sample_cell_indices[sample_positions]
-            measured = geodesic_distances(
-                longitudes,
-                latitudes,
-                coordinates["longitudes"][cell_indices],
-                coordinates["latitudes"][cell_indices],
-            )
-            starting_limits = np.minimum(
-                starting_limits, measured + _MEASURED_BOUND_ALLOWANCE_METRES
-            )
-        upper_limit = starting_limits
+            samples = indexes[entity_id][0]["sample_index"]
+            chords, _ = samples.query(points, k=1, workers=1)
+            np.minimum(upper_limit, chords, out=upper_limit)
 
     # The tree accepts one cutoff per batch. The largest limit covers every
     # query, and a missed lookup supplies a finite lower bound at this cutoff.
