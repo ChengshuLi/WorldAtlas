@@ -267,16 +267,17 @@ def _coastal_terminals(
         Source paths with a short end inside a coastal cell continued to the
         water centre only when there is exactly one coastline crossing.
     """
-    result = []
+    # Keep the original lines for junction tests. Only an endpoint extension
+    # needs a new coordinate array, even on a path with thousands of vertices.
+    result = lines.copy()
     boundaries = shp.STRtree(lines)
     with np.load(sources.source_index) as index:
-        for line in lines:
+        for line_index, line in enumerate(lines):
             if line.is_closed:
-                result.append(line)
                 continue
-            points = list(line.coords)
-            for i in [0, -1]:
-                xy = points[i]
+            for end in (0, -1):
+                endpoint = shp.get_point(line, end)
+                xy = endpoint.coords[0]
                 cell = grid.cell_at(*xy)
                 if cell is None:
                     continue
@@ -293,17 +294,15 @@ def _coastal_terminals(
                 polygons = sources.coastline_polygons(index[key])
                 landmass = shp.union_all(polygons[shp.intersects(polygons, link)])
                 if (
-                    landmass.contains(shp.Point(xy))
-                    and landmass.disjoint(shp.Point(centre))
-                    and link.intersection(line).equals(shp.Point(xy))
+                    landmass.contains(endpoint)
+                    and not shp.intersects_xy(landmass, *centre)
+                    and link.intersection(line).equals(endpoint)
                     and isinstance(link.intersection(landmass.boundary), shp.Point)
                 ):
-                    if i == 0:
-                        points.insert(0, centre)
-                    else:
-                        points.append(centre)
-            result.append(shp.LineString(points))
-    return np.asarray(result)
+                    coords = shp.get_coordinates(result[line_index])
+                    parts = (centre, coords) if end == 0 else (coords, centre)
+                    result[line_index] = shp.LineString(np.vstack(parts))
+    return result
 
 
 def cut_landmasses(
