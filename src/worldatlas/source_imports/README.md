@@ -6,10 +6,16 @@ An import runs a saved construction and writes its features to Neon. A map build
 
 ### Run one construction
 
-Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Save the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`. To find an existing recipe, substitute a [method name](#code-and-tests) for `METHOD`. Methods that accept `selections` store each `feature_id` inside its selection. The query below returns `NULL` for those methods because the top-level field is absent.
+Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Save the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`.
+
+To list the feature IDs each recipe produces, substitute a [method name](#code-and-tests) for `METHOD`.
 
 ```sql
-SELECT id, arguments->>'feature_id' AS feature_id, basis
+SELECT id, basis,
+       CASE WHEN arguments ? 'selections'
+            THEN jsonb_path_query_array(arguments, '$.selections[*].feature_id')
+            ELSE jsonb_build_array(arguments->'feature_id')
+       END AS feature_ids
 FROM atlas.construction_records
 WHERE method = 'METHOD'
 ORDER BY id;
@@ -33,7 +39,7 @@ JOIN atlas.construction_records AS c ON c.id = f.construction_id
 WHERE f.id = 'FEATURE_ID';
 ```
 
-After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The importer saves the batch in one transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
+After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) validates and saves the batch in one transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
 
 ## How it works
 
@@ -64,8 +70,6 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 | `watershed_boundary` | [`watersheds/`](watersheds/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
 | `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |
 | `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Import reviewed coordinates stored in the recipe. | No |
-
-[`shared/storage.py`](shared/storage.py) validates the output and saves it in one transaction after checking the recipe snapshot.
 
 Tests live beside their code. `test_run_import.py` checks dispatch. The tests in `shared/` cover generated SQL and database constraints, mixed file acquisition, and atomic feature saves. `worldatlas.source_assets.test_source_assets` checks the raw-file cache. Package READMEs describe their construction tests.
 
