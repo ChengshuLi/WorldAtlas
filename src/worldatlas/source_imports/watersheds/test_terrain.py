@@ -9,6 +9,7 @@ import numpy as np
 from osgeo import gdal
 from pyproj import CRS
 
+from worldatlas.geodesy.wgs84 import longitude_in_range
 from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds import terrain
@@ -90,10 +91,10 @@ class TerrainTests(unittest.TestCase):
             files, line_selections={'level': recipe}, sections=[{'line': 'level'}],
             joins=[], start={'line': 'level', 'vertex': 0},
             end={'line': 'level', 'vertex': len(line.coords) - 1})
-        self.assertEqual(geometry['type'], 'MultiLineString')
-        first, second = geometry['coordinates']
-        self.assertEqual({first[-1][0], second[0][0]}, {-180, 180})
-        self.assertEqual(first[-1][1], second[0][1])
+        self.assertEqual(geometry['type'], 'LineString')
+        signed = np.array(line.coords)
+        signed[:, 0] = longitude_in_range(signed[:, 0], -180)
+        np.testing.assert_array_equal(geometry['coordinates'], signed)
 
     def test_dateline_hint_selects_between_disconnected_contours(self):
         path = self.raster('world.tif', [[0, 8, 0, 0, 8, 0]] * 2, (-180., 60., 0., 2., 0., -1.))

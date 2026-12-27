@@ -36,7 +36,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
 
-A join hint selects the nearest crossing. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A point added only to split a line at 180° is ineligible. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
+A join hint selects the nearest crossing. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
 
 ### Source lines and vertices
 
@@ -118,7 +118,7 @@ New geodesic connectors require [explicit approval from Main](../../../../docs/g
 - **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
 - **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
 
-Connector lengths sum the WGS84 distances along the retained edges, including bends and vertices inserted at the date line. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
+Connector lengths sum the WGS84 distances along the retained edges before any display split. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
 
 For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
 
@@ -126,7 +126,9 @@ For `via` points, the constructor recalculates and reports the attachment points
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The constructor aligns all sections once for joins and trimming. It checks contacts at 180° on the continuous lines, so splitting a shared stretch at the date line cannot introduce a join. Elsewhere it checks signed coordinates so shifting longitudes by 360° cannot close a gap through rounding. Joins use the original signed longitudes to distinguish vertices that round to the same working coordinate. If both vertices would remain in the cut, import fails to prevent losing an edge. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
+The constructor aligns all sections once for joins and trimming. On the date-line grid, a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and exact whole-turn shifts. This preserves a real contact on a sloping edge and keeps a tiny gap open. If shifting would collapse two distinct retained vertices, the import fails.
+
+The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. An exact half-turn needs a midpoint only when signing its longitudes would reverse its direction, as in 90° to 270°.
 
 Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid. This also applies to lines used only to locate a divide intersection.
 

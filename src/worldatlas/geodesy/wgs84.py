@@ -1,7 +1,7 @@
 """Measure distances and sample paths on the WGS84 ellipsoid."""
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Literal, cast
 
@@ -18,7 +18,7 @@ MAX_RADIUS = _GEOD.a / (1 - _GEOD.f)
 type LongitudeOrigin = Literal[-180, 0]
 
 
-def longitude_in_range[T: (float, NDArray[np.float64])](
+def longitude_in_range[T: (float, Fraction, NDArray[np.float64])](
     longitude: T, origin: LongitudeOrigin
 ) -> T:
     """Convert one longitude or an array between the two supported global grids.
@@ -91,18 +91,12 @@ def has_longitude_jump(
     return False
 
 
-def split_dateline(
-    points: Sequence[Sequence[float]],
-    *,
-    original_longitudes: Mapping[tuple[float, float], float] | None = None,
-) -> list[list[list[float]]]:
+def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:
     """Split a line at 180° without moving its original signed coordinates.
 
     Args:
         points: Ordered longitude and latitude pairs in either supported
             longitude range. Each segment takes the shorter longitude span.
-        original_longitudes: Exact signed longitudes keyed by working coordinates
-            when the input was shifted. Adding 360° can lose low-order digits.
 
     Returns:
         Signed parts in order. Adjacent parts meet at the same latitude on
@@ -113,8 +107,7 @@ def split_dateline(
     vertices = iter(points)
     previous, latitude = next(vertices)
     offset = -360.0 if previous > 180 else 0.0
-    originals = original_longitudes or {}
-    parts = [[[originals.get((previous, latitude), previous + offset), latitude]]]
+    parts = [[[previous + offset, latitude]]]
     for x, y in vertices:
         # Follow the source direction before converting to signed longitudes.
         # A half-turn from 90 to 270 crosses the seam, but 90 to −90 does not.
@@ -138,7 +131,7 @@ def split_dateline(
                     point[0] = -edge
             else:
                 parts.append([[-edge, latitude]])
-        parts[-1].append([originals.get((x, y), x + offset), y])
+        parts[-1].append([x + offset, y])
         previous = x
     return parts
 

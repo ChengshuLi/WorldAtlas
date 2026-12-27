@@ -12,9 +12,10 @@ import pyproj
 import shapely
 from osgeo import gdal, osr
 from pyproj import datadir
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
+from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.geodesy.wgs84 import (
     geodesic,
     longitude_in_range,
@@ -23,7 +24,6 @@ from worldatlas.shared.files import JSONValue, sha256_file
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
     AssembledLine,
-    BoundaryGeometry,
     Join,
     Section,
     WaypointConnection,
@@ -31,9 +31,8 @@ from worldatlas.source_imports.boundaries.assembly import (
     align_sections,
     assemble_boundary_line,
     choose_intersection_join,
-    point_on_grid,
+    covers_point,
     section_join,
-    signed_path,
 )
 from worldatlas.source_imports.boundaries.recipe import (
     BoundaryPoint,
@@ -164,7 +163,7 @@ def construct_boundary(
     end: BoundaryPoint,
     terrains: Mapping[str, TerrainSettings] | None = None,
     drainage: Mapping[str, DrainageSettings] | None = None,
-) -> tuple[BoundaryGeometry, BoundaryReport]:
+) -> tuple[GeoJSONLineString, BoundaryReport]:
     """Join boundary sections, calculating terrain routes only when requested.
 
     For a recipe with a coastline, a calculated divide, and a river,
@@ -356,12 +355,7 @@ def _assemble_sections(
             'intersection' in specification
             and selected.source in specification['intersection']
         ):
-            if selected.original is not None and abs(join.point[0]) != 180:
-                on_path = signed_path(selected.original).covers(Point(join.point))
-            else:
-                point = point_on_grid(join.point, path, longitude_origin)
-                on_path = path.covers(Point(point))
-            if not on_path:
+            if not covers_point(selected, join.point, longitude_origin):
                 raise ValueError('boundary endpoint is not on its selected section')
         return join
 
@@ -389,7 +383,7 @@ def _assemble_sections(
 
 
 def section_breaks(
-    geometry: BoundaryGeometry,
+    geometry: GeoJSONLineString,
     report: BoundaryReport,
     arguments: dict[str, JSONValue],
     checksums: dict[str, str],
@@ -397,7 +391,7 @@ def section_breaks(
     """Locate each calculated join in the final geometry for offline review.
 
     Args:
-        geometry: Assembled line after removing duplicates and splitting at 180°.
+        geometry: Ordered, unsplit vertices of the assembled line.
         report: Joins and connection measurements from this construction.
         arguments: Saved recipe arguments.
         checksums: Verified SHA-256 by source ID.
@@ -408,27 +402,17 @@ def section_breaks(
     Raises:
         ValueError: A join is missing or leaves a section without edges.
     """
-    parts = (
-        [geometry["coordinates"]]
-        if geometry["type"] == "LineString"
-        else geometry["coordinates"]
-    )
-    joins = report['joins']
+    points = geometry['coordinates']
     ends: list[int] = []
-    offset = 0
-    for part in parts:
-        # At the date line the next part starts with the same vertex. Count
-        # only real edges, so a split there belongs to one join exactly once.
-        for i in range(1, len(part)):
-            if len(ends) == len(joins):
-                break
-            x, y = part[i]
-            lon, lat = joins[len(ends)]
-            if y == lat and (x == lon or abs(x) == abs(lon) == 180):
-                ends.append(offset + i)
-        offset += len(part) - 1
-    if len(ends) != len(joins) or (ends and ends[-1] == offset):
-        raise ValueError('Boundary joins must be interior vertices in section order')
+    previous = 0
+    for join in report['joins']:
+        try:
+            previous = points.index(join, previous + 1, len(points) - 1)
+        except ValueError as error:
+            raise ValueError(
+                'Boundary joins must be interior vertices in section order'
+            ) from error
+        ends.append(previous)
     lengths = {
         index: connection['point_snap_m']
         if 'point_snap_m' in connection
@@ -513,9 +497,7 @@ def assembled_boundary(
     return {
         **report,
         'feature_id': feature_id,
-        'vertices': len(geometry['coordinates'])
-        if geometry['type'] == 'LineString'
-        else sum(map(len, geometry['coordinates'])),
+        'vertices': len(geometry['coordinates']),
         'catalog_seconds': acquisition['catalog_seconds'],
         'source_staging_seconds': staging_seconds,
         'download_seconds': download_seconds,

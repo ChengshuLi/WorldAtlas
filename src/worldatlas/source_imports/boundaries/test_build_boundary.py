@@ -18,10 +18,11 @@ from osgeo import gdal
 from psycopg.types.json import Jsonb
 from pyproj import CRS, Transformer
 from shapely import line_merge
-from shapely.geometry import MultiLineString, box, mapping
+from shapely.geometry import LineString, MultiLineString, box, mapping
 
 from worldatlas.geodesy.wgs84 import geodesic_distance
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.partition import divide_regions, geographic_cuts, split_grid_line
 from worldatlas.map_build.core.rle import complete_row
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.shared.files import compact_json_bytes, sha256_file
@@ -153,8 +154,8 @@ class ConstructionTests(unittest.TestCase):
     """Calculate small native-grid boundaries from local source files."""
 
     def test_section_breaks_count_only_real_edges_at_the_date_line(self):
-        geometry = dict(type='MultiLineString', coordinates=[
-            [[179, 1], [180, 2]], [[-180, 2], [-179, 3], [-178, 3], [-177, 4]],
+        geometry = dict(type='LineString', coordinates=[
+            [179, 1], [-180, 2], [-179, 3], [-178, 3], [-177, 4],
         ])
         report = dict(joins=[[-180, 2], [-179, 3]], connections={
             '0': {'point_snap_m': 15.0},
@@ -438,12 +439,12 @@ class ConstructionTests(unittest.TestCase):
                     build_fixture(dict(single, end=end), files)
             write_lines(b)
             geometry, report = build_fixture(recipe, files)
-            self.assertEqual(geometry['coordinates'][-1][1:], [[-110.877, 1.5], [b, 2], [-100, 3]])
+            self.assertEqual(geometry['coordinates'][1:], [[-110.877, 1.5], [b, 2], [-100, 3]])
             self.assertEqual(report['joins'], [[b, 2]])
-            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [3])
+            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [2])
             for end in (tip, contact):
                 g, _ = build_fixture(dict(single, end=end), files)
-                self.assertEqual(g['coordinates'][-1][-1], [b, 2])
+                self.assertEqual(g['coordinates'][-1], [b, 2])
 
     def test_join_resolves_signed_vertex_before_trimming_in_either_source_order(self):
         a, b = -100.10000000000002, -100.1
@@ -475,9 +476,7 @@ class ConstructionTests(unittest.TestCase):
                             else:
                                 geometry, report = construct_boundary({'data': path}, **recipe)
                                 self.assertEqual(report['joins'], [[x, 1]])
-                                parts = geometry['coordinates']
-                                last = parts[-1] if geometry['type'] == 'MultiLineString' else parts
-                                self.assertEqual(last[-2:], [[x, 1], [x, 2]])
+                                self.assertEqual(geometry['coordinates'][-2:], [[x, 1], [x, 2]])
 
     def test_date_line_shift_cannot_collapse_distinct_vertices_inside_a_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -509,7 +508,7 @@ class ConstructionTests(unittest.TestCase):
                     sections=[{'line': 'a'}, {'line': 'b'}], joins=[{'near': [180, 0]}],
                 )
                 self.assertEqual(report['joins'], [join])
-                self.assertEqual(geometry['coordinates'][0][1], join)
+                self.assertEqual(geometry['coordinates'][1], join)
                 self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1])
 
     def test_unused_vertices_cannot_invalidate_a_date_line_cut(self):
@@ -521,8 +520,8 @@ class ConstructionTests(unittest.TestCase):
                 geometry, _ = build_fixture(dict(
                     lines=recipe['lines'], sections=[{'line': 'reference'}],
                     joins=[], start=vertices[start], end=vertices[end]), files)
-                self.assertEqual(geometry['coordinates'][0][0], points[start])
-                self.assertEqual(geometry['coordinates'][-1][-1], points[end])
+                self.assertEqual(geometry['coordinates'][0], points[start])
+                self.assertEqual(geometry['coordinates'][-1], points[end])
 
     def test_clipped_geodesic_length_follows_the_saved_bend(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -545,19 +544,18 @@ class ConstructionTests(unittest.TestCase):
             self.assertEqual(report['connectors']['1']['length_m'], expected)
             self.assertGreater(expected, geodesic_distance(first, last))
 
-    def test_westbound_geodesic_is_trimmed_before_splitting_at_the_date_line(self):
+    def test_westbound_geodesic_keeps_its_sample_at_the_date_line(self):
         geometry, report = build_connector(
             [[-179.75, 0.], [179.75, 0.], [-179.8, 0.], [179.8, 0.]], 15000.
         )
         self.assertEqual(geometry['coordinates'], [
-            [[-179.8, 0.], [-179.875, 0.], [-180., 0.]],
-            [[180., 0.], [179.875, 0.], [179.8, 0.]],
+            [-179.8, 0.], [-179.875, 0.], [180., 0.], [179.875, 0.], [179.8, 0.],
         ])
 
         self.assertEqual(report['connectors']['0'], {
             'start': [-179.8, 0.], 'end': [179.8, 0.],
-            'length_m': sum(geodesic_distance(a, b) for part in geometry['coordinates']
-                            for a, b in zip(part, part[1:])),
+            'length_m': sum(geodesic_distance(a, b) for a, b in zip(
+                geometry['coordinates'], geometry['coordinates'][1:])),
         })
 
     def test_date_line_connector_meets_the_exact_source_vertex_in_both_directions(self):
@@ -568,11 +566,11 @@ class ConstructionTests(unittest.TestCase):
         for first, last in ((west, east), (east, west)):
             with self.subTest(first=first):
                 geometry, _ = build_connector([first, last], 1000.)
-                parts = geometry['coordinates']
-                self.assertEqual(parts[0][0], first)
-                self.assertEqual(parts[-1][-1], last)
-                merged = line_merge(MultiLineString([adjacent, *parts]))
-                self.assertEqual(len(merged.geoms), 2)
+                points = geometry['coordinates']
+                self.assertEqual(points[0], first)
+                self.assertEqual(points[-1], last)
+                merged = line_merge(MultiLineString([adjacent, points]))
+                self.assertEqual(merged.geom_type, 'LineString')
 
     def test_endpoint_on_date_line_uses_the_sign_of_the_adjoining_part(self):
         geometry, _ = build_connector([[-180., 0.], [179.99, 0.]], 5000.)
@@ -630,9 +628,9 @@ class ConstructionTests(unittest.TestCase):
                 end={'line': 'west', 'vertex': 1},
             )
             self.assertEqual(report['joins'], [[179.5, 0], [-179.5, 0]])
-            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1, 3])
-            self.assertEqual(geometry, {'type': 'MultiLineString', 'coordinates': [
-                [[179, 1], [179.5, 0], [180, 0]], [[-180, 0], [-179.5, 0], [-179, 1]],
+            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1, 2])
+            self.assertEqual(geometry, {'type': 'LineString', 'coordinates': [
+                [179, 1], [179.5, 0], [-179.5, 0], [-179, 1],
             ]})
 
     def test_join_count_checked_before_opening_sources(self):
@@ -974,24 +972,74 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(breaks["after_edges"], [1, 3])
         self.assertEqual(breaks["connector_m"], {})
 
-    def test_section_fingerprint_survives_jsonb_signed_zero_normalization(self):
+    def vector_recipe(self, lines):
+        """Pin a fixture file and select its lines in order."""
         raw = json.dumps({'type': 'FeatureCollection', 'features': [
             {'type': 'Feature', 'properties': {}, 'geometry': {
                 'type': 'LineString', 'coordinates': points,
-            }} for points in ([[-1., -0.0], [0., 1.]], [[0., 1.], [-0.0, 2.]])
+            }} for points in lines.values()
         ]}).encode()
         self.data['edges.geojson'] = raw
         insert_source(self.db, '__watershed_edges', 'edges.geojson', raw)
+        first, *rest = lines
+        last = next(reversed(lines))
         self.recipe = {
             'feature_id': 'test-divide',
             'sources': {'edges': '__watershed_edges'},
             'lines': {name: {'source': 'edges', 'geojson_feature': i}
-                      for i, name in enumerate(('before', 'after'))},
-            'sections': [{'line': 'before'}, {'line': 'after'}],
-            'joins': [{'near': [0., 1.]}],
-            'start': {'line': 'before', 'vertex': 0},
-            'end': {'line': 'after', 'vertex': 1},
+                      for i, name in enumerate(lines)},
+            'sections': [{'line': name} for name in lines],
+            'joins': [{'near': lines[name][0]} for name in rest],
+            'start': {'line': first, 'vertex': 0},
+            'end': {'line': last, 'vertex': len(lines[last]) - 1},
         }
+        return raw
+
+    def test_sloping_date_line_edge_meets_a_source_vertex(self):
+        contact = [179.5, .5]
+        self.vector_recipe({
+            'coast': [[178., 0.], [-179., 1.]],
+            'bank': [contact, [179.5, 2.]],
+        })
+        self.store()
+        self.assertEqual(self.build()['joins'], [contact])
+        self.assertEqual(self.row()[0]['coordinates'], [[178., 0.], contact, [179.5, 2.]])
+        self.recipe.update(sections=[{'line': 'coast'}], joins=[], end=dict(line='bank', vertex=0))
+        self.store()
+        self.build()
+        self.assertEqual(self.row()[0]['coordinates'], [[178., 0.], contact])
+
+    def test_import_preserves_the_side_of_a_cell_centre_at_the_date_line(self):
+        grid = Grid(131072, 54613, 360 / 131072)
+        # The edge hits the last column's centre exactly. A rounded vertex
+        # at 180° moves that cell from region 22 to 11.
+        points = [[180 - 7 * grid.step, 0.], [-180 + 6 * grid.step, grid.step]]
+        self.vector_recipe({'coast': points})
+        self.store()
+        self.build()
+        saved = self.row()[0]
+        self.assertEqual(saved, dict(type='LineString', coordinates=points))
+        parts = split_grid_line(LineString(points), grid)
+        reference = dict(type='MultiLineString', coordinates=[list(p.coords) for p in parts])
+
+        def labels(geometry, directory):
+            w = grid.width
+            index, owners = divide_regions(
+                lambda _: [(0, 5), (w - 6, w)], grid, geographic_cuts([geometry], grid),
+                [(11, 0, 32765), (22, 0, 32769)], directory, rows=range(32765, 32770),
+            )
+            runs = np.fromfile(directory / 'nodes.u32le', dtype='<u4').reshape(-1, 3)
+            return {(x, y): owners[node] for y in range(32765, 32770)
+                    for start, end, node in runs[index.run_slice(y)] for x in range(start, end)}
+
+        cells = labels(saved, self.directory / 'saved')
+        self.assertEqual(cells[131071, 32767], 22)
+        self.assertEqual(cells, labels(reference, self.directory / 'reference'))
+
+    def test_section_fingerprint_survives_jsonb_signed_zero_normalization(self):
+        raw = self.vector_recipe({
+            'before': [[-1., -0.0], [0., 1.]], 'after': [[0., 1.], [-0.0, 2.]],
+        })
         self.store()
         self.build()
         geometry, breaks = self.db.execute(
@@ -1076,30 +1124,20 @@ class StorageTests(unittest.TestCase):
         ])
 
     def test_geodesic_between_source_vertices_replays_across_the_dateline(self):
-        raw = json.dumps({'type': 'FeatureCollection', 'features': [
-            {'type': 'Feature', 'properties': {}, 'geometry': {
-                'type': 'LineString', 'coordinates': [[x, 0.], [x, 1.]],
-            }} for x in (179.99, -179.99)
-        ]}).encode()
-        self.data['edges.geojson'] = raw
-        insert_source(self.db, '__watershed_edges', 'edges.geojson', raw)
-        start = {'line': 'east', 'vertex': 0}
+        self.vector_recipe({
+            'east': [[179.99, 0.], [179.99, 1.]],
+            'west': [[-179.99, 0.], [-179.99, 1.]],
+        })
         end = {'line': 'west', 'vertex': 0}
-        self.recipe = {
-            'feature_id': 'test-divide',
-            'sources': {'edges': '__watershed_edges'},
-            'lines': {name: {'source': 'edges', 'geojson_feature': i}
-                      for i, name in enumerate(('east', 'west'))},
-            'sections': [{'geodesic': {'start': start, 'end': end, 'max_step_m': 5000.}}],
-            'joins': [], 'start': start, 'end': end,
-        }
+        connector = {'start': self.recipe['start'], 'end': end, 'max_step_m': 5000.}
+        self.recipe.update(sections=[{'geodesic': connector}], joins=[], end=end)
         self.store()
         report = self.build()
         geometry = self.row()[0]
-        self.assertEqual(geometry, {'type': 'MultiLineString', 'coordinates': [
-            [[179.99, 0.], [180., 0.]], [[-180., 0.], [-179.99, 0.]],
+        self.assertEqual(geometry, {'type': 'LineString', 'coordinates': [
+            [179.99, 0.], [-179.99, 0.],
         ]})
-        self.assertEqual(report['vertices'], 4)
+        self.assertEqual(report['vertices'], 2)
         connector = report['connectors']['0']
         self.assertEqual(connector['start'], [179.99, 0.])
         self.assertEqual(connector['end'], [-179.99, 0.])
@@ -1131,12 +1169,11 @@ class StorageTests(unittest.TestCase):
         self.store()
         report = self.build()
         geom = self.row()[0]
-        self.assertEqual(geom['type'], 'MultiLineString')
-        first, last = geom['coordinates']
-        self.assertEqual(abs(first[-1][0]), 180)
-        self.assertEqual(first[-1][0], -last[0][0])
-        self.assertEqual(first[-1][1], last[0][1])
-        self.assertEqual(report['vertices'], len(first) + len(last))
+        self.assertEqual(geom['type'], 'LineString')
+        self.assertEqual(report['vertices'], 6)
+        self.assertEqual(len(geom['coordinates']), 6)
+        self.assertTrue(any(abs(a[0] - b[0]) > 180 for a, b in
+                            zip(geom['coordinates'], geom['coordinates'][1:])))
         self.build()
         self.assertEqual(geom, self.row()[0])
 

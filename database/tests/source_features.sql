@@ -30,6 +30,12 @@ BEGIN
   WHERE id='__geometry';
   RAISE EXCEPTION 'numeric section fingerprint accepted';
  EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE atlas.source_features
+  SET geometry='{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[1,1],[2,2]]]}'
+  WHERE id='__geometry';
+  RAISE EXCEPTION 'section breaks on multiple lines accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
  DELETE FROM atlas.source_features WHERE id='__geometry';
  INSERT INTO atlas.source_features VALUES ('__geometry',
   '{"type":"Point","coordinates":[10,20]}','__geometry_recipe');

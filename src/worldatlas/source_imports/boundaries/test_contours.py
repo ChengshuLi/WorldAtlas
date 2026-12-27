@@ -162,14 +162,12 @@ class OceanTests(unittest.TestCase):
                 {'ocean': self.path, 'ridges': path}, line_selections=lines,
                 sections=[{'line': 'front'}], joins=[], start=start, end=end,
             )
-            self.assertEqual(geom['type'], 'MultiLineString')
+            self.assertEqual(geom['type'], 'LineString')
             return geom['coordinates']
 
-        east, west = crossing(first, last)
-        self.assertEqual([east[0][0], east[-1][0], west[0][0], west[-1][0]],
-                         [179.25, 180, -180, -179.25])
-        self.assertEqual(east[-1][1], west[0][1])
-        self.assertEqual(crossing(last, first), [west[::-1], east[::-1]])
+        front = crossing(first, last)
+        self.assertEqual([p[0] for p in front], [179.25, 179.5, -179.5, -179.25])
+        self.assertEqual(crossing(last, first), front[::-1])
 
         # The same ridge can continue the boundary beyond the intersection.
         geom, _ = construct_boundary(
@@ -177,7 +175,7 @@ class OceanTests(unittest.TestCase):
             sections=[{'line': 'front'}, {'line': 'west'}],
             joins=[{'near': [-179., 0.]}], start=first, end={'line': 'west', 'vertex': 1},
         )
-        self.assertEqual(geom['coordinates'], [east, [*west, [-179.25, 1.]]])
+        self.assertEqual(geom['coordinates'], [*front, [-179.25, 1.]])
 
     def test_following_the_dateline_does_not_split_a_line(self):
         for points in [
@@ -189,13 +187,13 @@ class OceanTests(unittest.TestCase):
             ).geometry
             self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, points))})
 
-    def test_crossing_after_following_the_dateline_splits_only_on_departure(self):
+    def test_crossing_keeps_each_source_vertex_on_the_dateline_once(self):
         points = [(181, 0), (180, 1), (180, 2), (179, 3)]
         result = assemble_boundary_line(
             [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), 0,
         ).geometry
-        self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
-            [[-179, 0], [-180, 1], [-180, 2]], [[180, 2], [179, 3]],
+        self.assertEqual(result, {'type': 'LineString', 'coordinates': [
+            [-179, 0], [180, 1], [180, 2], [179, 3],
         ]})
 
     def test_multiple_crossings_retain_order_and_exact_contacts(self):
@@ -203,10 +201,10 @@ class OceanTests(unittest.TestCase):
         result = assemble_boundary_line(
             [Section(line)], [], Join((179, 0)), Join((179, 4)), 0,
         ).geometry
-        self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': [
-            [[179, 0], [180, 1]], [[-180, 1], [-179, 2], [-180, 3]], [[180, 3], [179, 4]],
+        self.assertEqual(result, {'type': 'LineString', 'coordinates': [
+            [179, 0], [-179, 2], [179, 4],
         ]})
         result = assemble_boundary_line(
             [Section(line)], [], Join((180, 1)), Join((181, 2)), 0,
         ).geometry
-        self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})
+        self.assertEqual(result, {'type': 'LineString', 'coordinates': [[180, 1], [-179, 2]]})

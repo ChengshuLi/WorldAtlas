@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from shapely.geometry import LineString
 
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance
+from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, split_dateline
 from worldatlas.source_imports.boundaries.assembly import (
     Join,
     Section,
@@ -156,13 +156,34 @@ class AssemblyTests(unittest.TestCase):
                     result = assemble_boundary_line(
                         sections, [], Join(start), Join(end), origin,
                     ).geometry
-                    if crosses:
-                        self.assertEqual(result['type'], 'MultiLineString')
-                        left, right = result['coordinates']
-                        self.assertEqual(abs(left[-1][0]), 180)
-                        self.assertEqual(right[0], [-left[-1][0], left[-1][1]])
-                    else:
-                        self.assertEqual(result['coordinates'], [list(start), list(end)])
+                    self.assertEqual(result['type'], 'LineString')
+                    points = result['coordinates']
+                    self.assertEqual(len(points), 3 if b == 270 else 2)
+                    self.assertEqual(len(split_dateline(points)), 2 if crosses else 1)
+                    self.assertEqual(split_dateline(points), split_dateline([start, end]))
+
+    def test_sloping_edge_uses_exact_contacts_before_any_display_split(self):
+        crossing = [(178., 0.), (-179., 1.)]
+        for sign in (-1, 1):
+            for order in (crossing, crossing[::-1]):
+                a = LineString([(sign * x, y) for x, y in order])
+                point = (sign * 179.5, .5)
+                b = LineString([point, (point[0], 2.)])
+                for left, right in ((a, b), (b, a)):
+                    self.assertEqual(choose_intersection_join(left, right, point).point, point)
+                gap = LineString([(point[0], np.nextafter(.5, 1.)), (point[0], 2.)])
+                with self.assertRaisesRegex(ValueError, 'no source-supported'):
+                    choose_intersection_join(a, gap, point)
+
+    def test_sloping_edges_with_overlapping_bounds_can_miss(self):
+        a = LineString([(178., 0.), (-179., 1.)])
+        for b in (
+            [(178., .25), (-179., 1.25)],
+            [(178., .25), (-179., 1.5)],
+            [(178., -.25), (179., .25)],
+        ):
+            with self.assertRaisesRegex(ValueError, 'no source-supported'):
+                choose_intersection_join(a, LineString(b), (180., .5))
 
     def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
         left = LineString([(179, 0), (180, 1)])
@@ -174,7 +195,7 @@ class AssemblyTests(unittest.TestCase):
             [a, b], [join], Join((179, 0)), Join((-179, 2)), origin,
         ).geometry
         self.assertEqual(result['coordinates'], [
-            [[179, 0], [180, 1]], [[-180, 1], [-179, 2]],
+            [179, 0], [180, 1], [-179, 2],
         ])
         offset = LineString([(-180, 1.001), (-179, 2)])
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
@@ -198,19 +219,16 @@ class AssemblyTests(unittest.TestCase):
         for sign in (1, -1):
             # The line reaches Greenwich from the west or the east.
             points = [(179 * sign, 0), (-179 * sign, 2), (-90 * sign, 3), (0, 4), (0, 5)]
-            expected = [
-                [[179 * sign, 0], [180 * sign, 1]],
-                [[-180 * sign, 1], [-179 * sign, 2], [-90 * sign, 3], [0, 4], [0, 5]],
-            ]
+            expected = list(map(list, points))
             for coords in (points, [(x % 360, y) for x, y in points]):
                 sections = [Section(LineString(coords))]
                 origin = align_sections(sections)
                 for first, last, parts in [(points[0], points[-1], expected),
-                                           (points[-1], points[0], [p[::-1] for p in expected[::-1]])]:
+                                           (points[-1], points[0], expected[::-1])]:
                     result = assemble_boundary_line(
                         sections, [], Join(first), Join(last), origin,
                     ).geometry
-                    self.assertEqual(result, {'type': 'MultiLineString', 'coordinates': parts})
+                    self.assertEqual(result, {'type': 'LineString', 'coordinates': parts})
 
     def test_date_line_path_keeps_a_tiny_west_longitude_on_either_grid_edge(self):
         west = -1e-15
@@ -222,7 +240,7 @@ class AssemblyTests(unittest.TestCase):
             line = assemble_boundary_line(
                 sections, [], Join(points[0]), Join(points[-1]), origin,
             )
-            self.assertEqual(line.geometry['coordinates'][-1][-1], [west, 3])
+            self.assertEqual(line.geometry['coordinates'][-1], [west, 3])
 
     def test_ring_hint_uses_the_nearby_copy_of_the_meridian(self):
         ring = LineString([(178, 0), (179, 0), (179, 1), (178, 1), (178, 0)])
@@ -242,8 +260,7 @@ class AssemblyTests(unittest.TestCase):
             sections, [], Join((179, 0)), Join((179, 1)), origin,
         ).geometry
         self.assertEqual(result['coordinates'], [
-            [[179, 0], [180, 0]], [[-180, 0], [west, 0], [west, 1], [-180, 1]],
-            [[180, 1], [179, 1]],
+            [179, 0], [west, 0], [west, 1], [179, 1],
         ])
 
     def test_shift_cannot_invent_an_intersection_or_move_a_native_grid(self):

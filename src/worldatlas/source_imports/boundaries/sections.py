@@ -11,7 +11,7 @@ from worldatlas.shared.files import JSONValue, Sha256Digest, compact_json_bytes
 class SectionBreaks(TypedDict):
     """Index the joins of an assembled line by cumulative edge count.
 
-    Only edges within a GeoJSON part count. Connector lengths in metres use
+    Each count is the join’s vertex index. Connector lengths in metres use
     zero-based section numbers. The digest binds both to the imported line,
     recipe and file hashes.
     """

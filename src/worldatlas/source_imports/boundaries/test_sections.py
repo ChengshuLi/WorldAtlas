@@ -26,17 +26,15 @@ class BoundarySectionTests(unittest.TestCase):
     def test_section_digest_normalizes_only_signed_coordinate_zeros(self):
         args = {"offset": -0.0, "label": "-0.0"}
         geometry = {
-            "type": "MultiLineString",
+            "type": "LineString",
             "coordinates": [
-                ((-0.0, -1e-24), (180.0, 0)),
-                [[-180.0, 0], [1e-24, -0.0], [-0.0, -0.0]],
+                (-0.0, -1e-24), (1.0, 0), [1e-24, -0.0], [-0.0, -0.0],
             ],
         }
         stored = {
-            "type": "MultiLineString",
+            "type": "LineString",
             "coordinates": [
-                [[0.0, -1e-24], [180.0, 0]],
-                [[-180.0, 0], [1e-24, 0.0], [0.0, 0.0]],
+                [0.0, -1e-24], [1.0, 0], [1e-24, 0.0], [0.0, 0.0],
             ],
         }
         original = compact_json_bytes([args, geometry])

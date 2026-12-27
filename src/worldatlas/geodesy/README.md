@@ -14,7 +14,9 @@ Positions contain two numbers in degree units, in longitude then latitude order.
 
 ### Work with distances and paths
 
-`longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°. Use `split_dateline()` to produce ordered parts at 180°. If a path was shifted to a continuous grid, pass its original signed longitudes keyed by working vertex so the split preserves their exact values. For a connected line crossing the date line, use the [boundary assembler](../source_imports/boundaries/README.md#crossing-the-date-line) to align sections before joining them.
+`longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°. The [boundary assembler](../source_imports/boundaries/README.md#crossing-the-date-line) aligns sections before joining them and saves the original edges.
+
+Use `split_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
 
 The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic_length(points)` measures the full path through an ordered sequence of vertices. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 

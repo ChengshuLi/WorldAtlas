@@ -46,7 +46,7 @@ CREATE TABLE atlas.source_features (
     construction_id text NOT NULL REFERENCES atlas.construction_records(id),
     section_breaks jsonb,
     CONSTRAINT source_features_breaks_check CHECK (section_breaks IS NULL OR (
-        geometry->>'type' IN ('LineString', 'MultiLineString')
+        geometry->>'type' = 'LineString'
         AND jsonb_typeof(section_breaks) = 'object'
         AND section_breaks ?& ARRAY['after_edges', 'connector_m', 'sha256']
         AND jsonb_typeof(section_breaks->'after_edges') = 'array'
