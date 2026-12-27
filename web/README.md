@@ -15,9 +15,9 @@ The Cloudflare Worker serves the published map and numbered previews from R2. Th
 | --- | --- |
 | `/` or `/index.html` | The published homepage. The browser revalidates it before using a cached copy. |
 | `/releases/RELEASE_ID/…` | Public release files, including the viewer, map streams, manifest and input archive. Cache lifetime is five minutes. |
-| `/latest-rc` | Redirects to the highest version and candidate number with both `manifest.json` and `index.html` in R2. This can be an official release. Returns 404 if none qualify. |
+| `/latest-rc` | Returns a `302` redirect to the highest version and candidate number with both `manifest.json` and `index.html` in R2, even if already published. Returns `404` if none qualify. Both responses use `Cache-Control: no-store`. |
 | `/terrain/copernicus-glo30-vN/…` and `/terrain/copernicus-glo90-vN/…` | Shared WebP overview, regional and detail images. Cached as immutable for one year. |
-| `/health` | A JSON response indicating that the Worker is running. |
+| `/health` | Returns JSON confirming that the Worker responds. It does not contact R2 or verify a release. |
 
 The [published homepage](../src/worldatlas/map_releases/README.md#publish-and-retire-previews) uses a base URL pointing to the selected release. The Worker accepts `GET` and `HEAD`. It does not serve raw files under `sources/`. The [release archive](../src/worldatlas/map_releases/README.md#release-files-and-input-archive) includes source references and captured build code.
 
