@@ -1,8 +1,12 @@
 """Verify and open selected physical raster and vector inputs."""
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Literal
 
+import numpy as np
+import pyarrow as pa
+import shapely as shp
 from osgeo import gdal, ogr, osr
 
 from worldatlas.map_build.core.grid import Grid
@@ -93,6 +97,31 @@ def open_coastline_layer(spec: LandLayer[FilePin]) -> tuple[gdal.Dataset, ogr.La
     ):
         raise ValueError('invalid source selection predicate')
     return ds, layer
+
+
+def coastline_batches(
+    layer: ogr.Layer, batch_size: int
+) -> Iterator[tuple[np.ndarray, pa.Array, np.ndarray]]:
+    """Read selected coastline polygons in source order for both physical indexes.
+
+    Args:
+        layer: Open coastline layer with its selection already applied.
+        batch_size: Maximum number of features per batch.
+
+    Yields:
+        Original feature IDs, binary geometry for GDAL and polygons for GEOS.
+
+    Raises:
+        ValueError: A feature lacks the ID needed to retrieve it during division.
+    """
+    options = [f'MAX_FEATURES_IN_BATCH={batch_size}', 'INCLUDE_FID=YES']
+    with layer.GetArrowStreamAsPyArrow(options=options) as stream:
+        for batch in stream:
+            ids = batch.field(layer.GetFIDColumn() or 'OGC_FID').to_numpy()
+            if np.any(ids < 0):
+                raise ValueError('coastline polygon is missing a feature ID')
+            data = batch.field(layer.GetGeometryColumn() or 'wkb_geometry')
+            yield ids, data, shp.from_wkb(data.to_numpy(zero_copy_only=False))
 
 
 def create_mask(path: Path, grid: Grid) -> gdal.Dataset:

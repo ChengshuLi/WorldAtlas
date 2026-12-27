@@ -2,12 +2,13 @@
 
 import gzip
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from functools import partial
-from itertools import batched, groupby
+from io import BufferedReader
+from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -32,6 +33,7 @@ from worldatlas.map_build.inputs.configuration import (
 from worldatlas.map_build.physical.land_topology import Borders, LandTile, WindowIndex
 from worldatlas.map_build.physical.sources import (
     checked_files,
+    coastline_batches,
     open_coastline_layer,
     open_mask,
 )
@@ -120,6 +122,30 @@ class LandSources(NamedTuple):
 
         return cls(source_index, settings['land'], water_file)
 
+    @contextmanager
+    def open_tiles(self) -> Iterator["_TileReader"]:
+        """Keep input files open until all tile jobs in this group have finished.
+
+        Yields:
+            A reader with independent file handles for each calling thread.
+        """
+        with ExitStack() as resources:
+            yield _TileReader(self, resources, Lock())
+
+
+class _TileReader(local):
+    """Reuse source files across tiles without sharing a GDAL cursor across threads."""
+
+    def __init__(self, sources: LandSources, resources: ExitStack, lock: Lock) -> None:
+        """Register one set of handles for each thread that uses this reader."""
+        self.sources = sources
+        self.layers: dict[int, ogr.Layer] = {}
+        self.shards: dict[int, BufferedReader] = {}
+        # The caller closes all sets after joining the workers. Only registration
+        # touches the shared stack. Each thread opens its own files independently.
+        with lock:
+            self.files = resources.enter_context(ExitStack())
+
     def coastline_polygons(self, rows: np.ndarray) -> np.ndarray:
         """Read coastal land before deciding whether inland water is needed.
 
@@ -135,9 +161,13 @@ class LandSources(NamedTuple):
             rows = rows[:, : water_files[0]]
         coastline = [np.empty(0, dtype=object)]
         for _, group, ids in _source_groups(rows):
-            dataset, layer = open_coastline_layer(self.coastline[group])
-            with dataset:
-                coastline.append(_coastline(map(layer.GetFeature, ids.tolist())))
+            if group not in self.layers:
+                dataset, layer = open_coastline_layer(self.sources.coastline[group])
+                self.files.enter_context(dataset)
+                self.layers[group] = layer
+            coastline.append(
+                _coastline(map(self.layers[group].GetFeature, ids.tolist()))
+            )
         return np.concatenate(coastline)
 
     def water_index(self, rows: np.ndarray) -> shp.STRtree | None:
@@ -146,13 +176,18 @@ class LandSources(NamedTuple):
         Returns:
             Water index, or None for a landmass request or a tile without water.
         """
-        if self.water is None:
+        if self.sources.water is None:
             return None
         water: list[np.ndarray] = []
         for file, records in groupby(_source_groups(rows), key=itemgetter(0)):
             if file == 0:
                 continue
-            with pq.ParquetFile(self.water(file - 1)) as shard:
+            if file not in self.shards:
+                path = self.sources.water(file - 1)
+                self.shards[file] = self.files.enter_context(path.open('rb'))
+            # Retain the open file, but release the decoded Parquet metadata
+            # after reading this tile. Each worker may visit many shards.
+            with pq.ParquetFile(self.shards[file]) as shard:
                 for _, group, ids in records:
                     selected = (
                         shard.read_row_group(
@@ -177,9 +212,8 @@ def _records(
         for group, spec in enumerate(source):
             dataset, layer = open_coastline_layer(spec)
             with dataset:
-                for batch in batched(layer, batch_size):
-                    ids = np.array([f.GetFID() for f in batch])
-                    yield group, ids, _coastline(batch)
+                for ids, _, shapes in coastline_batches(layer, batch_size):
+                    yield group, ids, shapes
         return
     with pq.ParquetFile(source) as parquet:
         for group in range(parquet.num_row_groups):
@@ -312,6 +346,7 @@ def render_tiles(
     files = RunFilePins()
     with (
         timing.measure('physical', f'land-tiles/{keys[0]}'),
+        sources.open_tiles() as reader,
         np.load(sources.source_index) as index,
         open_mask(masks.dry_land, grid, files) as dry_land,
         open_mask(masks.landmass, grid, files) as landmass,
@@ -319,8 +354,8 @@ def render_tiles(
         for key in keys:
             check_cancelled()
             rows = index[str(key)]
-            polygons = sources.coastline_polygons(rows)
-            water = sources.water_index(rows)
+            polygons = reader.coastline_polygons(rows)
+            water = reader.water_index(rows)
             tile = LandTile(grid, tiles[key], shp.STRtree(polygons))
             x, r, y, b = tiles[key]
             for archive, holes, raster in [

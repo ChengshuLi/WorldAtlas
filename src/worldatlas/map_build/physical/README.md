@@ -17,7 +17,7 @@ The standalone command gets coastline and inland-water files through `SourceCach
 
 ## How it works
 
-The coastline rasterizer lists the polygon IDs that could touch each strip of map rows. GDAL fetches those polygons by ID when it draws the strip. Coastline sources must support direct lookup by feature ID.
+The coastline rasterizer validates each batch of polygons and indexes its rows by the strips they could touch. GDAL draws each strip from the original geometry in memory. The connectivity tiles still need direct lookup by feature ID to retrieve the original polygons during division.
 
 For inland water, the builder skips the `ocean` and `physical` subtypes. The ocean is already represented by the coastline. Overture's `physical` records name features such as bays and straits, and can overlap the polygons used to fill water. A missing, blank, or non-text subtype leaves the shard incomplete. The builder draws valid polygons and multipolygons from the rows that pass this check. [Overture water guide](https://docs.overturemaps.org/guides/base/#water)
 

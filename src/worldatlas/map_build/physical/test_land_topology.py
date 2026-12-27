@@ -268,20 +268,31 @@ class LandTopologyTests(unittest.TestCase):
             return path
 
         sources = LandSources(root / SOURCE_INDEX, coastline, get_file)
-        with np.load(root / SOURCE_INDEX) as tiles:
+        with (
+            np.load(root / SOURCE_INDEX) as tiles,
+            sources.open_tiles() as reader,
+            sources._replace(water=None).open_tiles() as land_only,
+        ):
             records = tiles['0']
-            coast = sources.coastline_polygons(records)
-            water = sources.water_index(records)
+            coast = reader.coastline_polygons(records)
+            water = reader.water_index(records)
             self.assertEqual(list(water.geometries), [a, b])
-            land_only = sources._replace(water=None)
+            with (
+                patch('worldatlas.map_build.physical.land_tiles.open_coastline_layer') as reopen,
+                patch.object(Path, 'open') as reread,
+            ):
+                np.testing.assert_array_equal(reader.coastline_polygons(records), coast)
+                self.assertEqual(list(reader.water_index(records).geometries), [a, b])
+                reopen.assert_not_called()
+                reread.assert_not_called()
             for rows in (records, records[:, :1]):
                 polygons = land_only.coastline_polygons(rows)
                 np.testing.assert_array_equal(polygons, coast)
                 self.assertIsNone(land_only.water_index(rows))
             # An extra scope polygon can extend into a tile without coastal land.
-            polygons = sources.coastline_polygons(records[:, :0])
+            polygons = reader.coastline_polygons(records[:, :0])
             self.assertEqual(len(polygons), 0)
-            self.assertIsNone(sources.water_index(records[:, :0]))
+            self.assertIsNone(reader.water_index(records[:, :0]))
 
     def test_pack_tiles_preserves_map_order_across_a_shared_edge(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

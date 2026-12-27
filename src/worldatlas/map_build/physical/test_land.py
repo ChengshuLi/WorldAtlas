@@ -1,10 +1,12 @@
 import json
+from contextlib import nullcontext
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import numpy as np
+import pyarrow as pa
 from osgeo import gdal, ogr, osr
 from pydantic import TypeAdapter
 from worldatlas.map_build.execution.runtime import RunFilePins
@@ -91,7 +93,9 @@ class RasterizeLandTests(unittest.TestCase):
         out = self.d / 'unsupported-coastline'
         for binding, method, result, error in (
             (ogr.Layer, 'TestCapability', False, 'must support lookup by feature ID'),
-            (ogr.Feature, 'GetFID', -1, 'is missing a feature ID'),
+            (ogr.Layer, 'GetArrowStreamAsPyArrow', nullcontext([
+                pa.StructArray.from_arrays([pa.array([-1])], names=['OGC_FID'])
+            ]), 'is missing a feature ID'),
         ):
             with self.subTest(method=method), patch.object(binding, method, return_value=result):
                 with self.assertRaisesRegex(ValueError, error):
@@ -223,11 +227,31 @@ class RasterizeLandTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unpinned shapefile companion'):
             checked_files(spec, RunFilePins())
 
-    def test_missing_indexed_feature_leaves_no_report(self):
-        with patch.object(ogr.Layer, 'GetFeature', return_value=None):
-            with self.assertRaisesRegex(ValueError, 'indexed land feature missing'):
-                self.rasterize(self.config, self.d / 'missing', self.grid)
-        self.assertFalse((self.d / 'missing' / 'report.json').exists())
+    def test_strip_draws_selected_rows_across_batches_without_rereading_features(self):
+        document = json.loads(self.p.read_bytes())
+        original = document['features'][0]
+        document['features'] = [
+            dict(original, properties={'keep': 1}),
+            dict(original, properties={'keep': 0}, geometry={
+                'type': 'Polygon', 'coordinates': [[[0, -90], [45, -90], [45, 0], [0, 0], [0, -90]]],
+            }),
+            dict(original, properties={'keep': 1}, geometry={
+                'type': 'Polygon', 'coordinates': [[[45, 90], [90, 90], [90, 0], [45, 0], [45, 90]]],
+            }),
+        ]
+        self.p.write_text(json.dumps(document))
+        self.cfg['land'][0].update(where='keep = 1', files=[{'path': str(self.p), 'sha256': sha256_file(self.p)}])
+        self.config.write_text(json.dumps(self.cfg))
+        output = self.d / 'selected'
+        batches = b.coastline_batches
+        with patch.object(b, 'coastline_batches', lambda layer, size: batches(layer, 1)), patch.object(
+            ogr.Layer, 'GetFeature', side_effect=AssertionError('unexpected second read')
+        ):
+            report = self.rasterize(self.config, output, self.grid)
+        self.assertEqual(report['feature_counts'], [2])
+        expected = np.zeros((4, 8), dtype=np.uint8)
+        expected[:2, [0, 1, 2, 5]] = 1
+        np.testing.assert_array_equal(gdal.Open(str(output / 'land.tif')).ReadAsArray(), expected)
 
     def test_land_source_with_a_different_crs_cannot_be_rasterized_as_longitude_latitude(self):
         document = json.loads(self.p.read_bytes())

@@ -35,6 +35,7 @@ from worldatlas.map_build.physical.land_tiles import (
     LANDMASS_ARCHIVE,
     SOURCE_INDEX,
     LandSources,
+    _TileReader,
     index_tile_sources,
     save_tile,
 )
@@ -325,7 +326,7 @@ class LandFacesTests(TestCase):
         dry = self.root / 'dry'
         coast = self.root / 'coast'
         with open_grid(self.root / 'parent', self.grid) as parent:
-            with patch.object(LandSources, 'water_index', side_effect=AssertionError):
+            with patch.object(_TileReader, 'water_index', side_effect=AssertionError):
                 scoped_components(
                     self.grid, self.sources._replace(water=self.fail), parent, dry
                 )
@@ -375,7 +376,7 @@ class LandFacesTests(TestCase):
         with (
             open_grid(self.root / 'gap', self.grid) as parent,
             patch.object(
-                LandSources, 'coastline_polygons', return_value=np.array([bridge])
+                _TileReader, 'coastline_polygons', return_value=np.array([bridge])
             ),
         ):
             scoped_components(self.grid, self.sources, parent, self.root / 'banks')

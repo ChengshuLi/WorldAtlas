@@ -304,6 +304,7 @@ def scoped_components(
     windows = list(grid.bounds.tiles(TILE_SIDE))
     archive_name = DRY_LAND_ARCHIVE if sources.water is not None else LANDMASS_ARCHIVE
     with (
+        sources.open_tiles() as reader,
         np.load(sources.source_index) as index,
         ZipFile(sources.source_index.with_name(archive_name)) as archive,
         task_scratch(directory) as scratch,
@@ -345,7 +346,7 @@ def scoped_components(
             k, spans = job
             tile = windows[k]
             rows = index.get(str(k), np.empty((3, 0), dtype=np.int64))
-            shapes = sources.coastline_polygons(rows)
+            shapes = reader.coastline_polygons(rows)
             expansion = None
             if k in additions:
                 areas = additions[k]
@@ -370,7 +371,7 @@ def scoped_components(
             land, reuse = _parent_land(
                 archive, k if str(k) in index else None, tile, spans, expansion
             )
-            holes = sources.water_index(rows) if len(shapes) else None
+            holes = reader.water_index(rows) if len(shapes) else None
             result = LandTile(grid, tile, shp.STRtree(shapes), reuse=reuse).components(
                 holes, mask=land, cut=cut
             )
