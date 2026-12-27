@@ -1,8 +1,8 @@
 """Select a rule's area, then find which cells it can claim.
 
-Scope polygons and component points set the area. Restrict it to the rule's
-physical class before filtering by ownership and connectivity. A rule that
-needs both results can read them together as the scope visits each row.
+Polygons, component points and landmass points select the area. Restrict it
+to the rule's physical class before filtering by ownership and connectivity.
+A rule that needs both results can read them together as the scope visits each row.
 """
 
 from collections.abc import Callable, Iterator, Sequence
@@ -84,7 +84,8 @@ class Scope:
             parent_membership: Row-run mask with 1 for parent cells, stored from
                 the first occupied row through the last.
             starting_ownership: Row-run grid of owner IDs before this rule group.
-            physical_component_grid: Look up the parent's dry-land, landmass or water components.
+            physical_component_grid: Look up the parent's dry-land, landmass
+                or water components.
             get_eligible_component_grid: Optional lookup for components formed from
                 cells matching the rule's physical class and ownership filter.
 
@@ -102,8 +103,9 @@ class Scope:
         scope_areas = rule_features.get("scope_area", ())
         scope_points = rule_features.get("scope_component", ())
         landmasses = rule_features.get("scope_landmass", ())
-        self._has_scope_selectors = bool(scope_areas or scope_points or landmasses)
-        self._point_only_scope = bool(scope_points or landmasses) and not scope_areas
+        has_points = bool(scope_points or landmasses)
+        self._has_scope_selectors = has_points or bool(scope_areas)
+        self._point_only_scope = has_points and not scope_areas
         self._expands_polygons_to_components = rule["unit"] == "component" and bool(
             scope_areas
         )
@@ -116,7 +118,7 @@ class Scope:
         )
         self._polygon_only_columns = (
             self.polygon_bounds[:2]
-            if self.polygon_bounds is not None and not (scope_points or landmasses)
+            if self.polygon_bounds is not None and not has_points
             else None
         )
         # Keep the first row number and cell mask for the current polygon batch.
@@ -128,16 +130,17 @@ class Scope:
     def components_on_landmasses(
         self, points: Sequence[CompiledPointFeature]
     ) -> set[int]:
-        """Expand scope or reference points to dry pieces on their landmasses.
+        """Find the dry components on landmasses selected by scope or reference points.
+
+        Args:
+            points: Landmass selectors from a compiled land rule.
 
         Returns:
-            IDs of all dry pieces on the selected landmasses within the parent.
+            IDs of all dry components on the selected landmasses within the parent.
 
         Raises:
-            ValueError: The rule or a selector does not identify parent land.
+            ValueError: A point does not identify dry land within the parent.
         """
-        if self.rule["physical_class"] != "land":
-            raise ValueError("a landmass selector requires a land rule")
         dry_land = self.physical_component_grid("land")
         landmass = self.physical_component_grid("landmass")
         ids: set[int] = set()
@@ -166,7 +169,7 @@ class Scope:
         scope_points: Sequence[CompiledPointFeature],
         landmasses: Sequence[CompiledPointFeature],
     ) -> dict[str, np.ndarray]:
-        """Find the connected component inside the parent under each scope point.
+        """Collect all parent components selected by either kind of scope point.
 
         Args:
             scope_points: The rule's ``scope_component`` point features.
@@ -598,7 +601,7 @@ class Scope:
         """Choose whole connected components within the parent.
 
         A ``scope_component`` point selects one component. A ``scope_landmass``
-        point selects all dry pieces on its landmass. A ``scope_area``
+        point selects all dry components on its landmass. A ``scope_area``
         polygon selects a component if it covers more than half of
         the component's cells. Covering two of three cells selects all three.
         Without selectors, use every component of the rule's physical class.
@@ -631,7 +634,6 @@ class Scope:
                     if self._scope_geometry is not None
                     else {}
                 )
-                # Each scope_component point selects the component it lands in.
                 point_selected_ids = set(
                     map(int, self._scope_point_component_ids_by_class[physical_class])
                 )

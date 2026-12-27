@@ -74,6 +74,15 @@ class PhysicalEligibility(unittest.TestCase):
             ),
         )
 
+    def test_landmass_scope_requires_a_land_rule(self):
+        self.geo["rule_features"].append(dict(self.link, role="scope_landmass"))
+        for physical_class in ("water", "mixed"):
+            self.rule["physical_class"] = physical_class
+            with self.subTest(physical_class=physical_class), self.assertRaisesRegex(
+                ValueError, "landmass scopes require a land rule"
+            ):
+                RuleIndex(self.geo).compile(0)
+
     def test_nearest_land_counts_references_together_but_keeps_both_roles(self):
         self.rule.update(operation="nearest_land", unit="component")
         self.geo["rule_targets"].clear()
