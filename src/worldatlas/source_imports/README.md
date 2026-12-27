@@ -45,7 +45,7 @@ After editing a recipe, rerun the same construction ID and check the feature IDs
 
 The [import registry](run_import.py) maps each method to a typed constructor. Imports and builds share [verified downloads](../source_assets/README.md) and [GeoJSON validation](../geodesy/README.md#validate-geojson).
 
-Each feature links to its producing recipe by `construction_id`. The importer and builder use [the same definition and fingerprint](boundaries/sections.py) for [boundary section measurements](../../../database/README.md#source-features). A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
+Each feature links to its producing recipe by `construction_id`. The importer and review viewer use [the same definition and fingerprint](boundaries/sections.py) for [boundary section measurements](../../../database/README.md#source-features). A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
 
 ### Argument validation
 

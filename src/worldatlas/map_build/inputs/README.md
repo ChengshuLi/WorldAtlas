@@ -19,7 +19,7 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 
 The query excludes `geographic_entities.color_rgb`. See [how builds generate, reuse and save colors](../display/README.md#reuse-colors-from-an-earlier-build).
 
-Before calculation, the builder validates section breaks, geometry, rule links and map codes. Division checks reject conflicting claims.
+Before calculation, the builder validates geometry, rule links and map codes. It copies any section breaks into the selection for the review viewer. Division checks reject conflicting claims.
 
 ## Code and tests
 

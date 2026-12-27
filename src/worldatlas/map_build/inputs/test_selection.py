@@ -1,6 +1,5 @@
 """Freeze one coherent dependency selection and validate its executable contracts."""
 
-import hashlib
 import json
 import os
 import tempfile
@@ -14,7 +13,6 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from worldatlas.map_build.inputs.selection import (
-    prepare_build_selection,
     prepare_geography,
     read_saved_build_selection,
     read_selection,
@@ -24,7 +22,6 @@ from worldatlas.map_build.test_support import selection
 from worldatlas.shared.files import compact_json_bytes
 from worldatlas.source_assets.catalog import catalog_sources
 from worldatlas.source_assets.test_support import insert_source
-from worldatlas.source_imports.boundaries.build_boundary import section_breaks
 
 
 class BindingTests(unittest.TestCase):
@@ -113,81 +110,6 @@ class BindingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "captured implementation"):
                 read_saved_build_selection(path)
 
-    def test_saved_boundaries_require_verified_breaks_before_build(self):
-        geometry = dict(type="MultiLineString", coordinates=[
-            [[179, 1], [180, 2]], [[-180, 2], [-179, 3], [-178, 4]],
-        ])
-        args = dict(sources={"water": "pin"}, sections=[dict(line="a"), dict(line="b")])
-        feature = dict(id="ridge", construction_id="route", geometry=geometry)
-        self.geography["features"] = [feature]
-        self.frozen["construction_records"] = [
-            dict(id="route", method="assembled_boundary", arguments=args)
-        ]
-        self.frozen["raw_sources"] = [dict(source_id="pin", sha256="a" * 64)]
-
-        def measured(ends, lengths):
-            data = [args, {"pin": "a" * 64}, geometry, ends, lengths]
-            return dict(after_edges=ends, connector_m=lengths,
-                        sha256=hashlib.sha256(compact_json_bytes(data)).hexdigest())
-
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "selection.json"
-
-            def prepare():
-                path.write_bytes(compact_json_bytes(self.frozen))
-                saved = read_saved_build_selection(path)
-                self.assertEqual(saved, self.frozen)
-                prepare_build_selection(saved)
-
-            def reject():
-                with self.assertRaisesRegex(ValueError, "ridge.*route"):
-                    prepare()
-
-            valid = measured([1], {})
-            feature["section_breaks"] = valid
-            prepare()
-            for ends in ([], [True], [0], [3], [4], [1.0]):
-                feature["section_breaks"] = measured(ends, {})
-                reject()
-            feature["section_breaks"] = valid
-            geometry["coordinates"][0][0][1] = 2
-            reject()
-            geometry["coordinates"][0][0][1] = 1
-            self.frozen["raw_sources"][0]["sha256"] = "b" * 64
-            reject()
-            self.frozen["raw_sources"].clear()
-            reject()
-            self.frozen["raw_sources"] = [dict(source_id="pin", sha256="a" * 64)]
-            args["sections"] = [dict(line="a")]
-            reject()
-            del feature["section_breaks"]
-            prepare()
-            for section in (dict(flow={}), dict(divide="rim", via=[dict(point=[1, 2])])):
-                args["sections"] = [section]
-                reject()
-                for lengths in ({}, {"0": True}, {"0": -1}, {"1": 0}):
-                    feature["section_breaks"] = measured([], lengths)
-                    reject()
-                feature["section_breaks"] = measured([], {"0": 0.0})
-                prepare()
-                del feature["section_breaks"]
-
-            feature["geometry"] = dict(type="Point", coordinates=[1, 2])
-            feature["section_breaks"] = measured([], {"0": 0.0})
-            reject()
-            self.frozen["construction_records"][0]["method"] = "selected_vector_features"
-            reject()
-            self.frozen["construction_records"][0]["method"] = "assembled_boundary"
-            del feature["section_breaks"]
-            for sections in ([], [None]):
-                args["sections"] = sections
-                reject()
-            del args["sections"]
-            reject()
-            self.frozen["construction_records"].clear()
-            with self.assertRaisesRegex(ValueError, "Missing construction route"):
-                prepare()
-
     def test_preparing_geography_rejects_an_unsupported_schema(self):
         geography = dict(self.geography, schema="obsolete")
         with self.assertRaisesRegex(ValueError, "unsupported geographic selection"):
@@ -254,7 +176,7 @@ class SelectionTests(unittest.TestCase):
                 "DELETE FROM atlas.construction_records WHERE id IN ('__selection_recipe','__line_recipe')"
             )
             self.writer.execute(
-                "DELETE FROM atlas.source_assets WHERE id IN ('__selection_raw','__selection_study')"
+                "DELETE FROM atlas.source_assets WHERE id='__selection_raw'"
             )
             self.writer.execute(
                 "DELETE FROM atlas.geographic_entities WHERE id IN (0,2)"
@@ -271,7 +193,7 @@ class SelectionTests(unittest.TestCase):
             )
             return result
 
-    def test_selection_checks_breaks_against_the_current_recipe_and_geometry(self):
+    def test_section_measurements_round_trip_without_affecting_compiled_rules(self):
         line = dict(type="LineString", coordinates=[[1, 1], [2, 2], [3, 3]])
         args = dict(
             feature_id="__selection_line", sources={"raw": "__selection_raw"},
@@ -280,8 +202,8 @@ class SelectionTests(unittest.TestCase):
             sections=[dict(line="first"), dict(line="last")],
             joins=[dict(near=[2, 2])], start=dict(point=[1, 1]), end=dict(point=[3, 3]),
         )
-        breaks = section_breaks(line, dict(joins=[[2, 2]], connections={}),
-                                args, {"__selection_raw": "a" * 64})
+        # Deliberately stale review data. Map compilation only uses the line.
+        breaks = dict(after_edges=[9], connector_m={}, sha256="0" * 64)
         with self.writer.transaction():
             self.writer.execute(
                 "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
@@ -305,35 +227,23 @@ class SelectionTests(unittest.TestCase):
                 "VALUES ('__selection_rule','__selection_line','boundary_line')"
             )
         frozen = self.read()
-        prepare_build_selection(frozen)
-        feature, point = frozen['geography']['features']
-        self.assertEqual(feature['section_breaks'], breaks)
-        self.assertNotIn('section_breaks', point)
+        feature, point = frozen["geography"]["features"]
+        self.assertEqual(feature["section_breaks"], breaks)
+        self.assertNotIn("section_breaks", point)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "selection.json"
+            path.write_bytes(compact_json_bytes(frozen))
+            saved = read_saved_build_selection(path)
+        self.assertEqual(saved, frozen)
+        compiled = prepare_geography(saved["geography"])
+        self.assertTrue(compiled)
 
-        insert_source(self.writer, "__selection_study", "study", b"study")
-        args["evidence_sources"] = ["__selection_study"]
-        self.writer.execute(
-            "UPDATE atlas.construction_records SET arguments=%s WHERE id='__line_recipe'",
-            (Jsonb(args),),
-        )
-        cited = self.read()
-        prepare_build_selection(cited)
-        self.assertIn("__selection_study", {s["source_id"] for s in cited["raw_sources"]})
-        self.assertEqual(cited["geography"]["features"], frozen["geography"]["features"])
-
-        self.writer.execute(
-            "UPDATE atlas.construction_records SET arguments=%s WHERE id='__line_recipe'",
-            (Jsonb(dict(args, joins=[dict(near=[2.1, 2])])),),
-        )
-        frozen = self.read()
-        with self.assertRaisesRegex(ValueError, "__selection_line.*__line_recipe"):
-            prepare_build_selection(frozen)
         self.writer.execute(
             "UPDATE atlas.source_features SET section_breaks=NULL WHERE id='__selection_line'"
         )
-        frozen = self.read()
-        with self.assertRaisesRegex(ValueError, "__selection_line.*__line_recipe"):
-            prepare_build_selection(frozen)
+        without_breaks = self.read()["geography"]
+        self.assertNotIn("section_breaks", without_breaks["features"][0])
+        self.assertEqual(prepare_geography(without_breaks), compiled)
 
     def test_geometry_construction_raw_metadata_and_links_are_frozen(self):
         frozen = self.read()

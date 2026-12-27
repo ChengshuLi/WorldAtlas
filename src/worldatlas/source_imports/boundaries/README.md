@@ -137,6 +137,6 @@ Touching or following a meridian is fine. If a construction crosses both Greenwi
 | [`sources.py`](sources.py) | Resolve files, select published lines and locate source points. |
 | [`contours.py`](contours.py) | Trace elevation and ocean contours. |
 | [`assembly.py`](assembly.py) | Align longitudes, resolve intersections, trim and validate the finished line. |
-| [`sections.py`](sections.py) | Define, fingerprint and verify saved section measurements. |
+| [`sections.py`](sections.py) | Define and fingerprint section measurements for review. |
 
 The [source-import tests](../README.md#code-and-tests) cover published routes, mixed and terrain-only recipes, connectors, date-line crossings, source selection and database writes.

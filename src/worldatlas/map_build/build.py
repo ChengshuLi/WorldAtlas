@@ -40,7 +40,7 @@ from worldatlas.map_build.inputs.configuration import (
     physical_configuration,
 )
 from worldatlas.map_build.inputs.selection import (
-    prepare_build_selection,
+    prepare_geography,
     read_saved_build_selection,
     read_selection,
 )
@@ -246,8 +246,8 @@ class Pipeline:
         self.selection = self._load_selection(
             physical_catalog_source_ids(self.cfg["sources"]), self._selection_path
         )
-        self.compiled_divisions = prepare_build_selection(
-            self.selection,
+        self.compiled_divisions = prepare_geography(
+            self.selection["geography"],
             self.requested_parents,
         )
         self.physical_config = physical_configuration(

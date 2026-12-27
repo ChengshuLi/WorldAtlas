@@ -19,7 +19,6 @@ from worldatlas.map_build.inputs.selection_types import (
     SourceAsset,
 )
 from worldatlas.shared.files import read_json
-from worldatlas.source_imports.boundaries.sections import validate_section_breaks
 
 HERE = Path(__file__).resolve().parent
 
@@ -95,37 +94,6 @@ def read_source_assets(database: Connection, references: set[str]) -> list[Sourc
     return source_assets
 
 
-def _validate_section_breaks(selection: BuildSelection) -> None:
-    """Match each selected feature to its recipe and verify its section measurements.
-
-    Args:
-        selection: Database snapshot or saved selection with its source pins.
-
-    Raises:
-        ValueError: A construction is missing or its measurements are invalid.
-    """
-    recipes = {r["id"]: r for r in selection["construction_records"]}
-    assets = {s["source_id"]: s for s in selection["raw_sources"]}
-    for feature in selection["geography"]["features"]:
-        recipe_id = feature["construction_id"]
-        recipe = recipes.get(recipe_id)
-        if recipe is None:
-            raise ValueError(f"Missing construction {recipe_id} for {feature['id']}")
-        try:
-            validate_section_breaks(
-                feature["geometry"],
-                recipe["method"],
-                recipe["arguments"],
-                assets,
-                feature.get("section_breaks"),
-            )
-        except ValueError as exc:
-            raise ValueError(
-                f"Missing, invalid or stale section_breaks for {feature['id']}. "
-                f"Reimport {recipe_id} and refresh the selection."
-            ) from exc
-
-
 def read_selection(
     database: Connection,
     *,
@@ -146,7 +114,7 @@ def read_selection(
         records and source catalog entries.
 
     Raises:
-        ValueError: A requested record is missing.
+        ValueError: A requested parent or raw source record is missing.
     """
     selected_at = datetime.now(timezone.utc).isoformat()
     with database.transaction():
@@ -248,27 +216,6 @@ def prepare_geography(
     return compiled
 
 
-def prepare_build_selection(
-    selection: BuildSelection,
-    requested: Iterable[int] | None = None,
-) -> dict[int, CompiledDivision]:
-    """Validate geographic inputs and compile the selected divisions.
-
-    Args:
-        selection: Frozen geography, construction recipes and source checksums.
-        requested: Parent IDs to divide, or None for all saved divisions.
-
-    Returns:
-        Compiled divisions keyed by parent ID, with ancestors before descendants.
-
-    Raises:
-        ValueError: Geometry, section measurements, rules or map codes are invalid.
-    """
-    compiled = prepare_geography(selection["geography"], requested)
-    _validate_section_breaks(selection)
-    return compiled
-
-
 def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     """Read a frozen map build selection from disk.
 
@@ -279,7 +226,7 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
         Saved geography, construction records, and raw source catalog entries.
 
     Raises:
-        ValueError: The selection schema is incompatible.
+        ValueError: The file has an incompatible schema.
     """
     saved_selection: BuildSelection = read_json(selection_path)
     if saved_selection.get("schema") != "worldatlas-input-selection-v4":
