@@ -421,7 +421,7 @@ b.run(sys.argv[1], sys.argv[2])
         changed = dict(runtime_identity(), gdal='other-release')
         with (
             mock.patch.object(runtime, 'runtime_identity', return_value=changed),
-            self.assertRaisesRegex(ValueError, 'current GDAL is other-release'),
+            self.assertRaisesRegex(ValueError, 'gdal .*other-release'),
         ):
             b.run(self.config, out, resume=True)
         self.assertFalse((out / 'union').exists())

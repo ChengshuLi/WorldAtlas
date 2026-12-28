@@ -3,7 +3,6 @@
 import sys
 from importlib.metadata import version
 from pathlib import Path
-from typing import TypedDict
 
 import numpy
 import pyarrow
@@ -13,11 +12,12 @@ import scipy
 import shapely
 from osgeo import gdal, ogr, osr
 from pyproj import datadir
+from typing_extensions import TypedDict
 
 from worldatlas.shared.files import FilePin, pin_file
 
 
-class RuntimeIdentity(TypedDict):
+class RuntimeIdentity(TypedDict, closed=True):
     """Identify the Python process, its dependencies and projection data."""
 
     python: str
@@ -74,4 +74,20 @@ def runtime_identity() -> RuntimeIdentity:
         "pyproj": pyproj.__version__,
         "pyproj_proj": pyproj.proj_version_str,
         "proj_database": pin_file(Path(datadir.get_data_dir()) / "proj.db"),
+    }
+
+
+def computational_runtime(identity: RuntimeIdentity) -> dict[str, str]:
+    """Select the runtime values that must match to reuse calculations.
+
+    Args:
+        identity: Runtime recorded for a previous or current operation.
+
+    Returns:
+        Versions and file checksums, excluding paths and storage clients.
+    """
+    return {
+        name: value if isinstance(value, str) else value["sha256"]
+        for name, value in identity.items()
+        if name not in ("boto3", "psycopg")
     }

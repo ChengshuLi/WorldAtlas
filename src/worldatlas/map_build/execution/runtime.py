@@ -40,7 +40,11 @@ from worldatlas.shared.files import (
     write_bytes_atomic,
     write_json,
 )
-from worldatlas.shared.runtime import RuntimeIdentity, runtime_identity
+from worldatlas.shared.runtime import (
+    RuntimeIdentity,
+    computational_runtime,
+    runtime_identity,
+)
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 TASK_CHECKPOINT_SCHEMA = "worldatlas-task-checkpoint-v2"
@@ -676,7 +680,7 @@ class RunAttempt(NamedTuple):
         """Record this attempt and verify completed work before resuming.
 
         Raises:
-            ValueError: A checkpoint used another GDAL release or its files changed.
+            ValueError: The computational runtime or a checkpoint file changed.
         """
         source_archive = self.directory / "source-code.json.gz"
         write_source(source_archive, capture_source(PACKAGE_ROOT))
@@ -689,15 +693,20 @@ class RunAttempt(NamedTuple):
         write_json(self.directory / "producer.json", producer)
 
         # Only attempts that contributed completed tasks constrain a resume.
-        current = producer["runtime"]["gdal"]
+        current = computational_runtime(producer["runtime"])
         for attempt in sorted({r["attempt"] for r in self.completed_checkpoints}):
             path = self.directory.parent / attempt / "producer.json"
             previous: BuildProducer = read_json(path)
-            required = previous["runtime"]["gdal"]
+            required = computational_runtime(previous["runtime"])
             if required != current:
+                changes = ", ".join(
+                    f"{key} ({required.get(key)} → {current.get(key)})"
+                    for key in sorted(required.keys() | current.keys())
+                    if required.get(key) != current.get(key)
+                )
                 raise ValueError(
-                    f"attempt {attempt} used GDAL {required}, current GDAL is {current}. "
-                    f"Resume with GDAL {required} or start a new run."
+                    f"runtime changed since attempt {attempt}: {changes}. "
+                    "Restore the original environment or start a new run."
                 )
         for receipt in self.completed_checkpoints:
             self.checkpoints.verify_checkpoint_files(receipt)

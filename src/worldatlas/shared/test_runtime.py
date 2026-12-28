@@ -11,7 +11,11 @@ from unittest.mock import patch
 from pyproj import datadir
 
 from worldatlas.shared.files import pin_file
-from worldatlas.shared.runtime import RuntimeIdentity, runtime_identity
+from worldatlas.shared.runtime import (
+    RuntimeIdentity,
+    computational_runtime,
+    runtime_identity,
+)
 
 
 class RuntimeIdentityTests(unittest.TestCase):
@@ -51,3 +55,16 @@ class RuntimeIdentityTests(unittest.TestCase):
             identity = runtime_identity()
         self.assertEqual(identity["gdal_geos"], "4.2.1")
         self.assertEqual(identity["shapely_geos"], "3.14.1")
+
+    def test_computational_runtime_includes_every_version_except_storage_clients(self):
+        identity = runtime_identity()
+        versions = computational_runtime(identity)
+        self.assertEqual(
+            versions.keys(), RuntimeIdentity.__required_keys__ - {"boto3", "psycopg"}
+        )
+        for key, value in identity.items():
+            with self.subTest(key=key):
+                if key in ("executable", "proj_database"):
+                    self.assertEqual(versions[key], value["sha256"])
+                elif key not in ("boto3", "psycopg"):
+                    self.assertEqual(versions[key], value)

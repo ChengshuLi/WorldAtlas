@@ -77,20 +77,38 @@ class ExecutorResumeTests(unittest.TestCase):
         self.assertEqual(event["event"], "failed")
         self.assertEqual(event["attempt"], attempt.name)
 
-    def test_resume_checks_gdal_before_running_any_stage(self):
+    def test_changed_computational_runtime_stops_resume_during_setup(self):
         first = self.runner()
         with open_prepared_pipeline(first):
             self.execute(first)
-        changed = dict(runtime_identity(), gdal="other-release")
+        changed = runtime_identity()
+        changed["numpy"] = "other-release"
+        changed["proj_database"]["sha256"] = "0" * 64
         resumed = self.runner(resume=True)
         with (
             patch.object(runtime, "runtime_identity", return_value=changed),
             patch.object(resumed, "physical") as physical,
-            self.assertRaisesRegex(ValueError, "current GDAL is other-release"),
+            self.assertRaisesRegex(ValueError, "numpy .*other-release.*proj_database"),
         ):
             resumed.run()
         physical.assert_not_called()
         self.assert_setup_failed(resumed.attempt.directory)
+
+    def test_relocated_runtime_and_storage_updates_reuse_completed_work(self):
+        first = self.runner()
+        with open_prepared_pipeline(first):
+            result = self.execute(first)
+        moved = runtime_identity()
+        moved["executable"]["path"] = "/moved/python"
+        moved["proj_database"]["path"] = "/moved/proj.db"
+        moved["boto3"] = moved["psycopg"] = "other-release"
+        resumed = self.runner(resume=True)
+        with (
+            patch.object(runtime, "runtime_identity", return_value=moved),
+            open_prepared_pipeline(resumed),
+        ):
+            self.assertEqual(self.execute(resumed), result)
+        self.assertEqual(read_json(resumed.attempt.directory / "producer.json")["runtime"], moved)
 
     def test_changed_input_pin_fails_before_reuse(self):
         first = self.runner()
