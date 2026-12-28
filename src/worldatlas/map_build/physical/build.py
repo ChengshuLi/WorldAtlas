@@ -41,7 +41,6 @@ from worldatlas.map_build.physical.land_tiles import (
 from worldatlas.map_build.physical.sources import ShardMask, open_physical_cache
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
-    acquire_water_shard,
     rasterize_water_shard,
     rasterize_water_shard_in_process,
 )
@@ -264,7 +263,7 @@ class PhysicalBuild:
                     cache.acquire(source)
                 paths: list[Path] = []
                 for index, source in enumerate(water_sources):
-                    path, downloaded = acquire_water_shard(cache, source)
+                    path, downloaded = cache.acquire_with_status(source)
                     paths.append(path)
                     if downloaded:
                         downloaded_shards.add(index)

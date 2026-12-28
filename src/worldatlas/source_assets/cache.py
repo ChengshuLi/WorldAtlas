@@ -19,11 +19,10 @@ from worldatlas.source_assets.pins import ArchiveMember, R2ObjectPin, RemoteFile
 
 
 class Download(NamedTuple):
-    """An R2 transfer's clock readings and whether it received all bytes."""
+    """Monotonic clock readings for one R2 transfer."""
 
     started: float
     ended: float
-    completed: bool
 
 
 def _fingerprint(spec: RemoteFile) -> tuple[str, int]:
@@ -213,28 +212,31 @@ class SourceCache:
             path = self.directory / digest / Path(key).name
         return path, digest, size
 
-    def _write(self, spec: RemoteFile, size: int, output: IO[bytes]) -> None:
+    def _write(self, spec: RemoteFile, size: int, output: IO[bytes]) -> bool:
         """Write a whole R2 object or extract one member of a verified ZIP.
 
         Args:
             spec: The requested object's or member's pin.
             size: Expected byte count.
             output: Open temporary file to receive the bytes.
+
+        Returns:
+            Whether this call downloaded the object or its containing archive.
         """
         if "archive" not in spec:
             bucket, key = _location(spec)
             self._download(bucket, key, size, output)
-            return
+            return True
 
         archive, member = _zip_member(spec)
-        with zipfile.ZipFile(self.acquire(archive)) as packed:
+        path, downloaded = self.acquire_with_status(archive)
+        with zipfile.ZipFile(path) as packed:
             with packed.open(archive_member(packed, member)) as source:
                 shutil.copyfileobj(source, output, 1 << 20)
+        return downloaded
 
     def acquire(self, spec: RemoteFile) -> Path:
         """Reuse or fetch one complete R2 object or requested ZIP member.
-
-        Publish a new file only after its size and checksum pass verification.
 
         Args:
             spec: Expected file bytes and their R2 or ZIP location.
@@ -242,13 +244,27 @@ class SourceCache:
         Returns:
             The verified local file path.
         """
+        path, _ = self.acquire_with_status(spec)
+        return path
+
+    def acquire_with_status(self, spec: RemoteFile) -> tuple[Path, bool]:
+        """Acquire a verified file and report whether this call downloaded it.
+
+        Args:
+            spec: Expected file bytes and their R2 or ZIP location.
+
+        Returns:
+            The verified path and whether this call fetched bytes from R2.
+            Extracting a member from a cached ZIP counts as local reuse.
+        """
         path, digest, size = self._entry(spec)
         identity = (path, digest, size)
         if path.exists():
             stamp = file_stamp(path.stat())
             if self._verified.get(identity) == stamp:
-                return path
+                return path, False
             _check_file(path, digest, size, self._checksum)
+            downloaded = False
         else:
             pending_directory = self._pending_download_directory or path.parent
             for directory in {path.parent, pending_directory}:
@@ -259,7 +275,7 @@ class SourceCache:
             pending = Path(output.name)
             try:
                 with output:
-                    self._write(spec, size, output.file)
+                    downloaded = self._write(spec, size, output.file)
                 _check_file(pending, digest, size, self._checksum)
                 try:
                     os.link(pending, path)
@@ -271,7 +287,7 @@ class SourceCache:
                 pending.unlink(missing_ok=True)
             stamp = file_stamp(path.stat())
         self._verified[identity] = stamp
-        return path
+        return path, downloaded
 
     def _download(self, bucket: str, key: str, size: int, output: IO[bytes]) -> None:
         """Stream one R2 object, check its byte count, and record the transfer time.
@@ -288,7 +304,6 @@ class SourceCache:
         """
         self._check_cancelled()
         started = time.monotonic()
-        completed = False
         try:
             with self._measure_download(key), self.client.open(bucket, key) as remote:
                 if remote.size_bytes is not None and remote.size_bytes != size:
@@ -303,6 +318,5 @@ class SourceCache:
                     remaining -= len(chunk)
                 if remaining or remote.body.read(1):
                     raise ValueError("R2 source file size or hash mismatch")
-            completed = True
         finally:
-            self.downloads.append(Download(started, time.monotonic(), completed))
+            self.downloads.append(Download(started, time.monotonic()))

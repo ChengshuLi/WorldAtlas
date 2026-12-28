@@ -67,7 +67,7 @@ class DownloadTest(unittest.TestCase):
         path = self.cache.path(self.source)
         path.parent.mkdir(parents=True)
         path.write_bytes(self.raw)
-        self.assertEqual(self.cache.acquire(self.source), path)
+        self.assertEqual(self.cache.acquire_with_status(self.source), (path, False))
         self.cache.close()
         self.connect.assert_not_called()
 
@@ -108,10 +108,11 @@ class DownloadTest(unittest.TestCase):
             yield get
 
     def test_download_and_reuse(self):
-        path = self.cache.acquire(self.source)
+        path, downloaded = self.cache.acquire_with_status(self.source)
+        self.assertTrue(downloaded)
         self.assertEqual(path.read_bytes(), self.raw)
         self.storage.get_object.assert_called_once_with(Bucket='test', Key='source.zip')
-        self.assertEqual(self.cache.acquire(self.source), path)
+        self.assertEqual(self.cache.acquire_with_status(self.source), (path, False))
         self.assertEqual(self.storage.get_object.call_count, 1)
 
     def test_cache_cancellation_stops_a_zip_archive_download(self):
@@ -132,11 +133,13 @@ class DownloadTest(unittest.TestCase):
         self.assertFalse(source_cache.path(self.source).exists())
         self.assertFalse(source_cache.path(member).exists())
         self.assertFalse(list(self.directory.rglob('download-*')))
-        self.assertFalse(source_cache.downloads[-1].completed)
+        self.assertEqual(len(source_cache.downloads), 1)
         self.storage.get_object.return_value = {'Body': io.BytesIO(self.raw)}
         check.side_effect = None
-        self.assertEqual(source_cache.acquire(self.source).read_bytes(), self.raw)
-        self.assertEqual([transfer.completed for transfer in source_cache.downloads], [False, True])
+        path, downloaded = source_cache.acquire_with_status(self.source)
+        self.assertTrue(downloaded)
+        self.assertEqual(path.read_bytes(), self.raw)
+        self.assertEqual(len(source_cache.downloads), 2)
 
     def test_download_time_excludes_verification_and_cached_reuse(self):
         clock = [0.0]
@@ -157,7 +160,7 @@ class DownloadTest(unittest.TestCase):
         ):
             self.cache.acquire(self.source)
             self.cache.acquire(self.source)
-        self.assertEqual(self.cache.downloads, [(0.0, 3.0, True)])
+        self.assertEqual(self.cache.downloads, [(0.0, 3.0)])
         self.assertEqual(clock[0], 10.0)
 
     def test_reject_corrupt_download_and_remove_partial(self):
@@ -211,7 +214,9 @@ class DownloadTest(unittest.TestCase):
 
             with self.subTest(valid=valid), patch.object(cache.os, 'link', side_effect=competing_publish):
                 if valid:
-                    self.assertEqual(source_cache.acquire(self.source), destination)
+                    self.assertEqual(
+                        source_cache.acquire_with_status(self.source), (destination, True)
+                    )
                 else:
                     with self.assertRaisesRegex(ValueError, 'size or hash'):
                         source_cache.acquire(self.source)
@@ -250,12 +255,16 @@ class DownloadTest(unittest.TestCase):
                 calls = []
                 with self.fake_r2({"sources/archive.zip": buffer.getvalue()}, calls):
                     cache = self.cache
+                    member, downloaded = cache.acquire_with_status(pin)
+                    self.assertTrue(downloaded)
                     path = cache.acquire(archive)
-                    member = cache.acquire(pin)
                     self.assertNotEqual(member, path)
                     self.assertEqual(member.read_bytes(), payload)
                     self.assertEqual(path.read_bytes(), buffer.getvalue())
                     self.assertEqual(cache.acquire(pin), member)
+                    member.unlink()
+                    self.assertEqual(cache.acquire_with_status(pin), (member, False))
+                    self.assertEqual(member.read_bytes(), payload)
                 self.assertEqual(calls, ["sources/archive.zip"])
 
     def test_invalid_zip_members_are_never_published_to_cache(self):
