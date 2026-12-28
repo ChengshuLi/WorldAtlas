@@ -1,7 +1,7 @@
 """Verify and open selected physical raster and vector inputs."""
 
 from collections.abc import Iterator
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import Literal
 
@@ -29,16 +29,16 @@ class ShardMask(FilePin):
 def open_physical_cache(
     directory: Path,
     pins: RunFilePins,
-    timing: TaskTiming,
+    timing: TaskTiming | None,
     *,
     pending_download_directory: Path | None = None,
 ) -> closing[SourceCache]:
-    """Open a process-local cache for the physical build.
+    """Open a process-local cache for physical source files.
 
     Args:
         directory: Shared directory for verified source files.
         pins: Checksum verifier for this build attempt.
-        timing: Recorder for physical source downloads.
+        timing: Physical build recorder, or None during a later division.
         pending_download_directory: Staging directory for parallel downloads.
 
     Returns:
@@ -50,8 +50,10 @@ def open_physical_cache(
             checksum=pins.source_digest,
             check_cancelled=check_cancelled,
             pending_download_directory=pending_download_directory,
-            measure_download=lambda key: timing.measure(
-                'physical', f'download/{key}', timing_kind='download'
+            measure_download=lambda key: (
+                timing.measure('physical', f'download/{key}', timing_kind='download')
+                if timing is not None
+                else nullcontext()
             ),
         )
     )

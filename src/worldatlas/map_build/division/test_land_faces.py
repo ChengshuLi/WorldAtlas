@@ -431,6 +431,14 @@ class LandFacesTests(TestCase):
         )
         self.assertEqual(result[1], 1)
         save_tile(self.root / '0.npz', *result, record)
+        # The top bar crosses three windows but belongs to one tile component.
+        with np.load(self.root / '0.npz') as saved:
+            rows, starts, ends, tile_ids = saved['runs']
+            top = rows == 0
+            np.testing.assert_array_equal(starts[top], [0, 128, 256])
+            np.testing.assert_array_equal(ends[top], [128, 256, 300])
+            self.assertEqual(len(np.unique(saved['window_ids'][top])), 3)
+            self.assertEqual(len(np.unique(tile_ids[top])), 1)
         path = self.root / 'tiles.zip'
         with ZipFile(path, 'w') as archive:
             archive.write(self.root / '0.npz', '0.npz')
