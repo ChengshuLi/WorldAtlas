@@ -11,7 +11,12 @@ import numpy as np
 from worldatlas.geodesy.geojson import Point
 from worldatlas.map_build.core.component_grid import ComponentGrid, match_component_runs
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
+from worldatlas.map_build.core.layers import (
+    LayerReport,
+    merge_spans,
+    write_layer,
+    write_run_rows,
+)
 from worldatlas.map_build.core.partition import divide_regions, geographic_cuts
 from worldatlas.map_build.core.rle import (
     RowRunIndex,
@@ -41,37 +46,18 @@ def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport
         Layer report with bounds, run count, and cell count for the child.
     """
 
-    return write_single_owner_claims(
-        scope.grid, scope.iter_eligible_cell_rows(), target, directory
-    )
+    def rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        """Reuse the eligibility runs without converting them to spans.
 
+        Yields:
+            Row number, exclusive run ends and target IDs with zero in gaps.
+        """
+        for y in scope.assignment_row_range:
+            ends, eligible = scope.eligible_cell_runs_for_row(y)
+            if eligible.any():
+                yield y, ends, eligible * target
 
-def write_single_owner_claims(
-    grid: Grid,
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
-    target: int,
-    directory: Path | str,
-) -> LayerReport:
-    """Give every cell in the supplied spans to the same child.
-
-    Args:
-        grid: Full map dimensions.
-        eligible_rows: Sorted (row, spans) records. Each span gives the first
-            column, exclusive end column, and mask value 1.
-        target: Child entity ID to assign.
-        directory: New directory for the claim layer.
-
-    Returns:
-        Claim layer report with bounds and cell counts.
-    """
-    return write_layer(
-        directory,
-        grid,
-        (
-            (row_index, [(start, end, target) for start, end, _ in spans])
-            for row_index, spans in eligible_rows
-        ),
-    )
+    return write_run_rows(directory, scope.grid, rows(), trim_empty_rows=True)
 
 
 def owner_spans(runs: np.ndarray, ids: np.ndarray, owners: np.ndarray) -> np.ndarray:
@@ -320,11 +306,8 @@ def _claim_rows(
                 owner_spans_by_class.append(
                     owner_spans(components.row(row_index), component_ids, child_ids)
                 )
-            # Put the land and water spans back into column order.
-            spans = np.concatenate(owner_spans_by_class)
             proposed_owner_runs = complete_row(
-                scope.grid.width,
-                spans[np.argsort(spans[:, 0], kind="stable")],
+                scope.grid.width, merge_spans(owner_spans_by_class)
             )
         else:
             proposed_owner_runs = faces.row(row_index)

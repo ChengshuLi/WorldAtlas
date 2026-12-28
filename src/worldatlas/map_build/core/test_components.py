@@ -122,7 +122,7 @@ class ComponentFiles(unittest.TestCase):
     def test_polygon_cell_counts_follow_gdal_for_cell_centers_on_an_edge(self):
         grid = Grid(24, 12, 15)
         physical, components = self.root / "physical", self.root / "components"
-        write_layer(physical, grid, [(5, [(0, 12, 1), (12, 13, 17), (13, 24, 1)])])
+        write_layer(physical, grid, [(5, np.array([(0, 12, 1), (12, 13, 17), (13, 24, 1)]))])
         build_components(grid, physical, components, included_cell_code=LAND_CELL_CODE)
         with ComponentGrid(components, grid) as opened:
             (root,) = opened.cell_counts_by_component
@@ -136,7 +136,7 @@ class ComponentFiles(unittest.TestCase):
     def test_polygon_skips_batches_outside_component_rows(self):
         grid = Grid(360, 180, 1)
         physical, components = self.root / "physical", self.root / "components"
-        write_layer(physical, grid, [(100, [(180, 181, LAND_CELL_CODE)])])
+        write_layer(physical, grid, [(100, np.array([(180, 181, LAND_CELL_CODE)]))])
         build_components(grid, physical, components, included_cell_code=LAND_CELL_CODE)
         rasterize = PolygonRasterizer.rasterize
         with (
@@ -203,7 +203,7 @@ class ComponentFiles(unittest.TestCase):
     def test_empty_component_grid_keeps_only_its_index_header(self):
         grid = Grid(8, 4, 45)
         physical, components = self.root / "physical", self.root / "components"
-        write_layer(physical, grid, [(2, [(0, grid.width, 1)])])
+        write_layer(physical, grid, [(2, np.array([(0, grid.width, 1)]))])
         build_components(grid, physical, components, included_cell_code=LAND_CELL_CODE)
         index = np.fromfile(components / ROW_WINDOW_INDEX, dtype="<u4")
         self.assertEqual(index.tolist(), [0, 0])

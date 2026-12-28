@@ -10,7 +10,7 @@ from shapely import bounds, get_parts
 from shapely.geometry import MultiPolygon, Polygon
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.ogr import geometry_layer
+from worldatlas.geodesy.ogr import PolygonStrips, geometry_layer
 from worldatlas.map_build.core.grid import Grid, GridWindow, column_windows
 
 
@@ -115,8 +115,9 @@ class PolygonRasterizer:
         """
         self.grid = grid
         self.geometry = geometry
-        with ogr.ExceptionMgr():
-            self.source, self.layer = geometry_layer(pa.array([geometry.wkb]), _crs84())
+        with ogr.ExceptionMgr(), osr.ExceptionMgr():
+            self.strips = PolygonStrips(ogr.CreateGeometryFromWkb(geometry.wkb))
+            self.srs = _crs84()
 
     @cached_property
     def bounds(self) -> tuple[int, int, int, int]:
@@ -154,8 +155,15 @@ class PolygonRasterizer:
             return bounds, mask
         windows = column_windows(x0, x1, grid.width)
         with ogr.ExceptionMgr(), gdal.ExceptionMgr():
-            for first, last in windows:
-                values = _rasterize(self.layer, grid, GridWindow(first, last, y0, y1))
-                offset = (first - x0) % grid.width
-                mask[:, offset : offset + last - first] = values
+            wkb = self.strips.wkb(
+                grid.north - y0 * grid.step, grid.north - y1 * grid.step, grid.step
+            )
+            if wkb is None:
+                return bounds, mask
+            dataset, layer = geometry_layer(pa.array([wkb]), self.srs)
+            with dataset:
+                for first, last in windows:
+                    values = _rasterize(layer, grid, GridWindow(first, last, y0, y1))
+                    offset = (first - x0) % grid.width
+                    mask[:, offset : offset + last - first] = values
         return bounds, mask

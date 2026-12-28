@@ -38,7 +38,7 @@ from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
     LandMasks,
 )
-from worldatlas.map_build.physical.sources import ShardMask
+from worldatlas.map_build.physical.sources import ShardMask, open_physical_cache
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
     rasterize_water_shard,
@@ -139,9 +139,8 @@ def run(
             not saved_request_path.is_file() or read_json(saved_request_path) != request
         ):
             raise ValueError('saved stage request changed or is missing')
-        attempt = open_run_attempt(output, resume=resume, run_lock=run_lock)
-        timing = attempt.timing
-        with closing(timing):
+        with open_run_attempt(output, resume=resume, run_lock=run_lock) as attempt:
+            timing = attempt.timing
             with timing.stage('setup'):
                 grid = Grid(**settings['grid'])
                 if not resume:
@@ -214,14 +213,8 @@ class PhysicalBuild:
         if shutil.disk_usage(self.output.parent).free < self.minimum_free_bytes:
             raise ValueError('free disk below pipeline reserve')
 
-        with closing(
-            SourceCache(
-                Path(self.configuration['source_directory']),
-                check_cancelled=control.check_cancelled,
-                measure_download=lambda key: self.timing.measure(
-                    'physical', f'download/{key}', timing_kind='download'
-                ),
-            )
+        with open_physical_cache(
+            Path(self.configuration['source_directory']), self.files, self.timing
         ) as cache:
             land_settings, coastline_sources = plan_land_inputs(
                 self.configuration['land_config'], cache
@@ -248,7 +241,7 @@ class PhysicalBuild:
             land_mask, landmass_cells = self._rasterize_land(
                 land_settings, coastline_sources, land_config, cache=cache
             )
-            shards, downloaded_shard_count = self._rasterize_water_shards(
+            shards, downloaded_shards = self._rasterize_water_shards(
                 water_config, water_sources, cache=cache
             )
 
@@ -268,7 +261,12 @@ class PhysicalBuild:
                 """Resolve the raw files even when raster checkpoints were reused."""
                 for source in coastline_sources:
                     cache.acquire(source)
-                paths = [cache.acquire(source) for source in water_sources]
+                paths: list[Path] = []
+                for index, source in enumerate(water_sources):
+                    path, downloaded = cache.acquire_with_status(source)
+                    paths.append(path)
+                    if downloaded:
+                        downloaded_shards.add(index)
                 components.build(
                     self.grid,
                     component_directory,
@@ -300,7 +298,7 @@ class PhysicalBuild:
             land_config,
             water_config,
             output_checksums,
-            downloaded_shard_count=downloaded_shard_count,
+            downloaded_shard_count=len(downloaded_shards),
         )
 
     def _run_task[Result: JSONValue](
@@ -391,7 +389,7 @@ class PhysicalBuild:
         water_sources: Sequence[R2ObjectPin],
         *,
         cache: SourceCache,
-    ) -> tuple[list[ShardMask], int]:
+    ) -> tuple[list[ShardMask], set[int]]:
         """Rasterize the water files and return verified masks in source order.
 
         Args:
@@ -400,7 +398,7 @@ class PhysicalBuild:
             cache: Shared cache, already open for coastline inputs.
 
         Returns:
-            Verified masks in source order and the number downloaded this attempt.
+            Verified masks in source order and the indices downloaded this attempt.
         """
         jobs = [
             WaterShardJob(
@@ -451,9 +449,8 @@ class PhysicalBuild:
                     shutil.rmtree(pending_downloads)
         if len({result.rasterizer for result in results}) != 1:
             raise ValueError('inconsistent water shard rasterizers or kernels')
-        return [result.mask for result in results], sum(
-            result.downloaded for result in results
-        )
+        downloaded = {i for i, result in enumerate(results) if result.downloaded}
+        return [result.mask for result in results], downloaded
 
     def _merge_water(
         self, water_config: FilePin, shards: Sequence[ShardMask]

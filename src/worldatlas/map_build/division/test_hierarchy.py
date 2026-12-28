@@ -16,7 +16,6 @@ from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer, patch_rows
 from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid, open_row_index
 from worldatlas.map_build.division.contracts import (
-    CompiledDivision,
     OPERATION_REQUIREMENTS,
     RuleIndex,
 )
@@ -97,7 +96,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 ownership,
                 grid,
-                [(2, [(3, 7, 11)]), (3, [(0, 16, 12)]), (4, [(8, 9, 11)])],
+                [(2, np.array([(3, 7, 11)])), (3, np.array([(0, 16, 12)])), (4, np.array([(8, 9, 11)]))],
             )
             mask = root / "membership"
             bounds = assigned_rows(ownership / "report.json", 11)
@@ -112,10 +111,9 @@ class HierarchyTests(unittest.TestCase):
         directory.mkdir()
         timing = Timing(directory / "timing-events.jsonl")
         self.addCleanup(timing.close)
-        return dict(
-            checkpoints=Checkpoints(directory / "checkpoints", "test"),
-            timing=timing,
-        )
+        checkpoints = Checkpoints(directory / "checkpoints", "test")
+        checkpoints.source_checks.mkdir(parents=True)
+        return dict(checkpoints=checkpoints, timing=timing)
 
     def hierarchy_arguments(self, directory):
         arguments = self.checkpoint_arguments(directory)
@@ -210,7 +208,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical",
                 grid,
-                ((y, [(0, 12, 17), (12, 24, 1)]) for y in range(grid.height)),
+                ((y, np.array([(0, 12, 17), (12, 24, 1)])) for y in range(grid.height)),
             )
             built = HierarchyDivision(
                 geography,
@@ -245,7 +243,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "all-land",
                 grid,
-                ((y, [(0, grid.width, 17)]) for y in range(grid.height)),
+                ((y, np.array([(0, grid.width, 17)])) for y in range(grid.height)),
             )
             all_land = HierarchyDivision(
                 geography,
@@ -544,7 +542,7 @@ class HierarchyTests(unittest.TestCase):
             physical = root / "physical"
             write_layer(
                 physical, grid,
-                ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
+                ((row, np.array([(0, 8, 17), (8, 16, 1)])) for row in range(grid.height)),
             )
             compiled = RuleIndex(geography).compile_divisions()
             serial_args = self.hierarchy_arguments(root / "serial")
@@ -1030,37 +1028,28 @@ class HierarchyTests(unittest.TestCase):
             root = Path(temp)
             layers = {
                 "world": [
-                    (2, [(0, 3, 101), (3, 9, 202), (9, 720, 303)]),
-                    (259, [(0, 720, 202)]),
+                    (2, np.array([(0, 3, 101), (3, 9, 202), (9, 720, 303)])),
+                    (259, np.array([(0, 720, 202)])),
                 ],
-                "west": [(2, [(0, 3, 711)])],
-                "east": [(2, [(3, 9, 815)]), (259, [(0, 720, 816)])],
-                "nested": [(2, [(0, 3, 719)])],
+                "west": [(2, np.array([(0, 3, 711)]))],
+                "east": [(2, np.array([(3, 9, 815)])), (259, np.array([(0, 720, 816)]))],
+                "nested": [(2, np.array([(0, 3, 719)]))],
                 "empty": [],
             }
             for name, rows in layers.items():
                 write_layer(root / name, grid, rows)
-            compiled = {
-                key: CompiledDivision(dict.fromkeys(children, {}), [])
-                for key, children in (
-                    (0, [101, 202, 303, 404]),
-                    (101, [711]),
-                    (202, [815, 816]),
-                    (404, [417]),
-                    (711, [719]),
-                )
-            }
             result = assemble_ownership(
                 grid,
                 root / "world",
                 {
+                    # A descendant can appear before its parent.
+                    711: root / "nested",
                     101: root / "west",
                     202: root / "east",
                     404: root / "empty",
-                    711: root / "nested",
                 },
-                compiled,
-                root / "result",
+                depths={0: 0, 101: 1, 202: 1, 404: 1, 711: 2},
+                directory=root / "result",
             )
             with open_grid(result["directory"], grid) as data:
                 ends, owners = data.row(2)

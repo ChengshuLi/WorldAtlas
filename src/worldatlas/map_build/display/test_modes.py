@@ -170,7 +170,7 @@ class ModeTests(TestCase):
         ]
         with TemporaryDirectory() as folder:
             path = Path(folder) / "grid"
-            report = write_layer(path, grid, [(0, [(0, 1, 11), (1, 2, 12), (2, 3, 21), (3, 4, 31)])])
+            report = write_layer(path, grid, [(0, np.array([(0, 1, 11), (1, 2, 12), (2, 3, 21), (3, 4, 31)]))])
             modes = build_map_modes(path, grid, geography, bindings, report["counts"], FILL_COLORS)
         land, ocean, mixed = modes[0]["legend"]
         self.assertIsNone(ocean["color"])
@@ -196,7 +196,7 @@ class ModeTests(TestCase):
             degrees = rng.choice((2, 30, 45, 90, 120, 180))
             grid = Grid(width, height, 360 / width)
             dense = [[rng.choice((2, 3, *land)) for _ in range(width)] for _ in range(height)]
-            rows = [(y, [(x, x + 1, code) for x, code in enumerate(codes)])
+            rows = [(y, np.array([(x, x + 1, code) for x, code in enumerate(codes)]))
                     for y, codes in enumerate(dense)]
             with self.subTest(width=width, height=height, degrees=degrees, trial=trial):
                 with TemporaryDirectory() as folder:
@@ -220,8 +220,8 @@ class ModeTests(TestCase):
         with TemporaryDirectory() as folder:
             directory = Path(folder) / "grid"
             write_layer(directory, grid, [
-                (1, [(0, 1, 10), (358, 359, 20)]),
-                (3, [(0, 1, 30), (2, 3, 40)]),
+                (1, np.array([(0, 1, 10), (358, 359, 20)])),
+                (3, np.array([(0, 1, 30), (2, 3, 40)])),
             ])
             pairs, water = scan_color_neighbors(directory, grid, (10, 20, 30, 40))
         self.assertEqual(pairs, {(10, 20), (10, 30), (30, 40)})
@@ -232,10 +232,10 @@ class ModeTests(TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "grid"
             write_layer(path, grid, [
-                (0, [(0, 1, 10), (1, 2, 20), (2, 7, 9), (7, 8, 0xFFFFFFFF)]),
-                (1, [(0, 1, 30), (1, 8, 9)]),
-                (2, [(0, 8, 9)]),
-                (3, [(0, 8, 9)]),
+                (0, np.array([(0, 1, 10), (1, 2, 20), (2, 7, 9), (7, 8, 0xFFFFFFFF)])),
+                (1, np.array([(0, 1, 30), (1, 8, 9)])),
+                (2, np.array([(0, 8, 9)])),
+                (3, np.array([(0, 8, 9)])),
             ])
             self.assertEqual(scan_color_neighbors(path, grid, []), (set(), set()))
             self.assertEqual(
@@ -259,8 +259,8 @@ class ModeTests(TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "grid"
             report = write_layer(path, grid, [
-                (2, [(4, 5, 10), (5, 6, 9), (6, 7, 20)]),
-                (15, [(0, 2, 10), (2, 4, 30)]),
+                (2, np.array([(4, 5, 10), (5, 6, 9), (6, 7, 20)])),
+                (15, np.array([(0, 2, 10), (2, 4, 30)])),
             ])
             pairs, _ = scan_color_neighbors(path, grid, codes)
             self.assertEqual(pairs, {(10, 30), (10, 20)})
@@ -296,8 +296,8 @@ class ModeTests(TestCase):
             dict(code=40, entity_id=2, physical_class="water"),
         ]
         water, gray = FILL_COLORS
-        land_row = [(0, 4, 10), (4, 8, 30), (8, 12, 10),
-                    (12, 16, 20), (16, 20, 40), (20, 360, 10)]
+        land_row = np.array([(0, 4, 10), (4, 8, 30), (8, 12, 10),
+                    (12, 16, 20), (16, 20, 40), (20, 360, 10)])
         with TemporaryDirectory() as folder:
             path = Path(folder) / "grid"
             report = write_layer(path, grid, [(y, land_row) for y in range(grid.height)])
@@ -344,7 +344,7 @@ class ModeTests(TestCase):
         with TemporaryDirectory() as folder:
             directory = Path(folder)
             report = write_layer(directory / "grid", grid, [
-                (y, [(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 6, 5), (6, 8, 4)])
+                (y, np.array([(0, 1, 1), (1, 2, 2), (2, 3, 3), (3, 6, 5), (6, 8, 4)]))
                 for y in range(4)
             ])
             modes = build_map_modes(directory / "grid", grid, geography, bindings, report["counts"], FILL_COLORS)

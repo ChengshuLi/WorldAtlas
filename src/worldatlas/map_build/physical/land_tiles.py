@@ -1,13 +1,14 @@
 """Index original coastline and water records once for every division."""
 
 import gzip
-from collections.abc import Callable, Iterable, Iterator
-from contextlib import ExitStack, closing
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from functools import partial
-from itertools import batched, groupby
+from io import BufferedReader
+from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
-from threading import Lock
+from threading import Lock, local
 from typing import NamedTuple
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
@@ -29,29 +30,21 @@ from worldatlas.map_build.inputs.configuration import (
     LandSettings,
     PhysicalConfiguration,
 )
-from worldatlas.map_build.physical.land_topology import Borders, LandTile
+from worldatlas.map_build.physical.land_topology import Borders, LandTile, WindowIndex
 from worldatlas.map_build.physical.sources import (
-    checked_files,
+    coastline_batches,
     open_coastline_layer,
     open_mask,
+    open_physical_cache,
+    verify_coastline_files,
 )
 from worldatlas.map_build.physical.water import classify_water_subtypes
 from worldatlas.shared.files import FilePin, read_json
-from worldatlas.source_assets.cache import SourceCache
 
 TILE_SIDE = 1024
 DRY_LAND_ARCHIVE = 'dry-land.zip'
 LANDMASS_ARCHIVE = 'landmass.zip'
 SOURCE_INDEX = 'source-index.npz'
-
-
-def _coastline(features: Iterable[ogr.Feature]) -> np.ndarray:
-    """Decode a batch of selected coastline features.
-
-    Returns:
-        Land polygons in source order.
-    """
-    return shp.from_wkb([bytes(f.GetGeometryRef().ExportToWkb()) for f in features])
 
 
 def _source_groups(changes: np.ndarray) -> Iterator[tuple[int, int, np.ndarray]]:
@@ -89,19 +82,15 @@ class LandSources(NamedTuple):
         settings: LandSettings[FilePin] = read_json(report["land_config"]["path"])
         request: PhysicalConfiguration = read_json(report["configuration"]["path"])
         cache = resources.enter_context(
-            closing(
-                SourceCache(
-                    Path(request["source_directory"]), check_cancelled=check_cancelled
-                )
-            )
+            open_physical_cache(Path(request["source_directory"]), pins, timing=None)
         )
         for i, layer in enumerate(settings["land"]):
-            # Restore evicted files from the same ordered pins used to build the
-            # layer. checked_files verifies the whole layer, including sidecars.
+            # Restore missing files from the original ordered pins before
+            # verifying the complete layer, including its companion files.
             for j, file in enumerate(layer["files"]):
                 if not Path(file["path"]).exists():
                     cache.acquire(request["land_config"]["land"][i]["files"][j])
-            checked_files(layer, pins)
+            verify_coastline_files(layer, pins)
         source_index = physical / 'components' / SOURCE_INDEX
         # Several tiles may need the same shard. Acquire and verify it once,
         # then let each reader open its own Parquet handle outside the lock.
@@ -118,6 +107,30 @@ class LandSources(NamedTuple):
 
         return cls(source_index, settings['land'], water_file)
 
+    @contextmanager
+    def open_tiles(self) -> Iterator["_TileReader"]:
+        """Keep input files open until all tile jobs in this group have finished.
+
+        Yields:
+            A reader with independent file handles for each calling thread.
+        """
+        with ExitStack() as resources:
+            yield _TileReader(self, resources, Lock())
+
+
+class _TileReader(local):
+    """Reuse source files across tiles without sharing a GDAL cursor across threads."""
+
+    def __init__(self, sources: LandSources, resources: ExitStack, lock: Lock) -> None:
+        """Register one set of handles for each thread that uses this reader."""
+        self.sources = sources
+        self.layers: dict[int, ogr.Layer] = {}
+        self.shards: dict[int, BufferedReader] = {}
+        # The caller closes all sets after joining the workers. Only registration
+        # touches the shared stack. Each thread opens its own files independently.
+        with lock:
+            self.files = resources.enter_context(ExitStack())
+
     def coastline_polygons(self, rows: np.ndarray) -> np.ndarray:
         """Read coastal land before deciding whether inland water is needed.
 
@@ -131,12 +144,15 @@ class LandSources(NamedTuple):
         water_files = np.flatnonzero(rows[0])
         if water_files.size:
             rows = rows[:, : water_files[0]]
-        coastline = [np.empty(0, dtype=object)]
+        polygons: list[bytes] = []
         for _, group, ids in _source_groups(rows):
-            dataset, layer = open_coastline_layer(self.coastline[group])
-            with dataset:
-                coastline.append(_coastline(map(layer.GetFeature, ids.tolist())))
-        return np.concatenate(coastline)
+            if group not in self.layers:
+                dataset, layer = open_coastline_layer(self.sources.coastline[group])
+                self.files.enter_context(dataset)
+                self.layers[group] = layer
+            features = map(self.layers[group].GetFeature, ids.tolist())
+            polygons.extend(bytes(f.GetGeometryRef().ExportToWkb()) for f in features)
+        return shp.from_wkb(polygons)
 
     def water_index(self, rows: np.ndarray) -> shp.STRtree | None:
         """Read only the inland-water polygons addressed by a tile index.
@@ -144,13 +160,18 @@ class LandSources(NamedTuple):
         Returns:
             Water index, or None for a landmass request or a tile without water.
         """
-        if self.water is None:
+        if self.sources.water is None:
             return None
         water: list[np.ndarray] = []
         for file, records in groupby(_source_groups(rows), key=itemgetter(0)):
             if file == 0:
                 continue
-            with pq.ParquetFile(self.water(file - 1)) as shard:
+            if file not in self.shards:
+                path = self.sources.water(file - 1)
+                self.shards[file] = self.files.enter_context(path.open('rb'))
+            # Retain the open file, but release the decoded Parquet metadata
+            # after reading this tile. Each worker may visit many shards.
+            with pq.ParquetFile(self.shards[file]) as shard:
                 for _, group, ids in records:
                     selected = (
                         shard.read_row_group(
@@ -175,9 +196,8 @@ def _records(
         for group, spec in enumerate(source):
             dataset, layer = open_coastline_layer(spec)
             with dataset:
-                for batch in batched(layer, batch_size):
-                    ids = np.array([f.GetFID() for f in batch])
-                    yield group, ids, _coastline(batch)
+                for ids, _, shapes in coastline_batches(layer, batch_size):
+                    yield group, ids, shapes
         return
     with pq.ParquetFile(source) as parquet:
         for group in range(parquet.num_row_groups):
@@ -310,6 +330,7 @@ def render_tiles(
     files = RunFilePins()
     with (
         timing.measure('physical', f'land-tiles/{keys[0]}'),
+        sources.open_tiles() as reader,
         np.load(sources.source_index) as index,
         open_mask(masks.dry_land, grid, files) as dry_land,
         open_mask(masks.landmass, grid, files) as landmass,
@@ -317,8 +338,8 @@ def render_tiles(
         for key in keys:
             check_cancelled()
             rows = index[str(key)]
-            polygons = sources.coastline_polygons(rows)
-            water = sources.water_index(rows)
+            polygons = reader.coastline_polygons(rows)
+            water = reader.water_index(rows)
             tile = LandTile(grid, tiles[key], shp.STRtree(polygons))
             x, r, y, b = tiles[key]
             for archive, holes, raster in [
@@ -328,7 +349,10 @@ def render_tiles(
                 mask = raster.ReadAsArray(x, y, r - x, b - y)
                 # Each GDAL block belongs to just one tile.
                 raster.FlushCache()
-                labels, count, borders = tile.components(holes, mask=mask)
+                record = WindowIndex(tiles[key]) if raster is dry_land else None
+                labels, count, borders = tile.components(
+                    holes, mask=mask, record=record
+                )
                 if not np.array_equal(labels != 0, mask):
                     raise ValueError(
                         f"{archive} differs from the physical mask in tile {key}"
@@ -340,29 +364,55 @@ def render_tiles(
                     labels,
                     count,
                     borders,
+                    record,
                 )
     return landmass_cells
 
 
-def _tile_runs(labels: np.ndarray) -> np.ndarray:
-    """Compress local labels before storage so reuse never expands a dense tile.
+def _tile_run_spans(labels: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Find horizontal runs of equal, nonzero polygon IDs.
 
     Returns:
-        Four arrays of row, start, exclusive end and nonzero local ID.
+        Row, start column and exclusive end column for each run.
     """
     y, stop = dense_run_ends(labels)
     x = np.roll(stop, 1)
     x[x == labels.shape[1]] = 0
-    code = labels[y, stop - 1]
-    keep = code != 0
-    return np.stack((y[keep], x[keep], stop[keep], code[keep])).astype('<u4')
+    keep = labels[y, stop - 1] != 0
+    return y[keep], x[keep], stop[keep]
 
 
-def save_tile(path: Path, labels: np.ndarray, count: int, borders: Borders) -> None:
-    """Save the centres and all edge intervals, including unsampled pieces."""
+def save_tile(
+    path: Path,
+    labels: np.ndarray,
+    count: int,
+    borders: Borders,
+    record: WindowIndex | None = None,
+) -> None:
+    """Save tile components and optional dry window components on the same runs.
+
+    Args:
+        path: Destination for the compressed tile.
+        labels: Component IDs after joining windows, with zero outside land.
+        count: Number of tile components, including those with no map cell centre.
+        borders: Land intervals on the four sides of the tile.
+        record: Dry components before joining windows, if saved for division.
+    """
+    # A parent can remove a connection between windows. Keep runs separate
+    # across window boundaries even when they share a tile component ID.
+    rows, starts, ends = _tile_run_spans(labels if record is None else record.labels)
+    runs = np.array((rows, starts, ends, labels[rows, starts]), dtype='<u4')
+    extra = {}
+    if record is not None:
+        extra = dict(
+            window_ids=record.labels[rows, starts].astype('<u4'),
+            window_counts=record.counts,
+            window_edges=np.asarray(record.edges, dtype=np.float64).reshape(-1, 5),
+        )
     np.savez_compressed(
         path,
-        runs=_tile_runs(labels),
+        runs=runs,
+        **extra,
         count=count,
         allow_pickle=False,
         **{

@@ -16,7 +16,7 @@ def rle(ends, values):
 
 class ClaimMergeTests(unittest.TestCase):
     def test_division_requires_positive_child_ids(self):
-        for labels in ({}, {0: "mixed"}):
+        for labels in ({}, {0: "mixed"}, {101: "land", -1: "water"}):
             with self.subTest(labels=labels):
                 with self.assertRaisesRegex(ValueError, "positive child IDs"):
                     ChildOwnershipEligibility(labels)
@@ -25,7 +25,7 @@ class ClaimMergeTests(unittest.TestCase):
         self.physical = rle([3, 8], [17, 1])
         self.parent = rle([7, 8], [1, 0])
         self.snapshot = rle([2, 8], [101, 0])
-        self.allowed = ChildOwnershipEligibility({101: "mixed", 807: "water"})
+        self.allowed = ChildOwnershipEligibility({807: "water", 101: "mixed"})
 
     def test_agreement_can_overlap_and_conflicts_identify_both_claims(self):
         claim = rle([3, 7, 8], [101, 807, 0])
@@ -71,6 +71,24 @@ class ClaimMergeTests(unittest.TestCase):
                         rule_ids=["claim"],
                         child_eligibility=self.allowed,
                     )
+
+    def test_ineligible_owner_takes_precedence_over_an_earlier_conflict(self):
+        for last, message in (
+            (0, "input ownership -> 101"),
+            (999, "ineligible cell at 3,4"),
+        ):
+            with self.subTest(last=last), self.assertRaisesRegex(ValueError, message):
+                merge_rule_claims_for_row(
+                    self.physical,
+                    self.parent,
+                    self.snapshot,
+                    [rle([3, 7, 8], [200, last, 0])],
+                    row_index=4,
+                    rule_ids=["change"],
+                    child_eligibility=ChildOwnershipEligibility(
+                        {101: "mixed", 200: "mixed"}
+                    ),
+                )
 
     def test_conflict_check_rejects_invalid_saved_ownership(self):
         with self.assertRaisesRegex(ValueError, r"invalid input ownership at 0,2"):

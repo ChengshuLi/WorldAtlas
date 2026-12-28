@@ -565,6 +565,41 @@ def _boundary_corridor_faces(
     ]
 
 
+def _face_rows(face: Polygon, row_index: RowRunIndex) -> Iterator[tuple[int, int, int]]:
+    """Bound the columns worth testing on each row of a narrow face.
+
+    Args:
+        face: Corridor polygon in grid coordinates.
+        row_index: Occupied row range of the division.
+
+    Yields:
+        Row, first column and exclusive end column. Bounds may include
+        gaps and holes. Only the polygon test decides membership.
+    """
+    xmin, ymin, xmax, ymax = face.bounds
+    rows = range(
+        max(row_index.first_row, math.floor(ymin)),
+        min(row_index.end_row, math.floor(ymax) + 1),
+    )
+    if not rows:
+        return
+    # A row through the interior must cross the exterior on both sides.
+    # Bound each crossing by the edge endpoints without interpolating it.
+    left = np.full(len(rows), math.floor(xmax))
+    right = np.full(len(rows), math.floor(xmin))
+    vertices = np.floor(get_coordinates(face.exterior)).astype(np.int64)
+    low = np.minimum(vertices[:-1], vertices[1:])
+    high = np.maximum(vertices[:-1], vertices[1:])
+    for (x0, y0), (x1, y1) in zip(low, high, strict=True):
+        if y1 < rows.start or y0 >= rows.stop:
+            continue
+        span = slice(max(0, y0 - rows.start), y1 + 1 - rows.start)
+        left[span] = np.minimum(left[span], x0)
+        right[span] = np.maximum(right[span], x1)
+    for i, y in enumerate(rows):
+        yield y, int(left[i]), int(right[i]) + 1
+
+
 def reconnect_runs_within_faces(
     path: Path,
     row_index: RowRunIndex,
@@ -589,25 +624,27 @@ def reconnect_runs_within_faces(
     with open_mapped_array(path, "<u4") as node_values:
         nodes = node_values.reshape(-1, 3)
         for face in faces:
-            xmin, ymin, xmax, ymax = face.bounds
-            scope_nodes = {}
-            for y in range(
-                max(row_index.first_row, math.floor(ymin)),
-                min(row_index.end_row, math.floor(ymax) + 1),
-            ):
+            scope_nodes: dict[int, int] = {}
+            for y, xmin, xmax in _face_rows(face, row_index):
                 check_cancelled()
                 current = nodes[row_index.run_slice(y)]
                 first = np.searchsorted(current[:, 1], xmin, side="right")
                 last = np.searchsorted(current[:, 0], xmax, side="left")
                 for left, right, node in current[first:last]:
-                    left, right = (
-                        max(int(left), math.floor(xmin)),
-                        min(int(right), math.floor(xmax) + 1),
+                    node = int(node)
+                    scope_root = uncut.find(node)
+                    # A second hit in an already connected piece cannot
+                    # join any new runs to this face.
+                    first_hit = scope_nodes.get(scope_root)
+                    if first_hit is not None and dsu.find(node) == dsu.find(first_hit):
+                        continue
+                    centre_columns = (
+                        np.arange(
+                            max(int(left), xmin), min(int(right), xmax), dtype=float
+                        )
+                        + 0.5
                     )
-                    centre_columns = np.arange(left, right, dtype=float) + 0.5
                     if contains_xy(face, centre_columns, y + 0.5).any():
-                        node = int(node)
-                        scope_root = uncut.find(node)
                         dsu.union(scope_nodes.setdefault(scope_root, node), node)
 
 

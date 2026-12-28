@@ -411,6 +411,7 @@ class ParentDivision:
                         "a non-root division requires inherited parent membership"
                     )
                 # World owns every cell. One run of 1 per row is its whole mask.
+                world_row = np.array([[0, grid.width, 1]], dtype=np.uint32)
                 membership_directory = self.calculation_directory / "parent-membership"
                 self.run_checkpointed_task(
                     "parent-membership",
@@ -418,7 +419,7 @@ class ParentDivision:
                         write_layer,
                         membership_directory,
                         grid,
-                        ((y, [(0, grid.width, 1)]) for y in range(grid.height)),
+                        ((y, world_row) for y in range(grid.height)),
                     ),
                     [membership_directory],
                     inputs=self.input_pins,

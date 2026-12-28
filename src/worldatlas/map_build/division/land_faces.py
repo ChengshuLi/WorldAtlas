@@ -19,7 +19,7 @@ from worldatlas.map_build.core.partition import (
     insert_segment_centres,
     split_grid_line,
 )
-from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
+from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans, row_intervals
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
     split_runs_into_tile_columns,
@@ -38,8 +38,10 @@ from worldatlas.map_build.physical.land_tiles import (
 from worldatlas.map_build.physical.land_topology import (
     CutFaces,
     LandTile,
+    WindowComponents,
     polygon_contacts,
     polygon_parts,
+    restore_whole_windows,
 )
 
 
@@ -81,14 +83,10 @@ def _parent_tiles(
         return
     tiles_per_row = (parent.grid.width + TILE_SIDE - 1) // TILE_SIDE
     for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
-        spans = [
-            (y, start, stop)
-            for y in rows
-            for start, stop, _ in nonzero_row_spans(*parent.row(y))
-        ]
-        if not spans:
+        spans = row_intervals((y, nonzero_row_spans(*parent.row(y))) for y in rows)
+        if not len(spans):
             continue
-        y, left, right = np.asarray(spans).T
+        y, left, right = spans.T
         source, columns, starts, stops = split_runs_into_tile_columns(
             left, right, TILE_SIDE
         )
@@ -191,46 +189,62 @@ def cut_landmasses(
     scoped_components(grid, sources, parent, directory, workers=workers, cut=cut)
 
 
-def _parent_land_mask(
+def _expand_runs(
+    tile: GridWindow,
+    rows: np.ndarray,
+    starts: np.ndarray,
+    stops: np.ndarray,
+    *,
+    values: np.ndarray | int = 1,
+) -> np.ndarray:
+    """Expand nonoverlapping tile-local runs with cancelling adjacent endpoints.
+
+    Returns:
+        A binary mask or polygon IDs, indexed by row and column.
+    """
+    dtype = np.int8 if isinstance(values, int) else np.int32
+    edges = np.zeros((tile.bottom - tile.top, tile.right - tile.left + 1), dtype=dtype)
+    edges[rows, starts] += values
+    edges[rows, stops] -= values
+    np.cumsum(edges, axis=1, dtype=dtype, out=edges)
+    return edges[:, :-1]
+
+
+def _parent_land(
     archive: ZipFile,
     key: int | None,
     tile: GridWindow,
     spans: np.ndarray | None,
     expansion: np.ndarray | None = None,
-) -> np.ndarray:
-    """Restrict the physical tile and any additional scope cells to the parent.
+) -> tuple[np.ndarray, dict[GridWindow, WindowComponents]]:
+    """Restrict physical land and any additional scope cells to the parent.
 
     Returns:
-        A row by column mask. Clipping can break connections between land
-        cells but cannot change which cell centres are on land.
+        The masked land cells and the intact dry windows within the parent.
     """
-    left, right, top, bottom = tile
-
-    def mask_from_runs(
-        rows: np.ndarray, starts: np.ndarray, stops: np.ndarray
-    ) -> np.ndarray:
-        """Expand nonoverlapping tile-local spans.
-
-        Returns:
-            A binary mask where adjacent runs share a cancelling endpoint.
-        """
-        edges = np.zeros((bottom - top, right - left + 1), dtype=np.int8)
-        edges[rows, starts] += 1
-        edges[rows, stops] -= 1
-        np.cumsum(edges, axis=1, dtype=np.int8, out=edges)
-        return edges[:, :-1]
-
-    if key is None:
-        mask = np.zeros((bottom - top, right - left), dtype=np.int8)
-    else:
-        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
-            mask = mask_from_runs(*saved["runs"][:3])
-    if expansion is not None:
-        mask |= expansion
+    parent = None
     if spans is not None:
         y, x0, x1 = spans
-        mask &= mask_from_runs(y - top, x0 - left, x1 - left)
-    return mask
+        parent = _expand_runs(tile, y - tile.top, x0 - tile.left, x1 - tile.left)
+    reuse = {}
+    if key is None:
+        mask = np.zeros((tile.bottom - tile.top, tile.right - tile.left), dtype=np.int8)
+    else:
+        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
+            locations = saved["runs"][:3]
+            if parent is not None and 'window_ids' in saved:
+                labels = _expand_runs(tile, *locations, values=saved['window_ids'])
+                mask = (labels != 0).astype(np.int8)
+                reuse = restore_whole_windows(
+                    tile, parent, labels, saved['window_counts'], saved['window_edges']
+                )
+            else:
+                mask = _expand_runs(tile, *locations)
+    if expansion is not None:
+        mask |= expansion
+    if parent is not None:
+        mask &= parent
+    return mask, reuse
 
 
 def scoped_components(
@@ -251,6 +265,7 @@ def scoped_components(
     windows = list(grid.bounds.tiles(TILE_SIDE))
     archive_name = DRY_LAND_ARCHIVE if sources.water is not None else LANDMASS_ARCHIVE
     with (
+        sources.open_tiles() as reader,
         np.load(sources.source_index) as index,
         ZipFile(sources.source_index.with_name(archive_name)) as archive,
         task_scratch(directory) as scratch,
@@ -292,7 +307,7 @@ def scoped_components(
             k, spans = job
             tile = windows[k]
             rows = index.get(str(k), np.empty((3, 0), dtype=np.int64))
-            shapes = sources.coastline_polygons(rows)
+            shapes = reader.coastline_polygons(rows)
             expansion = None
             if k in additions:
                 areas = additions[k]
@@ -314,11 +329,11 @@ def scoped_components(
                 shapes = polygon_parts(shp.intersection(shapes, area))
             # A scope polygon can extend into a tile with no physical land.
             # Every other tile retains its original centres inside the parent.
-            land = _parent_land_mask(
+            land, reuse = _parent_land(
                 archive, k if str(k) in index else None, tile, spans, expansion
             )
-            holes = sources.water_index(rows) if len(shapes) else None
-            result = LandTile(grid, tile, shp.STRtree(shapes)).components(
+            holes = reader.water_index(rows) if len(shapes) else None
+            result = LandTile(grid, tile, shp.STRtree(shapes), reuse=reuse).components(
                 holes, mask=land, cut=cut
             )
             path = tiles / f'{k}.npz'

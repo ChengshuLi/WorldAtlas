@@ -14,7 +14,12 @@ from typing import NotRequired, TypedDict
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
+from worldatlas.map_build.core.layers import (
+    LayerReport,
+    merge_spans,
+    write_layer,
+    write_run_rows,
+)
 from worldatlas.map_build.core.rle import (
     complete_row,
     nonzero_row_spans,
@@ -205,7 +210,7 @@ def assemble_ownership(
     grid: Grid,
     world: Path,
     local_results: dict[int, Path],
-    compiled: dict[int, CompiledDivision],
+    depths: dict[int, int],
     directory: Path,
 ) -> LayerReport:
     """Write one ownership grid with the deepest assigned owner of each cell.
@@ -224,9 +229,8 @@ def assemble_ownership(
     Args:
         grid: Dimensions shared by all layer files.
         world: World division output, covering every grid cell.
-        local_results: Verified local grid directories keyed by parent ID,
-            in ancestor-first order.
-        compiled: Divisions keyed by parent ID, including World (ID 0).
+        local_results: Verified local grid directories keyed by parent ID.
+        depths: Scheduling depth of each parent, with World at zero.
         directory: New directory for ``rows.u32le``, ``runs.u32le``, and
             ``report.json``.
 
@@ -234,13 +238,6 @@ def assemble_ownership(
         Layer report dictionary with the output directory, total run count,
         bounds of assigned cells, and cell counts by owner ID.
     """
-    # Continents and oceans are one level below World. The parent has a
-    # depth by the time we reach its division because its ancestor came first.
-    depths = {child: 1 for child in compiled[0].children_by_id}
-    for parent in local_results:
-        for child in compiled[parent].children_by_id:
-            depths[child] = depths[parent] + 1
-
     # The report gives the first occupied row and the row after the last one.
     # Sort by first row so each result enters the list of active grids once.
     results = sorted(
@@ -271,7 +268,7 @@ def assemble_ownership(
 
                 # Read one parent at a time so wide layers and many siblings
                 # do not require keeping all their files open at once.
-                claims_by_row: dict[int, dict[int, list[tuple[int, int, int]]]] = {}
+                claims_by_row: dict[int, dict[int, list[np.ndarray]]] = {}
                 for start_row, end_row, parent in active:
                     check_cancelled()
                     with open_grid(local_results[parent], grid) as children:
@@ -281,9 +278,9 @@ def assemble_ownership(
                             # Save (first column, end column, owner ID) for
                             # each stretch with an owner. Skip zero gaps.
                             claims = nonzero_row_spans(ends, owners)
-                            if claims:
+                            if len(claims):
                                 claims_by_depth = claims_by_row.setdefault(y, {})
-                                claims_by_depth.setdefault(depths[parent], []).extend(
+                                claims_by_depth.setdefault(depths[parent], []).append(
                                     claims
                                 )
 
@@ -293,7 +290,9 @@ def assemble_ownership(
                         # Combine siblings at the same depth into one row.
                         # Columns they leave untouched get code zero.
                         local_rows = [
-                            complete_row(grid.width, sorted(claims), minimum_code=1)
+                            complete_row(
+                                grid.width, merge_spans(claims), minimum_code=1
+                            )
                             for _, claims in sorted(
                                 claims_by_depth.items(), reverse=True
                             )
@@ -648,12 +647,15 @@ class HierarchyDivision:
         )
 
     def assemble_parent_results(
-        self, parent_receipts: dict[str, ParentDivisionReceipt]
+        self,
+        parent_receipts: dict[str, ParentDivisionReceipt],
+        depths: dict[int, int],
     ) -> DivisionReport:
         """Combine the finished parent results and report the ownership grid.
 
         Args:
             parent_receipts: Completed division receipts keyed by parent ID.
+            depths: Scheduling depth of each parent, with World at zero.
 
         Returns:
             The finished ownership directory and each parent's receipt.
@@ -680,7 +682,7 @@ class HierarchyDivision:
                     self.grid,
                     world_ownership_directory,
                     local_ownership_directories,
-                    self.compiled_divisions,
+                    depths,
                     assembled_ownership_directory,
                 ),
                 [
@@ -776,7 +778,7 @@ class HierarchyDivision:
                 for job, receipt in zip(jobs, receipts, strict=True)
             )
 
-        division_report = self.assemble_parent_results(parent_receipts)
+        division_report = self.assemble_parent_results(parent_receipts, depths)
         division_report_path = self.division_directory / "report.json"
         if not division_report_path.exists():
             write_json(

@@ -9,9 +9,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, cast
 
-from osgeo import gdal, ogr
+import numpy as np
+import pyarrow as pa
+import shapely as shp
+from osgeo import gdal, osr
 
-from worldatlas.map_build.core.grid import Grid
+from worldatlas.geodesy.ogr import geometry_layer
+from worldatlas.map_build.core.grid import Grid, GridWindow
+from worldatlas.map_build.core.tiles import group_tile_indices
 from worldatlas.map_build.execution.control import check_cancelled, emit_progress
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.inputs.configuration import (
@@ -20,104 +25,70 @@ from worldatlas.map_build.inputs.configuration import (
     LandSettings,
 )
 from worldatlas.map_build.physical.sources import (
-    checked_files,
+    coastline_batches,
     create_mask,
     open_coastline_layer,
+    verify_coastline_files,
 )
 from worldatlas.shared.files import FilePin, write_json
 
 gdal.UseExceptions()
 
+_COASTLINE_BATCH_SIZE = 16_384
+
 
 @dataclass
 class _IndexedLandLayer:
-    """Keep an open coastline layer and its polygon IDs for each strip."""
+    """Keep one copy of the source geometry and index its rows by strip."""
 
-    dataset: gdal.Dataset  # The layer depends on this dataset staying open.
-    layer: ogr.Layer
+    srs: osr.SpatialReference
     feature_count: int
-    feature_ids_by_strip: list[list[int]]
+    strips: list[list[tuple[pa.Array, np.ndarray]]]
 
 
 def _index_land_layer(
-    spec: LandLayer[FilePin], grid: Grid, strip_rows: int
+    spec: LandLayer[FilePin], strips: shp.STRtree
 ) -> _IndexedLandLayer:
-    """List which coastline polygons could touch each horizontal strip.
+    """Validate coastline polygons and find the strips each could touch.
 
     Args:
         spec: Coastline dataset and selection to index.
-        grid: Shared physical build grid.
-        strip_rows: Maximum number of map rows per strip.
+        strips: Geographic bounds of the horizontal strips in map order.
 
     Returns:
-        The open source layer and ordered lists of polygon IDs, one per strip.
+        Selected binary polygons with their row indices for each strip.
 
     Raises:
-        ValueError: The selection is empty or contains a missing ID or invalid polygon.
+        ValueError: The selection is empty or contains an invalid polygon.
     """
-    strip_count = (grid.height + strip_rows - 1) // strip_rows
-    feature_ids_by_strip: list[list[int]] = [[] for _ in range(strip_count)]
+    rows: list[list[tuple[pa.Array, np.ndarray]]] = [[] for _ in range(len(strips))]
     dataset, layer = open_coastline_layer(spec)
     feature_count = 0
-    for feature in layer:
-        feature_id = feature.GetFID()
-        if feature_id < 0:
-            raise ValueError(
-                f"coastline polygon is missing a feature ID: {spec['dataset']}"
-            )
-        geometry = feature.GetGeometryRef()
-        if geometry is None or geometry.IsEmpty():
-            raise ValueError(f'empty geometry at feature {feature_id}')
-        if ogr.GT_Flatten(geometry.GetGeometryType()) not in (
-            ogr.wkbPolygon,
-            ogr.wkbMultiPolygon,
-        ):
-            raise ValueError(f'nonpolygon geometry at feature {feature_id}')
-        if not geometry.IsValid():
-            raise ValueError(f'invalid geometry at feature {feature_id}')
-        feature_count += 1
-
-        # Index bounds so GDAL only fetches polygons that might touch the strip.
-        west, east, south, north = geometry.GetEnvelope()
-        window = grid.window_for_extent((west, south, east, north))
-        if window is None:
-            continue
-        _, _, first_row, end_row = window
-        for strip in range(first_row // strip_rows, (end_row - 1) // strip_rows + 1):
-            feature_ids_by_strip[strip].append(feature_id)
+    with dataset:
+        srs = layer.GetSpatialRef().Clone()
+        for ids, data, shapes in coastline_batches(layer, _COASTLINE_BATCH_SIZE):
+            check_cancelled()
+            for invalid, reason in (
+                (shp.is_missing(shapes) | shp.is_empty(shapes), 'empty'),
+                (
+                    ~np.isin(
+                        shp.get_type_id(shapes),
+                        [shp.GeometryType.POLYGON, shp.GeometryType.MULTIPOLYGON],
+                    ),
+                    'nonpolygon',
+                ),
+                (~shp.is_valid(shapes), 'invalid'),
+            ):
+                if invalid.any():
+                    raise ValueError(f'{reason} geometry at feature {ids[invalid][0]}')
+            feature_count += len(ids)
+            indices, keys = strips.query(shapes)
+            for key, hits in group_tile_indices(keys):
+                rows[key].append((data, indices[hits]))
 
     if not feature_count:
         raise ValueError('selection yielded no features')
-    return _IndexedLandLayer(dataset, layer, feature_count, feature_ids_by_strip)
-
-
-def _rasterize_strip(
-    target: gdal.Dataset, source: _IndexedLandLayer, strip: int
-) -> None:
-    """Draw the candidate coastline polygons for one strip.
-
-    Args:
-        target: Writable raster for this strip. Land cells are set to 1 in place.
-        source: Coastline layer and its lists of polygon IDs.
-        strip: Zero-based strip index.
-
-    Raises:
-        ValueError: A polygon ID from the index cannot be read from the layer.
-    """
-    with ogr.GetDriverByName('Memory').CreateDataSource('') as vector:
-        selected = vector.CreateLayer(
-            'land', source.layer.GetSpatialRef(), ogr.wkbUnknown
-        )
-        definition = selected.GetLayerDefn()
-        # Retain the original order and coordinates. GDAL clips each polygon to the strip.
-        for feature_id in source.feature_ids_by_strip[strip]:
-            polygon = source.layer.GetFeature(feature_id)
-            if polygon is None:
-                raise ValueError(f'indexed land feature missing: {feature_id}')
-            feature = ogr.Feature(definition)
-            feature.SetGeometry(polygon.GetGeometryRef())
-            selected.CreateFeature(feature)
-        gdal.RasterizeLayer(target, [1], selected, burn_values=[1])
+    return _IndexedLandLayer(srs, feature_count, rows)
 
 
 class LandRasterReport(TypedDict):
@@ -164,33 +135,44 @@ def run(
     output = Path(output).resolve()
     # Check the input files and index the selected polygons before creating outputs.
     for spec in specs:
-        checked_files(spec, files)
-    layers = [_index_land_layer(spec, grid, strip_rows) for spec in specs]
+        verify_coastline_files(spec, files)
+    strips = [
+        GridWindow(0, width, y, min(y + strip_rows, height))
+        for y in range(0, height, strip_rows)
+    ]
+    strip_index = shp.STRtree([strip.polygon(grid) for strip in strips])
+    layers = [_index_land_layer(spec, strip_index) for spec in specs]
     feature_counts = [source.feature_count for source in layers]
     os.mkdir(output)
     land_mask = create_mask(output / 'land.tif', grid)
     land_cells = 0
-    for strip, first_row in enumerate(range(0, height, strip_rows)):
+    for i, strip in enumerate(strips):
         check_cancelled()
         if shutil.disk_usage(output).free < minimum_free_bytes:
             raise ValueError(
                 'free disk below configured reserve; partial output left in place'
             )
-        row_count = min(strip_rows, height - first_row)
         strip_raster = gdal.GetDriverByName('MEM').Create(
-            '', width, row_count, 1, gdal.GDT_Byte
+            '', width, strip.bottom - strip.top, 1, gdal.GDT_Byte
         )
-        strip_raster.SetGeoTransform(grid.geotransform(0, first_row))
+        strip_raster.SetGeoTransform(grid.geotransform(strip.left, strip.top))
         for source in layers:
-            _rasterize_strip(strip_raster, source, strip)
+            batches = source.strips[i]
+            if batches:
+                polygons = pa.concat_arrays(
+                    [data.take(indices) for data, indices in batches]
+                )
+                dataset, layer = geometry_layer(polygons, source.srs)
+                with dataset:
+                    gdal.RasterizeLayer(strip_raster, [1], layer, burn_values=[1])
         values = strip_raster.ReadAsArray()
-        land_cells += int(values.sum())
-        land_mask.GetRasterBand(1).WriteArray(values, 0, first_row)
-        emit(json.dumps({'rows_done': first_row + row_count, 'land_cells': land_cells}))
+        land_cells += int(np.count_nonzero(values))
+        land_mask.GetRasterBand(1).WriteArray(values, strip.left, strip.top)
+        emit(json.dumps({'rows_done': strip.bottom, 'land_cells': land_cells}))
     check_cancelled()
     land_mask.Close()
     for spec in specs:
-        checked_files(spec, files)
+        verify_coastline_files(spec, files)
     report: LandRasterReport = {
         'status': 'candidate-only',
         'configuration_sha256': configuration_sha256,

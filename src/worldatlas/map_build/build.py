@@ -530,10 +530,9 @@ class Pipeline:
                 return self._read_verified_finished_report(report_path)
 
             config_bytes, saved_identity = self._read_build_request()
-            self.attempt = open_run_attempt(
+            with open_run_attempt(
                 self.out, resume=self.resume, run_lock=run_lock
-            )
-            with closing(self.attempt.timing):
+            ) as self.attempt:
                 return self._run_build(config_bytes, saved_identity)
 
     def _read_verified_finished_report(self, report_path: Path) -> BuildReport:

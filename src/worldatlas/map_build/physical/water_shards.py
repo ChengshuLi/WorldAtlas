@@ -1,6 +1,5 @@
 """Fetch and rasterize one checkpointed inland-water shard."""
 
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -11,7 +10,7 @@ from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import TaskTiming
 from worldatlas.map_build.inputs.configuration import WaterSettings
 from worldatlas.map_build.physical import water
-from worldatlas.map_build.physical.sources import ShardMask
+from worldatlas.map_build.physical.sources import ShardMask, open_physical_cache
 from worldatlas.shared.files import FilePin
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin
@@ -59,15 +58,16 @@ def rasterize_water_shard(
     """
     check_cancelled()
     name = f'shard-{job.index:05d}'
-    downloads_before = len(cache.downloads)
+    downloaded = False
 
     def rasterize() -> tuple[ShardMask, tuple[str, ...]]:
-        """Verify the downloaded source and write its mask.
+        """Acquire the verified source and write its mask.
 
         Returns:
             File pins for the completed mask and its rasterizer identity.
         """
-        source_path = cache.acquire(job.source)
+        nonlocal downloaded
+        source_path, downloaded = cache.acquire_with_status(job.source)
         check_cancelled()
         with timing.measure('physical', f'rasterize-{name}'):
             return water.run(
@@ -90,11 +90,7 @@ def rasterize_water_shard(
         outputs=[job.directory],
         timing_kind='wall',
     )
-    return WaterShardResult(
-        mask,
-        tuple(rasterizer),
-        any(item.completed for item in cache.downloads[downloads_before:]),
-    )
+    return WaterShardResult(mask, tuple(rasterizer), downloaded)
 
 
 def rasterize_water_shard_in_process(
@@ -118,19 +114,16 @@ def rasterize_water_shard_in_process(
     Returns:
         Verified shard result from this build attempt or a saved checkpoint.
     """
-    with closing(
-        SourceCache(
-            cache_directory,
-            check_cancelled=check_cancelled,
-            pending_download_directory=pending_download_directory,
-            measure_download=lambda key: timing.measure(
-                'physical', f'download/{key}', timing_kind='download'
-            ),
-        )
+    checkpoints = Checkpoints(checkpoint_root, attempt_id)
+    with open_physical_cache(
+        cache_directory,
+        checkpoints.files,
+        timing,
+        pending_download_directory=pending_download_directory,
     ) as cache:
         return rasterize_water_shard(
             job,
-            checkpoints=Checkpoints(checkpoint_root, attempt_id),
+            checkpoints=checkpoints,
             timing=timing,
             cache=cache,
         )

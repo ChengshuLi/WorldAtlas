@@ -76,7 +76,7 @@ class BatchIndexTests(unittest.TestCase):
                 physical = np.full((height, width), code, dtype=np.uint32)
                 labelled = self.compare(physical, np.where(physical == 17, 22, 0), 1)
                 centers = labelled.shore_cell_centers()
-                self.assertEqual(centers["unit_sphere_points"].shape, (0, 3))
+                self.assertEqual(centers["latitudes"].shape, (0,))
         physical = np.ones((20, 40), dtype=np.uint32)
         physical[0, :] = physical[-1, :] = 17
         land = np.where(physical == 17, 22, 0)

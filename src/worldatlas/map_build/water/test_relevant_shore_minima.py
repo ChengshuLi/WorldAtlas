@@ -1,6 +1,5 @@
 """Exact fallback excludes a class only after a conservative distance proof."""
 
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.water.shore_distance import build_owner_shore_indexes
 import unittest
 from unittest.mock import patch
@@ -20,7 +19,6 @@ class RelevantMinimaTest(unittest.TestCase):
             {
                 "latitudes": lat,
                 "longitudes": lon,
-                "unit_sphere_points": unit_sphere(lat, lon),
                 "owner_entity_ids": np.asarray(categories),
             },
             self.owners,
@@ -52,7 +50,7 @@ class RelevantMinimaTest(unittest.TestCase):
             )
 
     def test_outside_band_retains_candidate_and_threshold_checks(self):
-        for distance in (22224.02, 22224.0):
+        for distance, exact_calls in ((22224.02, 0), (22224.005, 1), (22224.0, 1)):
             near = REFERENCE_GEOD.fwd(0.0, 0.0, 90.0, distance)
             indexes = self.indexes(
                 [near[1], 40.0, -50.0], [near[0], 100.0, -140.0], [17, 18, 19]
@@ -66,7 +64,7 @@ class RelevantMinimaTest(unittest.TestCase):
                 result = s.assign_points_to_nearest_shore(query, query, indexes, band=22224.0)
                 computed = REFERENCE_GEOD.inv(0.0, 0.0, near[0], near[1])[2]
                 self.assertEqual(result.tolist(), [17 if computed <= 22224.0 else 0])
-            self.assertEqual(len(exact.call_args_list), 1)
+            self.assertEqual(len(exact.call_args_list), exact_calls)
 
     def test_matches_complete_search_near_band_and_between_classes(self):
         rng = np.random.default_rng(654818)
@@ -103,7 +101,7 @@ class RelevantMinimaTest(unittest.TestCase):
                 reference = expected.copy()
                 if band is not None:
                     reference[minimum > band] = 0
-                result = s.assign_points_to_nearest_shore(query_lat, query_lon, indexes, band=band)
+                result = s.assign_points_to_nearest_shore(query_lon, query_lat, indexes, band=band)
                 np.testing.assert_array_equal(result, reference)
 
 

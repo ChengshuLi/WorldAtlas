@@ -26,6 +26,7 @@ from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.execution.test_processes import wait_for_file
 from worldatlas.map_build.physical import build as b
 from worldatlas.map_build.physical import water
+from worldatlas.map_build.physical.sources import open_physical_cache
 from worldatlas.map_build.physical.water_shards import rasterize_water_shard_in_process
 from worldatlas.map_build.test_support import cache_fixture_file, r2_file_pin
 from worldatlas.shared.files import pin_file, sha256_file, write_json
@@ -580,6 +581,38 @@ b.run(sys.argv[1], sys.argv[2])
                 if content is not None:
                     path.write_bytes(content)
 
+    def test_download_checksum_follows_publication_and_expires_on_replacement(self):
+        content = self.cached_water.read_bytes()
+        source = r2_file_pin(self.raw / "water.parquet")
+        client = mock.Mock()
+        checks = self.root / "checks"
+        checks.mkdir()
+        for shared in (None, checks):
+            self.cached_water.unlink()
+            pins = RunFilePins(shared)
+            client.get_object.return_value = {"Body": io.BytesIO(content)}
+            with (
+                self.subTest(shared=shared),
+                mock.patch.object(r2, "make_r2_client", return_value=R2Client(client)),
+                open_physical_cache(self.cache, pins, None) as cache,
+            ):
+                with mock.patch.object(runtime, "sha256_file", wraps=sha256_file) as read:
+                    path, downloaded = cache.acquire_with_status(source)
+                    self.assertTrue(downloaded)
+                    self.assertEqual(path, self.cached_water)
+                    if shared:
+                        other_worker = RunFilePins(shared)
+                        self.assertEqual(other_worker.source_digest(path), source["sha256"])
+                    self.assertEqual(pins.source_digest(path), source["sha256"])
+                    read.assert_not_called()
+
+                other = self.root / "replacement"
+                other.write_bytes(b"x" * len(content))
+                other.replace(path)
+                self.assertEqual(pins.source_digest(path), sha256_file(path))
+                with self.assertRaisesRegex(ValueError, "size or hash mismatch"):
+                    cache.acquire(source)
+
     def test_r2_download_is_verified_timed_and_reused_by_next_build(self):
         shard = self.raw / 'water.parquet'
         content = shard.read_bytes()
@@ -629,6 +662,49 @@ b.run(sys.argv[1], sys.argv[2])
             sha256_file(local / 'physical/runs.u32le'),
             sha256_file(out / 'physical/runs.u32le'),
         )
+
+    def test_resume_counts_water_downloaded_only_for_connectivity(self):
+        out = self.root / 'resume-connectivity'
+        self.interrupt_before_union(out)
+        sources = (self.cached_coastline, self.cached_water)
+        payloads = {path.name: path.read_bytes() for path in sources}
+        for path in sources:
+            path.unlink()
+
+        client = mock.Mock()
+        client.get_object.side_effect = lambda **kw: {
+            'Body': io.BytesIO(payloads[kw['Key']])
+        }
+        with (
+            mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)),
+            mock.patch.object(water, 'run', side_effect=AssertionError('rerasterized')),
+        ):
+            report = b.run(self.config, out, resume=True)
+
+        self.assertCountEqual(
+            [call.kwargs['Key'] for call in client.get_object.call_args_list], payloads
+        )
+        self.assertEqual(report['downloaded_shard_count'], 1)
+
+    def test_same_shard_downloaded_for_both_stages_counts_once(self):
+        payload = self.cached_water.read_bytes()
+        self.cached_water.unlink()
+        client = mock.Mock()
+        client.get_object.side_effect = lambda **kw: {'Body': io.BytesIO(payload)}
+
+        def evict_after_rasterization(stage, *args, **kwargs):
+            result = stage(*args, **kwargs)
+            if stage == WATER:
+                self.cached_water.unlink()
+            return result
+
+        with (
+            mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)),
+            intercept_stages(evict_after_rasterization),
+        ):
+            report = b.run(self.config, self.root / 'evicted-shard')
+        self.assertEqual(client.get_object.call_count, 2)
+        self.assertEqual(report['downloaded_shard_count'], 1)
 
     def test_cold_cache_allows_parallel_downloads_and_rasterization(self):
         first = self.raw / 'water.parquet'

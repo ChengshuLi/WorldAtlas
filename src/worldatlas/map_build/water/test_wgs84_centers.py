@@ -20,7 +20,7 @@ class CenterSearch(unittest.TestCase):
         query = rng.choice(np.flatnonzero(p.ravel() == 1), 100, replace=False)
         lat = 90 - (query // 360 + 0.5)
         lon = -180 + (query % 360 + 0.5)
-        actual = s.assign_points_to_nearest_shore(lat, lon, idx)
+        actual = s.assign_points_to_nearest_shore(lon, lat, idx)
         g = Geod(ellps="WGS84")
         expected = []
         for y, x in zip(lat, lon):
@@ -55,7 +55,7 @@ class CenterSearch(unittest.TestCase):
         v = production_shore_centers(p, l)
         idx = s.build_owner_shore_indexes(v, owners)
         answer = s.assign_points_to_nearest_shore(
-            np.array([0.5]), np.array([-174.5]), idx
+            np.array([-174.5]), np.array([0.5]), idx
         )
         self.assertEqual(answer.tolist(), [17])
     def test_ignores_bad_land_codes_on_physical_water_cells(self):

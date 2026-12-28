@@ -7,6 +7,7 @@ import numpy as np
 from pyproj import Geod
 
 from worldatlas.geodesy.wgs84 import (
+    ecef_points,
     geodesic,
     geodesic_distance,
     geodesic_distances,
@@ -40,6 +41,16 @@ class GeodesicTests(unittest.TestCase):
         )
         self.assertEqual(
             split_dateline([(180, 1), (-179, 2)]), [[[-180, 1], [-179, 2]]]
+        )
+
+    def test_earth_centered_axes_and_date_line(self):
+        a, b = REFERENCE_GEOD.a, REFERENCE_GEOD.b
+        points = ecef_points([0, 90, 20, 45, -180, 180], [0, 0, 90, -90, 0, 0])
+        np.testing.assert_allclose(
+            points,
+            [[a, 0, 0], [0, a, 0], [0, 0, b], [0, 0, -b], [-a, 0, 0], [-a, 0, 0]],
+            rtol=0,
+            atol=1e-8,
         )
 
     def test_geodesic_distance_on_the_equator(self):

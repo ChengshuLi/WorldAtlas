@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Sequence
+from collections.abc import Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import accumulate
@@ -66,9 +66,8 @@ def merge_adjacent_runs(
     return ends[last_in_run], codes[last_in_run]
 
 
-def nonzero_row_spans(
-    run_ends: np.ndarray, run_values: np.ndarray
-) -> list[tuple[int, int, int]]:
+@njit(cache=True)
+def nonzero_row_spans(run_ends: np.ndarray, run_values: np.ndarray) -> np.ndarray:
     """Convert a full row to spans with the zero gaps omitted.
 
     Args:
@@ -77,19 +76,45 @@ def nonzero_row_spans(
         run_values: Matching one-dimensional array of codes.
 
     Returns:
-        One (first_column, exclusive_end_column, code) per nonzero run,
-        in column order. For ends [2, 6, 8] and codes [0, 7, 0],
-        return [(2, 6, 7)].
+        An N-by-3 uint32 array of (first column, exclusive end, code) in
+        column order. Ends [2, 6, 8] and codes [0, 7, 0] give [[2, 6, 7]].
+
+    Raises:
+        ValueError: The number of run ends differs from the number of codes.
     """
-    kept = np.flatnonzero(run_values)
-    return list(
-        zip(
-            np.r_[0, run_ends][kept].tolist(),
-            run_ends[kept].tolist(),
-            run_values[kept].tolist(),
-            strict=True,
-        )
-    )
+    if len(run_ends) != len(run_values):
+        raise ValueError("each run end must have exactly one code")
+    spans = np.empty((np.count_nonzero(run_values), 3), dtype=np.uint32)
+    start = index = 0
+    for end, code in zip(run_ends, run_values):
+        if code:
+            spans[index, 0] = start
+            spans[index, 1] = end
+            spans[index, 2] = code
+            index += 1
+        start = end
+    return spans
+
+
+def row_intervals(rows: Iterable[tuple[int, np.ndarray]]) -> np.ndarray:
+    """Collect the positions of sparse runs across rows.
+
+    Args:
+        rows: Row numbers paired with arrays of (start, exclusive end, code).
+
+    Returns:
+        An N-by-3 array of (row, start, exclusive end) in input order.
+        Signed indices allow looking up neighbors left of column zero.
+    """
+    parts = list(rows)
+    intervals = np.empty((sum(len(spans) for _, spans in parts), 3), dtype=np.int64)
+    first = 0
+    for y, spans in parts:
+        stop = first + len(spans)
+        intervals[first:stop, 0] = y
+        intervals[first:stop, 1:] = spans[:, :2]
+        first = stop
+    return intervals
 
 
 @njit(cache=True, inline="always")
@@ -158,9 +183,21 @@ def _complete_row_from_records(
     return ends[:run_count], codes[:run_count]
 
 
+def empty_row(width: int) -> tuple[np.ndarray, np.ndarray]:
+    """Represent an unassigned row with a single zero run.
+
+    Args:
+        width: Number of columns in the row.
+
+    Returns:
+        One exclusive end column and its zero code as uint32 arrays.
+    """
+    return np.array([width], dtype=np.uint32), np.array([0], dtype=np.uint32)
+
+
 def complete_row(
     width: int,
-    spans: Sequence[tuple[int, int, int]] | np.ndarray,
+    spans: np.ndarray,
     *,
     minimum_code: Literal[0, 1] = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -168,7 +205,7 @@ def complete_row(
 
     Args:
         width: Number of columns in the row.
-        spans: Ordered (first_column, exclusive_end_column, code) records.
+        spans: Ordered N-by-3 array of (first column, exclusive end, code).
         minimum_code: Use 0 when spans can carry code zero or 1 when
             each supplied span must claim cells. Gaps always get code zero.
 
@@ -181,16 +218,14 @@ def complete_row(
         ValueError: Spans are malformed, overlap, are out of order, extend past
             the row, or contain a code outside the permitted uint32 range.
     """
-    if not len(spans):
-        return np.array([width], dtype=np.uint32), np.array([0], dtype=np.uint32)
-    records = np.asarray(spans)
     if (
-        records.ndim != 2
-        or records.shape[1] != 3
-        or not np.issubdtype(records.dtype, np.integer)
+        not isinstance(spans, np.ndarray)
+        or spans.ndim != 2
+        or spans.shape[1] != 3
+        or not np.issubdtype(spans.dtype, np.integer)
     ):
-        raise ValueError("row spans require integer start, end and code")
-    return _complete_row_from_records(width, records, minimum_code)
+        raise ValueError("row spans must be an N-by-3 integer array")
+    return _complete_row_from_records(width, spans, minimum_code)
 
 
 @dataclass(frozen=True)
@@ -242,7 +277,7 @@ class RowRunGrid:
         """
         stored_runs = self.row_index.run_slice(y)
         if stored_runs.start == stored_runs.stop:
-            return complete_row(self.grid.width, ())
+            return empty_row(self.grid.width)
         first, stop = 2 * stored_runs.start, 2 * stored_runs.stop
         ends = self.runs[first:stop:2]
         codes = self.runs[first + 1 : stop : 2]

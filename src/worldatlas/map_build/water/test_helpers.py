@@ -2,7 +2,6 @@
 
 import numpy as np
 
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex
 from worldatlas.map_build.division.shores import ShoreGeometry
@@ -48,7 +47,6 @@ def dense_shore_centers(physical, land):
     lat = 90 - (y + 0.5) * step
     lon = -180 + (x + 0.5) * step
     return {
-        "unit_sphere_points": unit_sphere(lat, lon),
         "latitudes": lat,
         "longitudes": lon,
         "owner_entity_ids": entity_ids,

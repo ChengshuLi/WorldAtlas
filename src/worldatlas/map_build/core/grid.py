@@ -49,6 +49,17 @@ class GridWindow(NamedTuple):
                     x, min(x + side, self.right), y, min(y + side, self.bottom)
                 )
 
+    def slices_in(self, outer: "GridWindow") -> tuple[slice, slice]:
+        """Locate this window in an array covering the enclosing window.
+
+        Returns:
+            Row and column slices relative to the top left of outer.
+        """
+        return (
+            slice(self.top - outer.top, self.bottom - outer.top),
+            slice(self.left - outer.left, self.right - outer.left),
+        )
+
     def polygon(self, grid: "Grid") -> shp.Polygon:
         """Calculate shared edges from global indices.
 
