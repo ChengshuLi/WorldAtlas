@@ -1,7 +1,7 @@
 """Measure distances and sample paths on the WGS84 ellipsoid."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from fractions import Fraction
 from typing import Literal, cast
 
@@ -156,12 +156,14 @@ class LongitudePath:
 
 
 def align_longitudes(
-    paths: Sequence[LongitudePath],
+    paths: Sequence[LongitudePath], *, fixed_longitudes: Iterable[float] | None = None
 ) -> tuple[LongitudeOrigin, list[NDArray[np.int64]]]:
     """Place lines or polygon rings on one continuous longitude grid.
 
     Args:
         paths: Source longitudes with their cumulative offsets in degrees.
+        fixed_longitudes: Coordinates that must stay on the signed grid.
+            These can be unordered vertices of a native terrain graph.
 
     Returns:
         Western grid edge and whole-turn offsets to add to each path.
@@ -170,10 +172,18 @@ def align_longitudes(
     Raises:
         ValueError: Neither supported grid keeps every path continuous.
     """
-    # Test the two equivalent copies of a grid edge. Use the same copy
-    # for all paths so that a shared meridian stays shared.
+    # Only vertices on a grid edge constrain which copy all paths must use.
+    fixed_edges = (
+        set()
+        if fixed_longitudes is None
+        else {x for x in fixed_longitudes if abs(x) == 180}
+    )
     for origin in (-180, 0):
+        if origin == 0 and fixed_longitudes is not None:
+            raise ValueError('native terrain requires a common signed longitude grid')
         for edge in (origin, origin + 360):
+            if fixed_edges and fixed_edges != {edge}:
+                continue
             result = []
             for path in paths:
                 x = path.x

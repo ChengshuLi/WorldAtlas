@@ -224,6 +224,37 @@ class AssemblyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no source-supported'):
                 choose_intersection_join(a, LineString(b), (180., .5))
 
+    def test_fixed_terrain_and_published_line_share_the_same_meridian(self):
+        for side in (-180., 180.):
+            corner = (side, 1.)
+            interior = (side * .99, 1.)
+            divide = Divide()
+            divide.coordinates = {(0, 0): interior, (0, 1): corner}
+            divide.edges = {((0, 0), (0, 1))}
+            for source in (side, -side):
+                bank = LineString([(source, 1.), (source, 2.)])
+                # A named endpoint intersection uses the same alignment as a join.
+                contact = choose_intersection_join(bank, divide, (-side, 1.))
+                self.assertEqual(contact.point, corner)
+                self.assertEqual(contact.edges[divide], ((0, 0), (0, 1)))
+                for step in (1, -1):
+                    with self.subTest(side=side, source=source, step=step):
+                        sections = [Section(divide), Section(bank)][::step]
+                        origin = align_sections(sections)
+                        join = section_join(*sections, corner)
+                        ends = [divide.join_at_nearest_corner(interior),
+                                Join((source, 2.), vertex=1)]
+                        result = assemble_boundary_line(
+                            sections, [join], *ends[::step], origin,
+                        )
+                        self.assertEqual(result.after_edges, [1])
+                        self.assertEqual(result.geometry['coordinates'],
+                                         [list(interior), list(corner), [side, 2.]][::step])
+            # A one-step gap in latitude must remain a gap.
+            gap = LineString([(-side, np.nextafter(1., 2.)), (-side, 2.)])
+            with self.assertRaisesRegex(ValueError, 'no source-supported'):
+                choose_intersection_join(divide, gap, corner)
+
     def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
         left = LineString([(179, 0), (180, 1)])
         right = LineString([(-180, 1), (-179, 2)])

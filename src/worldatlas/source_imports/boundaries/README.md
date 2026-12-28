@@ -134,7 +134,7 @@ On the date-line grid a spatial index finds pairs of edges that might meet. The 
 
 The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. Choose the sign of 180° once for the retained route, including shared joins. For example, 180° to 360° becomes −180° to 0° with no extra vertex. Only a half-turn whose direction cannot be expressed by either sign needs a midpoint, as in 90° to 270°.
 
-Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid. This also applies to lines used only to locate a divide intersection.
+Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid. A published line following the date line uses the same sign as the fixed divide it joins. For example, a divide ending at +180° meets a line recorded at −180° without moving the divide or bridging any gap. This also applies to lines used only to locate a divide intersection.
 
 ## Code and tests
 

@@ -395,9 +395,12 @@ def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
     if all(map(fits_signed_grid, paths)):
         return -180
     coordinates = [get_coordinates(path) for path in paths]
-    origin, shifts = align_longitudes([LongitudePath(xy[:, 0]) for xy in coordinates])
-    if origin == 0 and len(lines) != len(sections):
-        raise ValueError('a native terrain divide requires signed longitudes')
+    divides = {s.path for s in sections if not isinstance(s.path, LineString)}
+    fixed = (x for divide in divides for x, _ in divide.coordinates.values())
+    origin, shifts = align_longitudes(
+        [LongitudePath(xy[:, 0]) for xy in coordinates],
+        fixed_longitudes=fixed if divides else None,
+    )
     for section, xy, offsets in zip(lines, coordinates, shifts, strict=True):
         if origin == 0:
             section.offsets = offsets
