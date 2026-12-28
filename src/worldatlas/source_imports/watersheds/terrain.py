@@ -231,6 +231,10 @@ class TerrainGrid:
                 hits = (bounds[:, 0] <= east + shift) & (bounds[:, 2] >= west + shift)
                 for shape in features[hits]:
                     local.append(translate(shape, xoff=-shift) if shift else shape)
+            # Only lakes arrive with copies on both sides of the date line.
+            # When both land in the same place, project that outline once.
+            if len(local) > 1 and any(isinstance(p, shp.Polygon) for p in local):
+                local = list(dict.fromkeys(local))
             features = np.asarray(local, dtype=object)
         return shp.transform(features, self._pixel_positions)
 

@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import numpy as np
+from pyproj import Transformer
 from shapely.geometry import LineString, Polygon, box, mapping
 
 from worldatlas.source_imports.boundaries.sources import Sources
@@ -103,6 +104,28 @@ class LakeTests(unittest.TestCase):
         self.assertTrue(seeds[8][0, 0])
         self.assertFalse(seeds[8][0, 2])
         self.assertTrue(seeds[8][0, 4])
+
+    def test_crossing_lake_is_drawn_once_per_distinct_grid_position(self):
+        self.lake = box(-179.98, .98, 179.98, 1.02)
+        x, y = Transformer.from_crs(4326, 3832, always_xy=True).transform(180, 1)
+        local = TerrainGrid(
+            np.zeros((12, 12)), (x - 6000, 1000, 0, y + 6000, 0, -1000), 'EPSG:3832'
+        )
+        lakes = self.read(
+            [[(179.98, 1), (179.97, 1)]], {'8': [1]}, bounds=local.geographic_bounds()
+        )
+        # Both shore queries land on the same pixels in this Pacific crop.
+        self.assertEqual(len(local.pixel_geometries(lakes[8])), 1)
+        seeds = {8: np.zeros((12, 12), bool)}
+        seed_lake_outlets(local, lakes, seeds, None)
+        self.assertTrue(seeds[8][:, 5:7].any(axis=0).all())
+
+        # A full-width grid needs the two parts at opposite ends of the map.
+        world = TerrainGrid(np.zeros((1, 360)), (-180, 1, 0, 1.5, 0, -1), 'EPSG:4326')
+        self.assertEqual(len(world.pixel_geometries(lakes[8])), 2)
+        seeds = {8: np.zeros((1, 360), bool)}
+        seed_lake_outlets(world, lakes, seeds, None)
+        np.testing.assert_array_equal(np.flatnonzero(seeds[8]), [0, 359])
 
     def test_wide_lake_keeps_exact_outlet_even_outside_the_selected_crop(self):
         x = -100.1
