@@ -13,7 +13,7 @@ List sections in traversal order and give one join hint between each pair of nei
 }
 ```
 
-For a route that follows a coast, a drainage divide and a river, name the divide in the middle entry of `sections` and supply its [terrain and drainage settings](../watersheds/README.md). The importer calculates the divide before resolving the two joins.
+For a route that follows a coast, a drainage divide and a river, name the divide in the middle entry of `sections` and supply its [terrain and drainage settings](../watersheds/README.md). The importer calculates the candidate divide edges, locates the two joins, then [routes the divide between them](../watersheds/README.md#routing-a-terrain-divide).
 
 ```json
 [{"line": "coast"}, {"divide": "ridge"}, {"line": "river"}]
@@ -49,9 +49,9 @@ For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feat
 
 Set `exterior: true` to follow the outside ring of the selected polygon. To follow one hole, set `interior_ring` instead. For example, `"interior_ring": 0` selects the first hole in provider order. The exterior is excluded from that count. For a multipolygon, the ring index applies to the polygon selected by `part`.
 
-Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4 as a line. Indices are zero-based and inclusive. If the first index is higher, the selection wraps through vertex 0. The repeated closing coordinate has no separate index. The importer checks that the extracted arc is a simple open line, even if the original polygon crosses itself elsewhere. Whole-ring selections still require a valid polygon. Use the arc as a normal source line in `sections`.
+Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4 as a line. Indices are zero-based and inclusive. If the first index is higher, the selection wraps through vertex 0. For `arc_vertices`, the repeated closing coordinate has no separate index. The importer checks that the extracted arc is a simple open line, even if the original polygon crosses itself elsewhere. Whole-ring selections still require a valid polygon. Use the arc as a normal source line in `sections`.
 
-Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
+Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. On a whole ring, `vertex` counts the repeated closing coordinate as the last position. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
 
 Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The assembler compares the two arcs between those cuts and keeps the closer arc with its original vertices. A hint at a cut belongs to both arcs and cannot choose between them. Without a hint, the assembler follows the provider's stored positions. On a square A–B–C–D–A, selecting vertices 3 and 4 follows D–A. Selecting 3 and 0 follows D–C–B–A.
 
