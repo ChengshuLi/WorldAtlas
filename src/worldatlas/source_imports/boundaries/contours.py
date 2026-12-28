@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Annotated, NotRequired
 
 import numpy as np
-from osgeo import gdal, ogr
+from osgeo import gdal, gdal_array, ogr
 from pydantic import Field, FiniteFloat
 from pyproj import CRS, Transformer
 from scipy.ndimage import gaussian_filter
@@ -42,14 +42,14 @@ class OceanContourSettings(TypedDict, closed=True):
 
 
 def _nearest_contour(
-    raster: gdal.Dataset, level: float, hint: tuple[ExactPoint, ...], *, unit: str = ''
+    raster: gdal.Dataset, level: float, hints: tuple[ExactPoint, ...], *, unit: str = ''
 ) -> LineString:
     """Trace one level and select its connected line nearest the hint.
 
     Args:
         raster: Single-band grid with an affine transform and optional nodata.
         level: Value in the band's native units.
-        hint: Selection point in native units, repeated for longitude grids.
+        hints: Equivalent selection points in the raster's native units.
         unit: Unit to display if the selected level is absent.
 
     Returns:
@@ -70,7 +70,33 @@ def _nearest_contour(
         for feature in layer
     )
     return LineString(
-        nearest_line(contours, hint, f'contour at {level:g} {unit}'.rstrip()).xy
+        nearest_line(contours, hints, f'contour at {level:g} {unit}'.rstrip()).xy
+    )
+
+
+def _contour_hints(grid: TerrainGrid, near: Position) -> tuple[ExactPoint, ...]:
+    """Place equivalent longitude hints in the terrain grid's coordinates.
+
+    Args:
+        grid: Native elevation crop.
+        near: WGS84 longitude and latitude in degrees.
+
+    Returns:
+        Equivalent positions to compare with the contours in native units.
+    """
+    crs = CRS.from_user_input(grid.crs)
+    from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True, force_over=True)
+    if crs.is_geographic:
+        native = from_wgs84.transform(*near, errcheck=True)
+        period = math.tau / crs.axis_info[0].unit_conversion_factor
+        return hint_point_copies(native, period=period)
+
+    # A full turn has no fixed length in metres. Shift the longitude before
+    # projecting each copy that can be nearest to the crop.
+    west, _, east, _ = grid.geographic_bounds(force_over=True)
+    return tuple(
+        exact_point(from_wgs84.transform(x, near[1], errcheck=True))
+        for x in hint_longitudes_for_crop(near, west, east)
     )
 
 
@@ -99,23 +125,9 @@ def trace_elevation_contour(
     if smoothing_sigma_cells is not None:
         heights = gaussian_filter(heights, smoothing_sigma_cells)
     raster = wrap_array_as_raster(heights, grid)
-    crs = CRS.from_user_input(grid.crs)
-    to_wgs84 = Transformer.from_crs(crs, 4326, always_xy=True)
-    from_wgs84 = Transformer.from_crs(4326, crs, always_xy=True, force_over=True)
-    if crs.is_geographic:
-        native = from_wgs84.transform(*near, errcheck=True)
-        period = math.tau / crs.axis_info[0].unit_conversion_factor
-        hint = hint_point_copies(native, period=period)
-    else:
-        # A turn is angular, never a fixed number of metres. Project the
-        # copies that can lie within half a turn of the crop. A global
-        # raster can have candidates on both sides of the projection seam.
-        west, _, east, _ = grid.geographic_bounds(force_over=True)
-        hint = tuple(
-            exact_point(from_wgs84.transform(x, near[1], errcheck=True))
-            for x in hint_longitudes_for_crop(near, west, east)
-        )
-    contour = _nearest_contour(raster, elevation_m, hint, unit='m')
+    hints = _contour_hints(grid, near)
+    contour = _nearest_contour(raster, elevation_m, hints, unit='m')
+    to_wgs84 = Transformer.from_crs(grid.crs, 4326, always_xy=True)
     x, y = contour.xy
     longitude, latitude = to_wgs84.transform(x, y, errcheck=True)
     return LineString(zip(longitude, latitude, strict=True))
@@ -228,13 +240,11 @@ def trace_ocean_contours(
             values = _smooth_ocean_grid(values, item['smoothing_sigma_cells'])
         if not np.isfinite(values).any():
             raise ValueError('no measurements at the requested depth')
-        raster = gdal.GetDriverByName('MEM').Create(
-            '', columns, rows, 1, gdal.GDT_Float64
-        )
+        raster = gdal_array.OpenArray(values)
+        if raster is None:
+            raise ValueError('GDAL could not open the ocean grid')
         raster.SetGeoTransform((west, step, 0, 90, 0, -step))
-        band = raster.GetRasterBand(1)
-        band.SetNoDataValue(np.nan)
-        band.WriteArray(values)
-        hint = hint_point_copies(item['near'])
-        lines[name] = _nearest_contour(raster, item['level'], hint)
+        raster.GetRasterBand(1).SetNoDataValue(np.nan)
+        hints = hint_point_copies(item['near'])
+        lines[name] = _nearest_contour(raster, item['level'], hints)
     return lines

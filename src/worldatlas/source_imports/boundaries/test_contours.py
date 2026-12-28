@@ -99,6 +99,14 @@ class OceanTests(unittest.TestCase):
         np.testing.assert_allclose(lines['surface'].bounds, (0., -2., 0., 1.), atol=2e-7, rtol=0)
         np.testing.assert_allclose(lines['deep'].bounds, (-1., 0., 1., 0.), atol=2e-7, rtol=0)
 
+    def test_unreadable_ocean_grid_stops_contour_selection(self):
+        src = self.write('0.5,-0.5,2\n0.5,0.5,8\n')
+        with (
+            patch.object(contours.gdal_array, 'OpenArray', return_value=None),
+            self.assertRaisesRegex(ValueError, 'GDAL could not open the ocean grid'),
+        ):
+            src.read_source_lines({'surface': selector()})
+
     def test_missing_samples_do_not_create_contours_in_constant_water(self):
         data = ''.join(f'{lat},{lon},8\n' for lat in (-.5, .5, 1.5)
                        for lon in (-.5, .5, 1.5) if (lat, lon) != (.5, .5))
