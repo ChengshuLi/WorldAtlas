@@ -64,8 +64,6 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 | Method | Package | Purpose | Requires `--cache-dir` |
 | --- | --- | --- | --- |
 | `selected_vector_features` | [`vector/`](vector/README.md) | Select features from a provider’s vector dataset. | Yes |
-| `selected_osm_features` | [`osm/`](osm/README.md) | Select features from an archived OpenStreetMap extract. | Yes |
-| `osm_way_chain` | [`osm/`](osm/README.md) | Join archived OpenStreetMap ways into a boundary. | Yes |
 | `s130_areas` | [`iho/`](iho/README.md) | Import complete IHO S-130 sea areas. | Yes |
 | `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
 | `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |

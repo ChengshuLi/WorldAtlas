@@ -22,8 +22,6 @@ from worldatlas.source_imports.boundaries.boundary_import import (
 )
 from worldatlas.source_imports.iho.areas import s130_areas
 from worldatlas.source_imports.interpreted.geometry import interpreted_geometry
-from worldatlas.source_imports.osm.features import selected_osm_features
-from worldatlas.source_imports.osm.ways import osm_way_chain
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import FeatureResult, LineResult
 from worldatlas.source_imports.traces.geodesic import geodesic_trace
@@ -33,10 +31,8 @@ IMPORTERS = {
     constructor.__name__: constructor
     for constructor in (
         geodesic_trace,
-        osm_way_chain,
         assembled_boundary,
         selected_vector_features,
-        selected_osm_features,
         s130_areas,
         interpreted_geometry,
     )

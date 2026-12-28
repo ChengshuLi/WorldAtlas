@@ -43,6 +43,8 @@ A join hint selects the nearest crossing. Equal distances are resolved in longit
 
 ### Source lines and vertices
 
+For OSM ways and relations, use XML or PBF with the referenced nodes. Select a way by ID, for example `{"source":"canal","way":5038117}`. Use one section per way and join them at shared nodes.
+
 When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
 
 For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. Follow the [vector selection rules](../vector/README.md#vector-selections) for `id_field`, `member` and `layer`. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature.

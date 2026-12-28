@@ -32,6 +32,31 @@ class VectorTests(unittest.TestCase):
         }
         self.write()
 
+    def test_raw_nodes_require_a_unique_live_record_and_matching_tags(self):
+        path = self.path.with_suffix(".osm")
+        node = '<node id="7" lon="20" lat="10"><tag k="place" v="town"/></node>'
+        selection = dict(feature_id="town", source_feature_id=7,
+                         expected_tags={"place": "town"})
+        recipe = dict(id_field="osm_id", selections=[selection])
+        for contents, error in [
+            (node + node, "duplicate"),
+            ('<node id="7" visible="false"/>', "deleted"),
+            ("", "missing"),
+            (node.replace('v="town"', 'v="city"'), "different tags"),
+        ]:
+            path.write_text('<osm version="0.6">' + contents + '</osm>')
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                read_features(path, **recipe)
+        with self.assertRaisesRegex(ValueError, "positive"):
+            read_features(path, id_field="osm_id",
+                          selections=[dict(selection, source_feature_id=-1)])
+        for change in [dict(id_field="@fid"), dict(layer="points"), dict(member="file.osm")]:
+            with self.assertRaisesRegex(ValueError, "standalone"):
+                read_features(path, **(recipe | change))
+        with self.assertRaisesRegex(ValueError, "expected_tags"):
+            read_features(self.path, id_field="provider_id",
+                          selections=[dict(selection, source_feature_id="a")])
+
     def write(self, ids=("a", "b")):
         """Write the default GeoJSON selection fixture.
 

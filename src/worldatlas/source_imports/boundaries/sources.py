@@ -8,10 +8,7 @@ from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
-import osmium
 import shapely as shp
-from osmium.filter import IdFilter
-from osmium.osm import NODE, Node
 from pydantic import Field, FiniteFloat
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
@@ -37,6 +34,7 @@ from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
 )
+from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
 from worldatlas.source_imports.watersheds.terrain import open_elevation_crops
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
@@ -332,34 +330,6 @@ def _shared_basin_edge(
     return topology.source_line(edge)
 
 
-def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:
-    """Read one node from a PBF file, including a node that no way uses.
-
-    Args:
-        path: Local OSM PBF file.
-        node_id: Numeric OSM ID of the point to read.
-
-    Returns:
-        Longitude and latitude in WGS84 degrees.
-
-    Raises:
-        ValueError: The file has no matching node, has duplicates, or has
-            invalid coordinates for the node.
-    """
-    reader = osmium.FileProcessor(path, NODE).with_filter(IdFilter([node_id]))
-    selected = []
-    for entry in reader:
-        # Only nodes were requested. Copy the coordinates before the reader
-        # advances because the OSM object is valid only during this iteration.
-        location = cast(Node, entry).location
-        if not location.valid():
-            raise ValueError('invalid OSM node coordinates')
-        selected.append((location.lon, location.lat))
-    if len(selected) != 1:
-        raise ValueError('selected OSM node is missing or duplicated')
-    return selected[0]
-
-
 class Sources:
     """Look up the local files and map features a recipe names.
 
@@ -520,7 +490,7 @@ class Sources:
                 return self.read_osm_network([source]).nodes[node]
             key = source, node
             if key not in self.points:
-                self.points[key] = _read_pbf_node(path, int(node))
+                self.points[key] = read_osm_nodes(path, {node})[node].position
             return self.points[key]
         first, second = specification['intersection']
         # When a river meets a coastline twice, near tells us which

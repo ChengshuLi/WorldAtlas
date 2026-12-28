@@ -74,6 +74,22 @@ class StorageTests(unittest.TestCase):
             "SELECT id,geometry,construction_id FROM atlas.source_features ORDER BY id"
         ).fetchall()
 
+    def test_import_tagged_and_untagged_nodes_in_recipe_order(self):
+        self.raw = (b'<osm version="0.6"><node id="7" lon="20" lat="10">'
+                    b'<tag k="place" v="town"/><tag k="name" v="Test"/></node>'
+                    b'<node id="8" lon="21" lat="11"/></osm>')
+        self.add_source("nodes", self.raw, "nodes.osm")
+        self.recipe = dict(source_id="nodes", id_field="osm_id", selections=[
+            dict(feature_id="shore", source_feature_id="8"),
+            dict(feature_id="town", source_feature_id=7, expected_tags={"place": "town"}),
+        ])
+        self.store()
+        self.assertEqual(self.build()["feature_ids"], ["shore", "town"])
+        self.assertEqual(self.rows(), [
+            ("shore", {"type": "Point", "coordinates": [21, 11]}, "__features"),
+            ("town", {"type": "Point", "coordinates": [20, 10]}, "__features"),
+        ])
+
     def test_repeat_and_recipe_edit_preserve_links_and_other_records(self):
         self.assertEqual(self.build()["feature_ids"], ["point-a"])
         before = self.rows()
@@ -128,6 +144,23 @@ class StorageTests(unittest.TestCase):
             arguments=self.recipe,
         )
         return save_features(runtime, features)
+
+    def test_only_recipe_changes_block_a_pending_save(self):
+        feature = dict(feature_id="point-a", geometry={"type": "Point", "coordinates": [1, 2]})
+        self.database.execute(
+            "UPDATE atlas.construction_records SET basis='Revised explanation' "
+            "WHERE id='__features'"
+        )
+        self.assertEqual(self.save([feature]), ["point-a"])
+        before = self.rows()
+        self.database.execute(
+            "UPDATE atlas.construction_records SET arguments=jsonb_set("
+            "arguments, '{selections,0,source_feature_id}', to_jsonb('b'::text)) "
+            "WHERE id='__features'"
+        )
+        with self.assertRaisesRegex(ValueError, "construction changed during calculation"):
+            self.save([dict(feature_id="point-a", geometry={"type": "Point", "coordinates": [3, 4]})])
+        self.assertEqual(self.rows(), before)
 
     def test_save_preserves_small_coordinates_and_unselected_features(self):
         self.build()

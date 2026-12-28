@@ -29,6 +29,7 @@ from worldatlas.source_imports.shared.storage import (
     save_features,
 )
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
+from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
 
 
 class PolygonInteriorPoint(TypedDict, closed=True):
@@ -48,6 +49,7 @@ class EnclosedLandPoint(TypedDict, closed=True):
 class VectorSelection(FeatureIdentity):
     """Select a provider geometry and optionally refine it or derive a point."""
 
+    expected_tags: NotRequired[dict[str, str]]
     polygon_containing: NotRequired[tuple[float, float]]
     fill_holes: NotRequired[bool]
     interior_point: NotRequired[PolygonInteriorPoint]
@@ -446,29 +448,44 @@ def read_features(
     # A source record can be saved under several IDs. Each output ID is unique.
     if not selections or len(identifiers) != len(selections):
         raise ValueError("output feature selections must be unique")
-    geometries = read_provider_geometries(
-        path,
-        id_field=id_field,
-        source_feature_ids=(
-            key
-            for item in selections
-            for key in (
-                item["enclosed_by"]
-                if "enclosed_by" in item
-                else [item["source_feature_id"]]
-            )
-        ),
-        member=member,
-        layer=layer,
-    )
+    provider_ids = {
+        str(key)
+        for item in selections
+        for key in (
+            item["enclosed_by"]
+            if "enclosed_by" in item
+            else [item["source_feature_id"]]
+        )
+    }
+    if Path(path).suffix.lower() in {".osm", ".pbf"}:
+        if id_field != "osm_id" or member is not None or layer is not None:
+            raise ValueError("raw OSM nodes require osm_id and a standalone file")
+        nodes = read_osm_nodes(path, provider_ids)
+        geometries = {
+            key: {"type": "Point", "coordinates": list(node.position)}
+            for key, node in nodes.items()
+        }
+    else:
+        nodes = {}
+        geometries = read_provider_geometries(
+            path,
+            id_field=id_field,
+            source_feature_ids=provider_ids,
+            member=member,
+            layer=layer,
+        )
     result = []
     for selection in selections:
         if "enclosed_by" in selection:
             value = _enclosed_land_point(selection, geometries)
         else:
-            value = _select_geometry(
-                selection, geometries[str(selection["source_feature_id"])]
-            )
+            key = str(selection["source_feature_id"])
+            if "expected_tags" in selection:
+                if key not in nodes:
+                    raise ValueError("expected_tags requires raw OSM nodes")
+                if selection["expected_tags"].items() - nodes[key].tags.items():
+                    raise ValueError(f"selected OSM node {key} has different tags")
+            value = _select_geometry(selection, geometries[key])
         result.append(
             {
                 "feature_id": selection["feature_id"],
@@ -492,7 +509,7 @@ def selected_vector_features(
     Args:
         runtime: Import resources and saved recipe snapshot.
         source_id: Catalog ID of the vector source.
-        id_field: Provider ID attribute or ``@fid``.
+        id_field: Provider attribute, ``osm_id`` for OSM nodes or ``@fid`` for GDAL.
         selections: Provider features and their output IDs and options.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.

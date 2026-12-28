@@ -160,8 +160,8 @@ def recipe_schema(
 def source_paths(annotation: TypeForm[object], path: str = "$") -> list[str]:
     """Return the PostgreSQL JSON paths to values declared as ``SourceId``.
 
-    For example, ``list[SourceId]`` at ``$."way_source_ids"`` yields
-    ``$."way_source_ids"[*]``. PostgreSQL uses those paths to extract IDs
+    For example, ``list[SourceId]`` at ``$."source_ids"`` yields
+    ``$."source_ids"[*]``. PostgreSQL uses those paths to extract IDs
     from the actual JSON arguments. The type marker controls extraction
     even when the field has a name like ``source_id``.
 

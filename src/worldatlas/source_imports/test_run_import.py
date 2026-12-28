@@ -25,10 +25,6 @@ ARGUMENTS = {
         points=[[1, 1], [0, 0]],
         max_step_metres=1000,
     ),
-    "osm_way_chain": dict(
-        way_source_ids=["raw"],
-        feature_id="boundary",
-    ),
     "assembled_boundary": dict(
         feature_id="boundary",
         sources={"terrain": "raw"},
@@ -42,16 +38,6 @@ ARGUMENTS = {
         source_id="raw",
         id_field="id",
         selections=[dict(feature_id="feature", source_feature_id="123")],
-    ),
-    "selected_osm_features": dict(
-        source_id="raw",
-        selections=[
-            dict(
-                feature_id="feature",
-                source_feature_id="123",
-                object_type="way",
-            )
-        ],
     ),
     "s130_areas": dict(
         source_id="raw",
@@ -146,7 +132,7 @@ class ImportSelectionTests(unittest.TestCase):
     def test_missing_required_download_inputs_are_rejected(self):
         with patch(
             "worldatlas.source_imports.run_import.read_recipe",
-            return_value=("osm_way_chain", ARGUMENTS["osm_way_chain"]),
+            return_value=("selected_vector_features", ARGUMENTS["selected_vector_features"]),
         ):
             with self.assertRaisesRegex(ValueError, "requires --cache-dir"):
                 run_import(self.connect, "record")

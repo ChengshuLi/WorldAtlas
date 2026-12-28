@@ -1,6 +1,6 @@
 # Selected vector features
 
-Use [`selected_vector_features`](../README.md#run-one-construction) to import geometries from Shapefile, GeoJSON, GeoPackage or GeoParquet, or to derive a point inside a source polygon. The importer saves each result as a [source feature](../../../../database/README.md#schema).
+Use [`selected_vector_features`](../README.md#run-one-construction) to import geometries from Shapefile, GeoJSON, GeoPackage, GeoParquet or raw OpenStreetMap nodes, or to derive a point inside a source polygon. The importer saves each result as a [source feature](../../../../database/README.md#schema).
 
 ## How it works
 
@@ -12,7 +12,8 @@ Supply `source_id`, `id_field` and at least one entry in `selections`. Set `id_f
 
 - For a ZIP, set `member` to the dataset path inside the archive. You can omit it when the archive contains exactly one `.shp` file. Set `layer` when the selected dataset contains multiple layers.
 - For GeoParquet, use a standalone `.parquet` file and a provider ID column such as `id` in Overture Base Water. The reader rejects `@fid`, `member` and `layer` for this format. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted CRS uses GeoParquet's default OGC:CRS84.
-- PyArrow opens `.parquet` files and GDAL opens the other vector formats. A read error stops the import before any features are saved.
+- For OpenStreetMap nodes, use a standalone `.osm` (XML) or `.pbf` file with `id_field: "osm_id"`. Omit `layer` and `member`. Osmium reads tagged and untagged nodes by ID. A selection can require exact tags, for example `{"feature_id":"kirkenes","source_feature_id":27129690,"expected_tags":{"place":"town"}}`. For polygons use published vector geometry such as Nominatim GeoJSON or OSM land polygons. For ways and river relations see [boundary source lines](../boundaries/README.md#source-lines-and-vertices).
+- PyArrow opens `.parquet` files and GDAL opens the remaining vector formats. A read error stops the import before any features are saved.
 - GDAL converts coordinates from the source's declared coordinate system to WGS84. For GeoJSON already in WGS84, the importer reads the original coordinate values. PostgreSQL normalizes `-0.0` to `0.0` when saving.
 - Each provider ID must match exactly one record in the selected layer.
 - Set `polygon_containing: [longitude, latitude]` to select one part using a WGS84 point in longitude, latitude order after coordinate conversion. The point must be strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
@@ -29,7 +30,7 @@ Verify the point on the physical grid. A source shoreline can be more detailed t
 
 ## Code and tests
 
-[`features.py`](features.py) defines the selections, reads GDAL layers and derives labels. [`geoparquet.py`](geoparquet.py) checks spatial metadata and reads geometries only from row groups containing requested IDs.
+[`features.py`](features.py) defines the selections, reads GDAL layers and derives labels. [`osm_nodes.py`](osm_nodes.py) reads selected nodes for both vector features and boundary endpoints. [`geoparquet.py`](geoparquet.py) checks spatial metadata and reads geometries only from row groups containing requested IDs.
 
 [`test_features.py`](test_features.py) checks selection, archive handling, coordinate conversion, and malformed geometry. The [shared storage tests](../shared/test_storage.py) check transactional saves and preserved relationships in disposable PostgreSQL.
 

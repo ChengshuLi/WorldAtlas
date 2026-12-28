@@ -129,11 +129,11 @@ class DatabaseContractTests(unittest.TestCase):
 
     def test_requires_a_source_when_inserting_or_editing(self):
         insert = ("INSERT INTO atlas.construction_records(id,method,arguments,basis) VALUES "
-                  "('__evidence_required','osm_way_chain',%s,'Join source ways')")
+                  "('__evidence_required','geodesic_trace',%s,'Trace source figure')")
         update = ("UPDATE atlas.construction_records SET arguments=%s "
                   "WHERE id='__evidence_required'")
-        arguments = ARGUMENTS["osm_way_chain"]
-        source_free = Jsonb(dict(arguments, way_source_ids=[], evidence_source_ids=[]))
+        arguments = ARGUMENTS["geodesic_trace"]
+        source_free = Jsonb(dict(arguments, source_ids=[]))
 
         with self.assertRaises(psycopg.errors.CheckViolation) as failure, self.database.transaction():
             self.database.execute(insert, (source_free,))
@@ -251,8 +251,8 @@ class DatabaseContractTests(unittest.TestCase):
             changed,
         )
         self.database.execute(
-            "UPDATE atlas.construction_records SET method='osm_way_chain',arguments=%s WHERE id='__links'",
-            (Jsonb(dict(ARGUMENTS["osm_way_chain"], way_source_ids=["evidence"])),),
+            "UPDATE atlas.construction_records SET method='geodesic_trace',arguments=%s WHERE id='__links'",
+            (Jsonb(dict(ARGUMENTS["geodesic_trace"], source_ids=["evidence"])),),
         )
         self.assertEqual(links(), ["evidence"])
         self.database.execute(
@@ -285,7 +285,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.check(method, dict(arguments, runtime="unexpected"), False)
                 self.check(method, dict(arguments, unexpected="unused"), False)
                 self.check(method, dict(arguments, basis="Explanation belongs on the row"), False)
-        self.check("unknown", ARGUMENTS["osm_way_chain"], False)
+        self.check("unknown", ARGUMENTS["geodesic_trace"], False)
 
     def test_required_freeform_json_cannot_be_omitted(self):
         schema = recipe_schema("example", {"value": (Any, True)})
@@ -420,9 +420,8 @@ class DatabaseContractTests(unittest.TestCase):
 
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
-            ("osm_way_chain", dict(start_node_id=1), False),
-            ("osm_way_chain", dict(way_source_ids=[1]), False),
-            ("osm_way_chain", dict(way_source_ids=[" \t"]), False),
+            ("geodesic_trace", dict(source_ids=[1]), False),
+            ("geodesic_trace", dict(source_ids=[" \t"]), False),
             ("assembled_boundary", dict(sources={" ": "raw"}), False),
             ("assembled_boundary", dict(sources={"\u00a0": "raw"}), False),
             ("assembled_boundary", dict(sources={"valid": None}), False),
@@ -473,27 +472,15 @@ class DatabaseContractTests(unittest.TestCase):
                 False,
             ),
             (
-                "selected_osm_features",
-                dict(
-                    selections=[
-                        dict(
-                            feature_id="f",
-                            source_feature_id=123,
-                            object_type="way",
-                            expected_tags={"name": "Selected way"},
-                        )
-                    ]
-                ),
+                "selected_vector_features",
+                dict(selections=[dict(feature_id="f", source_feature_id=123,
+                                      expected_tags={"place": "island"})]),
                 True,
             ),
             (
-                "selected_osm_features",
-                dict(selections=[dict(ARGUMENTS["selected_osm_features"]["selections"][0], object_version=1)]),
-                False,
-            ),
-            (
-                "selected_osm_features",
-                dict(selections=[dict(ARGUMENTS["selected_osm_features"]["selections"][0], ignored_member_roles=[])]),
+                "selected_vector_features",
+                dict(selections=[dict(feature_id="f", source_feature_id=123,
+                                      expected_tags={"place": 1})]),
                 False,
             ),
             (
