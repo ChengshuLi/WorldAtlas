@@ -8,7 +8,9 @@ from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
 from functools import partial
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
+
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution import control
@@ -18,7 +20,6 @@ from worldatlas.map_build.execution.runtime import (
     RunLock,
     open_run_attempt,
     prepare_run_directory,
-    save_attempt_code_snapshot,
     save_or_verify_settings,
 )
 from worldatlas.map_build.execution.timing import StageTiming, Timing
@@ -145,9 +146,7 @@ def run(
                 grid = Grid(**settings['grid'])
                 if not resume:
                     write_json(saved_request_path, request)
-                save_attempt_code_snapshot(attempt.directory)
-                for receipt in attempt.completed_checkpoints:
-                    attempt.checkpoints.verify_checkpoint_files(receipt)
+                attempt.prepare()
             with control.cancellation_context(), timing.stage('physical'):
                 report = PhysicalBuild(
                     settings,

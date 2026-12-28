@@ -1,34 +1,27 @@
-"""Import complete sea areas from IHO's S-130 XML archive.
+"""Read complete sea areas from IHO's S-130 XML archive.
 
 Recipes select areas by IHO area ID. The XML uses a separate record ID to
 link the records that hold the polygons for one area.
 """
 
-import math
-import time
+from collections.abc import Set
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from shapely import union_all
-from shapely.affinity import translate
-from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping
+from shapely import intersection, union_all
+from shapely.geometry import LineString, Polygon, box, mapping
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import longitude_shift
-from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
-from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.sources import acquire_sources
-from worldatlas.source_imports.shared.storage import (
-    Feature,
-    FeatureResult,
-    feature_result,
-    save_features,
+from worldatlas.geodesy.longitude import (
+    copies_on_signed_grid,
+    edge_longitude_offset,
+    overlapping_grid_shifts,
 )
+from worldatlas.geodesy.topology import polygon_parts
+from worldatlas.source_assets.archives import archive_member
 
 NS = {"s130": "http://www.iho.int/S130/2.0", "gml": "http://www.opengis.net/gml/3.2"}
 GML_ID = "{http://www.opengis.net/gml/3.2}id"
@@ -42,42 +35,27 @@ LINKS_TO_AREA_PIECES = "s130:theCollection"
 RING_COORDINATES = "gml:LinearRing/gml:posList"
 
 
-def read_document(path: Path | str, member: str) -> ElementTree.Element:
-    """Parse the selected GML file from a verified archive.
+def read_s130_geometries(
+    path: Path | str, member: str, provider_ids: Set[str]
+) -> dict[str, dict[str, Any]]:
+    """Read complete sea areas from the selected GML file in an S-130 archive.
 
     Args:
         path: Local path of the verified S-130 ZIP archive.
         member: Exact GML member name inside the archive.
+        provider_ids: IHO Maritime Resource Names (MRNs) of the requested areas.
 
     Returns:
-        Root element of the parsed XML document.
+        WGS84 GeoJSON geometries keyed by MRN.
 
     Raises:
-        ValueError: The member is missing or duplicated.
+        ValueError: The member or a requested area is missing, ambiguous or invalid.
         ElementTree.ParseError: The selected member is invalid XML.
     """
     with ZipFile(path) as archive:
         with archive.open(archive_member(archive, member)) as source:
-            return ElementTree.parse(source).getroot()
-
-
-def polygon_parts(geometry: BaseGeometry) -> list[Polygon]:
-    """Collect the polygon pieces of a geometry after longitude clipping.
-
-    Args:
-        geometry: Shapely result that may include lines where a polygon
-            only touches a clipping edge.
-
-    Returns:
-        A list of nonempty polygons.
-    """
-    if geometry.is_empty:
-        return []
-    if isinstance(geometry, Polygon):
-        return [geometry]
-    if isinstance(geometry, (MultiPolygon, GeometryCollection)):
-        return [part for child in geometry.geoms for part in polygon_parts(child)]
-    return []
+            reader = SeaAreas(ElementTree.parse(source).getroot())
+    return {key: reader.geometry(key) for key in provider_ids}
 
 
 def read_ring_coordinates(
@@ -114,7 +92,7 @@ def read_ring_coordinates(
         if abs(latitude) == 90 or abs(previous_lat) == 90:
             offset = 0
         else:
-            offset += longitude_shift(previous_lon, longitude)
+            offset += edge_longitude_offset(previous_lon, longitude)
         unwrapped.append((longitude + offset, latitude))
     # Shapely would close an open ring by adding a straight edge. For a ring
     # that winds around a pole, that edge would cross the whole longitude grid.
@@ -138,31 +116,33 @@ def read_polygon_patch(patch: ElementTree.Element) -> BaseGeometry:
         ValueError: An outline or hole is malformed, or the polygon is invalid.
     """
     exterior = read_ring_coordinates(patch.find(f"gml:exterior/{RING_COORDINATES}", NS))
-    outer_mean_longitude = sum(longitude for longitude, _ in exterior) / len(exterior)
+    polygon = Polygon(exterior)
+    if not polygon.is_valid:
+        raise ValueError("invalid S-130 exterior")
+    west, _, east, _ = polygon.bounds
     holes = []
     for interior in patch.findall("gml:interior", NS):
         hole = read_ring_coordinates(interior.find(RING_COORDINATES, NS))
-        hole_mean_longitude = sum(longitude for longitude, _ in hole) / len(hole)
-        # The outline and hole were unwrapped independently. Bring them into
-        # the same longitude range before building the polygon.
-        shift = 360 * round((outer_mean_longitude - hole_mean_longitude) / 360)
-        holes.append([(x + shift, y) for x, y in hole])
-    polygon = Polygon(exterior, holes)
-    if polygon.is_empty or not polygon.is_valid:
-        raise ValueError("S-130 source surface is empty or invalid")
-    west, _, east, _ = polygon.bounds
+        # The hole starts on the signed grid. Reverse each shift that brings
+        # the exterior there to place the hole on the exterior's grid.
+        for shift in overlapping_grid_shifts(west, east):
+            candidate = [(x - shift, y) for x, y in hole]
+            if polygon.covers(LineString(candidate)):
+                holes.append(candidate)
+                break
+        else:
+            raise ValueError("S-130 hole lies outside its exterior")
+    if holes:
+        polygon = Polygon(exterior, holes)
+        if not polygon.is_valid:
+            raise ValueError("invalid S-130 polygon with holes")
+
     if west >= -180 and east <= 180:
         return polygon
 
-    # Clip every shifted copy that intersects the standard longitude range.
-    world = box(-180, -90, 180, 90)
-    first_turn = math.ceil((-180 - east) / 360)
-    last_turn = math.floor((180 - west) / 360)
-    pieces = []
-    for turn in range(first_turn, last_turn + 1):
-        shifted = translate(polygon, xoff=360 * turn)
-        pieces.extend(polygon_parts(shifted.intersection(world)))
-    return union_all(pieces)
+    copies = list(copies_on_signed_grid(polygon))
+    clipped = intersection(copies, box(-180, -90, 180, 90))
+    return union_all(polygon_parts(clipped))
 
 
 def _linked_record_ids(record: ElementTree.Element, link_tag: str) -> list[str]:
@@ -227,7 +207,7 @@ class SeaAreas:
             if not is_piece:
                 self._whole_record_ids.setdefault(provider_id, []).append(xml_id)
 
-    def geometry(self, provider_id: str | int) -> dict[str, Any]:
+    def geometry(self, provider_id: str) -> dict[str, Any]:
         """Assemble the complete geometry of one sea area.
 
         Args:
@@ -285,57 +265,3 @@ class SeaAreas:
                 )
             polygons.extend(self._read_record_polygons(piece_id, path))
         return polygons
-
-
-def read_areas(
-    path: Path | str, *, gml_member: str, selections: list[FeatureIdentity]
-) -> list[Feature]:
-    """Read complete S-130 areas from a verified archive.
-
-    Args:
-        path: Local path of the verified S-130 archive.
-        gml_member: Exact GML member name inside the archive.
-        selections: Provider MRNs paired with output feature IDs.
-
-    Returns:
-        Features containing the selected areas and their output IDs.
-    """
-    document = read_document(path, gml_member)
-    reader = SeaAreas(document)
-    return [
-        {
-            "feature_id": selection["feature_id"],
-            "geometry": reader.geometry(selection["source_feature_id"]),
-        }
-        for selection in selections
-    ]
-
-
-def s130_areas(
-    runtime: Runtime,
-    *,
-    source_id: SourceId,
-    gml_member: NonEmptyText,
-    selections: list[FeatureIdentity],
-) -> FeatureResult:
-    """Import complete S-130 sea areas with linked surfaces and holes.
-
-    Args:
-        runtime: Import resources and saved recipe snapshot.
-        source_id: Catalog ID of the S-130 archive.
-        gml_member: Exact GML member name inside the archive.
-        selections: Provider MRNs and their output IDs in Neon.
-
-    Returns:
-        Saved feature IDs, the local source path, and timings.
-    """
-    started, timing = time.monotonic(), {}
-    (path,) = acquire_sources(runtime, [source_id], timing=timing)
-    features = read_areas(path, gml_member=gml_member, selections=selections)
-    feature_ids = save_features(runtime, features)
-    return feature_result(
-        feature_ids,
-        time.monotonic() - started,
-        source=path,
-        download_seconds=timing.get("download_seconds", 0.0),
-    )

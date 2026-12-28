@@ -1,47 +1,32 @@
 """Test distances and shortest-path sampling on the WGS84 ellipsoid."""
 
-from math import pi
 import unittest
+from math import pi
 
 import numpy as np
 from pyproj import Geod
 
 from worldatlas.geodesy.wgs84 import (
     ecef_points,
-    geodesic,
     geodesic_distance,
     geodesic_distances,
-    longitude_in_range,
-    split_dateline,
+    geodesic_path_length,
+    sample_geodesic,
 )
 
 REFERENCE_GEOD = Geod(ellps="WGS84")
 
 
 class GeodesicTests(unittest.TestCase):
-    """Cover segment spacing, longitude wrapping, and invalid inputs."""
+    """Check distances, sampling and Earth-centred coordinates."""
 
-    def test_longitude_conversion_preserves_points_already_in_range(self):
-        self.assertEqual(longitude_in_range(-170, 0), 190)
-        self.assertEqual(longitude_in_range(190, -180), -170)
-        for lon in (-180, 1e-15, 180):
-            self.assertEqual(longitude_in_range(lon, -180), lon)
-
-    def test_signed_date_line_crossings_preserve_original_vertices(self):
-        west = -179.12345678901234
-        self.assertEqual(
-            split_dateline(
-                [(179, 0), (-179, 2), (west, 3), (-180, 4), (180, 5), (179, 6)]
-            ),
-            [
-                [[179, 0], [180, 1]],
-                [[-180, 1], [-179, 2], [west, 3], [-180, 4], [-180, 5]],
-                [[180, 5], [179, 6]],
-            ],
-        )
-        self.assertEqual(
-            split_dateline([(180, 1), (-179, 2)]), [[[-180, 1], [-179, 2]]]
-        )
+    def test_geodesic_length_keeps_bends_and_stationary_waypoints(self):
+        points = [(179., 45.), (180., 46.), (-179., 45.)]
+        length = geodesic_path_length(points)
+        self.assertEqual(length, sum(REFERENCE_GEOD.inv(*a, *b)[2]
+                                     for a, b in zip(points, points[1:])))
+        self.assertGreater(length, geodesic_distance(points[0], points[-1]))
+        self.assertEqual(geodesic_path_length(points[:1]), 0.)
 
     def test_earth_centered_axes_and_date_line(self):
         a, b = REFERENCE_GEOD.a, REFERENCE_GEOD.b
@@ -86,7 +71,7 @@ class GeodesicTests(unittest.TestCase):
 
     def test_samples_the_short_geodesic_across_the_antimeridian(self):
         first, last = (179.0, 10.0), (-179.0, 10.0)
-        path = geodesic(first, last, 50_000)
+        path = sample_geodesic(first, last, 50_000)
         self.assertEqual((path[0], path[-1]), (first, last))
         lengths = [REFERENCE_GEOD.inv(*start, *end)[2] for start, end in zip(path, path[1:])]
         self.assertLessEqual(max(lengths), 50_000)
@@ -95,9 +80,9 @@ class GeodesicTests(unittest.TestCase):
     def test_rejects_invalid_spacing(self):
         for spacing in (0, -1, float("inf"), float("nan")):
             with self.subTest(spacing=spacing), self.assertRaisesRegex(ValueError, "spacing"):
-                geodesic((0, 0), (1, 0), spacing)
+                sample_geodesic((0, 0), (1, 0), spacing)
 
     def test_rejects_coincident_and_invalid_endpoints(self):
         for end in ((0, 0), (1, 91)):
             with self.subTest(end=end), self.assertRaisesRegex(ValueError, "endpoints"):
-                geodesic((0, 0), end, 50_000)
+                sample_geodesic((0, 0), end, 50_000)

@@ -7,6 +7,7 @@ INSERT INTO atlas.construction_records(id,method,arguments,basis) VALUES
  ('context','interpreted_geometry','{"source_ids":["raw"],"selections":[{"feature_id":"point","geometry":{"type":"Point","coordinates":[1,1]}}]}','Selected context');
 INSERT INTO atlas.source_features VALUES
  ('point','{"type":"Point","coordinates":[1,1]}','context'),
+ ('other-line','{"type":"LineString","coordinates":[[0,0],[1,1]]}','context'),
  ('line','{"type":"LineString","coordinates":[[0,0],[2,2]]}','context'),
  ('area','{"type":"Polygon","coordinates":[[[0,0],[2,0],[2,2],[0,0]]]}','context');
 INSERT INTO atlas.geographic_levels VALUES ('world',NULL),('continent','world');
@@ -20,7 +21,7 @@ INSERT INTO atlas.geographic_rules VALUES
  ('coastal',0,'nearest_coastal_water','water','cell',false,'Shared coastal distance',22224),
  ('water',0,'nearest_water','water','cell',true,'Complete remaining water',NULL);
 INSERT INTO atlas.geographic_rule_features VALUES
- ('divide','line','boundary_line'),('divide','point','scope_component'),
+ ('divide','line','boundary_line'),('divide','line','scope_envelope'),('divide','point','scope_component'),
  ('group','area','scope_area'),('remaining','point','reference_component'),('basin','area','scope_area');
 INSERT INTO atlas.geographic_rule_features VALUES
  ('group','point','connected_to'),('water','point','connected_to');
@@ -50,6 +51,13 @@ SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 DO $$ DECLARE feature text; invalid_settings record; invalid_band double precision;
 BEGIN
+ BEGIN
+  INSERT INTO atlas.geographic_rule_features VALUES ('divide','other-line','scope_envelope');
+  SET CONSTRAINTS ALL IMMEDIATE;
+  RAISE EXCEPTION 'accepted an envelope from an unrelated line';
+ EXCEPTION WHEN raise_exception THEN
+  IF SQLERRM NOT LIKE 'scope_envelope requires the same boundary_line%' THEN RAISE; END IF;
+ END;
  BEGIN
   DELETE FROM atlas.geographic_rule_features WHERE rule_id='remaining';
   INSERT INTO atlas.geographic_rule_features VALUES ('remaining','point','scope_component');

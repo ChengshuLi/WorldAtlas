@@ -4,9 +4,9 @@ import hashlib
 from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 from pathlib import Path
-from typing import TypedDict
 
 from psycopg import Connection
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.display.colors import RGB, assign_land_colors

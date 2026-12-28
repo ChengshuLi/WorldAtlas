@@ -11,6 +11,7 @@ import numpy as np
 import shapely as shp
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.topology import polygon_parts
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer
 from worldatlas.map_build.core.grid import Grid, GridWindow
@@ -40,7 +41,6 @@ from worldatlas.map_build.physical.land_topology import (
     LandTile,
     WindowComponents,
     polygon_contacts,
-    polygon_parts,
     restore_whole_windows,
 )
 

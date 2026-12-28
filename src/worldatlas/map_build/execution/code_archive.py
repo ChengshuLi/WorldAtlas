@@ -6,7 +6,8 @@ import json
 from collections.abc import Iterable, Mapping
 from importlib.metadata import distribution
 from pathlib import Path, PurePosixPath
-from typing import TypedDict
+
+from typing_extensions import TypedDict
 
 from worldatlas.shared.files import json_bytes
 

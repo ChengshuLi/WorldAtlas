@@ -1,18 +1,17 @@
 """Freeze one coherent dependency selection and validate its executable contracts."""
 
-from concurrent.futures import ThreadPoolExecutor
-from copy import deepcopy
 import json
 import os
-from pathlib import Path
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from pathlib import Path
 
 import psycopg
 from psycopg.types.json import Jsonb
 
-from worldatlas.source_assets.test_support import insert_source
 from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
@@ -22,6 +21,7 @@ from worldatlas.map_build.inputs.selection import (
 from worldatlas.map_build.test_support import selection
 from worldatlas.shared.files import compact_json_bytes
 from worldatlas.source_assets.catalog import catalog_sources
+from worldatlas.source_assets.test_support import insert_source
 
 
 class BindingTests(unittest.TestCase):
@@ -169,10 +169,11 @@ class SelectionTests(unittest.TestCase):
                 "DELETE FROM atlas.geographic_rules WHERE id='__selection_rule'"
             )
             self.writer.execute(
-                "DELETE FROM atlas.source_features WHERE id='__selection_point'"
+                "DELETE FROM atlas.source_features "
+                "WHERE id IN ('__selection_point','__selection_line')"
             )
             self.writer.execute(
-                "DELETE FROM atlas.construction_records WHERE id='__selection_recipe'"
+                "DELETE FROM atlas.construction_records WHERE id IN ('__selection_recipe','__line_recipe')"
             )
             self.writer.execute(
                 "DELETE FROM atlas.source_assets WHERE id='__selection_raw'"
@@ -191,6 +192,59 @@ class SelectionTests(unittest.TestCase):
                 database.info.transaction_status, psycopg.pq.TransactionStatus.IDLE
             )
             return result
+
+    def test_section_measurements_round_trip_without_affecting_compiled_rules(self):
+        line = dict(type="LineString", coordinates=[[1, 1], [2, 2], [3, 3]])
+        args = dict(
+            feature_id="__selection_line", sources={"raw": "__selection_raw"},
+            lines={k: dict(source="raw", id_field="name", source_feature_id=k)
+                   for k in ("first", "last")},
+            sections=[dict(line="first"), dict(line="last")],
+            joins=[dict(near=[2, 2])],
+            start=dict(line="first", vertex=0), end=dict(line="last", vertex=1),
+        )
+        # Deliberately stale review data. Map compilation only uses the line.
+        breaks = dict(after_edges=[9], sha256="0" * 64)
+        with self.writer.transaction():
+            self.writer.execute(
+                "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
+                "VALUES ('__line_recipe','assembled_boundary',%s,'Boundary')", (Jsonb(args),)
+            )
+            self.writer.execute(
+                "INSERT INTO atlas.source_features "
+                "VALUES ('__selection_line',%s,'__line_recipe',%s)",
+                (Jsonb(line), Jsonb(breaks)),
+            )
+            self.writer.execute(
+                "UPDATE atlas.geographic_rules SET operation='divide_area',unit='cell' "
+                "WHERE id='__selection_rule'"
+            )
+            self.writer.execute(
+                "UPDATE atlas.geographic_rule_targets "
+                "SET label_point_id='__selection_point' WHERE rule_id='__selection_rule'"
+            )
+            self.writer.execute(
+                "INSERT INTO atlas.geographic_rule_features "
+                "VALUES ('__selection_rule','__selection_line','boundary_line')"
+            )
+        frozen = self.read()
+        feature, point = frozen["geography"]["features"]
+        self.assertEqual(feature["section_breaks"], breaks)
+        self.assertNotIn("section_breaks", point)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "selection.json"
+            path.write_bytes(compact_json_bytes(frozen))
+            saved = read_saved_build_selection(path)
+        self.assertEqual(saved, frozen)
+        compiled = prepare_geography(saved["geography"])
+        self.assertTrue(compiled)
+
+        self.writer.execute(
+            "UPDATE atlas.source_features SET section_breaks=NULL WHERE id='__selection_line'"
+        )
+        without_breaks = self.read()["geography"]
+        self.assertNotIn("section_breaks", without_breaks["features"][0])
+        self.assertEqual(prepare_geography(without_breaks), compiled)
 
     def test_geometry_construction_raw_metadata_and_links_are_frozen(self):
         frozen = self.read()

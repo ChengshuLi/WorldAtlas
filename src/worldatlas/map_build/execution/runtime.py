@@ -7,7 +7,6 @@ import hashlib
 import os
 import shutil
 import subprocess
-import sys
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Iterable
@@ -16,14 +15,9 @@ from functools import partial
 from multiprocessing.reduction import DupFd
 from pathlib import Path
 from stat import S_ISREG
-from typing import NamedTuple, Protocol, TypedDict, cast
+from typing import NamedTuple, Protocol, cast
 
-import numpy
-import pyarrow
-import pyproj
-import scipy
-from osgeo import gdal
-from pyproj import datadir
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
@@ -47,6 +41,11 @@ from worldatlas.shared.files import (
     sync_directory,
     write_bytes_atomic,
     write_json,
+)
+from worldatlas.shared.runtime import (
+    RuntimeIdentity,
+    computational_runtime,
+    runtime_identity,
 )
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -258,42 +257,6 @@ class RunFilePins:
         for value in paths:
             visit(Path(value))
         return result
-
-
-class RuntimeIdentity(TypedDict):
-    """Identify Python, its libraries, and the PROJ data used by the build."""
-
-    executable: str
-    version: str
-    binary_sha256: str
-    numpy: str
-    scipy: str
-    pyproj: str
-    proj: str
-    proj_database: FilePin
-    gdal: str
-    pyarrow: str
-
-
-def runtime_identity() -> RuntimeIdentity:
-    """Record the Python and geographic libraries used by this run.
-
-    Returns:
-        Dictionary with version strings, the Python executable's SHA-256,
-        and the PROJ database path and SHA-256.
-    """
-    return {
-        "executable": sys.executable,
-        "version": sys.version,
-        "binary_sha256": sha256_file(Path(sys.executable).resolve()),
-        "numpy": numpy.__version__,
-        "scipy": scipy.__version__,
-        "pyproj": pyproj.__version__,
-        "proj": pyproj.proj_version_str,
-        "proj_database": pin_file(Path(datadir.get_data_dir()) / "proj.db"),
-        "gdal": gdal.VersionInfo("RELEASE_NAME"),
-        "pyarrow": pyarrow.__version__,
-    }
 
 
 class RepositoryIdentity(TypedDict):
@@ -715,6 +678,41 @@ class RunAttempt(NamedTuple):
     run_lock: RunLock
     completed_checkpoints: list[TaskReceipt]
 
+    def prepare(self) -> None:
+        """Record this attempt and verify completed work before resuming.
+
+        Raises:
+            ValueError: The computational runtime or a checkpoint file changed.
+        """
+        source_archive = self.directory / "source-code.json.gz"
+        write_source(source_archive, capture_source(PACKAGE_ROOT))
+        producer: BuildProducer = {
+            "repository": repository_identity(PACKAGE_ROOT),
+            "runtime": runtime_identity(),
+            "scripts_root": str(PACKAGE_ROOT),
+            "source_archive": pin_file(source_archive),
+        }
+        write_json(self.directory / "producer.json", producer)
+
+        # Only attempts that contributed completed tasks constrain a resume.
+        current = computational_runtime(producer["runtime"])
+        for attempt in sorted({r["attempt"] for r in self.completed_checkpoints}):
+            path = self.directory.parent / attempt / "producer.json"
+            previous: BuildProducer = read_json(path)
+            required = computational_runtime(previous["runtime"])
+            if required != current:
+                changes = ", ".join(
+                    f"{key} ({required.get(key)} → {current.get(key)})"
+                    for key in sorted(required.keys() | current.keys())
+                    if required.get(key) != current.get(key)
+                )
+                raise ValueError(
+                    f"runtime changed since attempt {attempt}: {changes}. "
+                    "Restore the original environment or start a new run."
+                )
+        for receipt in self.completed_checkpoints:
+            self.checkpoints.verify_checkpoint_files(receipt)
+
 
 @contextmanager
 def open_run_attempt(
@@ -748,20 +746,3 @@ def open_run_attempt(
     finally:
         with suppress(FileNotFoundError):
             shutil.rmtree(checkpoints.source_checks)
-
-
-def save_attempt_code_snapshot(attempt_directory: Path) -> None:
-    """Save the code snapshot and runtime information for one build attempt.
-
-    Args:
-        attempt_directory: Directory for this attempt's code and producer record.
-    """
-    source_archive = attempt_directory / "source-code.json.gz"
-    write_source(source_archive, capture_source(PACKAGE_ROOT))
-    producer: BuildProducer = {
-        "repository": repository_identity(PACKAGE_ROOT),
-        "runtime": runtime_identity(),
-        "scripts_root": str(PACKAGE_ROOT),
-        "source_archive": pin_file(source_archive),
-    }
-    write_json(attempt_directory / "producer.json", producer)

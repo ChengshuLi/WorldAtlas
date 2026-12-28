@@ -16,47 +16,22 @@ ARGUMENTS = {
     "interpreted_geometry": dict(
         source_ids=["raw"],
         selections=[
-            dict(feature_id="context", geometry=dict(type="Point", coordinates=[1, 2]))
+            dict(feature_id="line", geometry=dict(type="LineString", coordinates=[[1, 1], [0, 0]]))
         ],
     ),
-    "geodesic_trace": dict(
-        source_ids=["raw"],
-        feature_id="line",
-        points=[[1, 1], [0, 0]],
-        max_step_metres=1000,
-    ),
-    "osm_way_chain": dict(
-        way_source_ids=["raw"],
-        feature_id="boundary",
-    ),
-    "watershed_boundary": dict(
+    "assembled_boundary": dict(
         feature_id="boundary",
         sources={"terrain": "raw"},
-        lines={},
-        sections=[],
+        lines={"ridge": {"source": "terrain", "id_field": "@fid", "source_feature_id": 0}},
+        sections=[{"line": "ridge"}],
         joins=[],
-        start={"point": [0, 0]},
-        end={"point": [1, 1]},
+        start={"line": "ridge", "vertex": 0},
+        end={"line": "ridge", "vertex": 1},
     ),
     "selected_vector_features": dict(
         source_id="raw",
         id_field="id",
         selections=[dict(feature_id="feature", source_feature_id="123")],
-    ),
-    "selected_osm_features": dict(
-        source_id="raw",
-        selections=[
-            dict(
-                feature_id="feature",
-                source_feature_id="123",
-                object_type="way",
-            )
-        ],
-    ),
-    "s130_areas": dict(
-        source_id="raw",
-        gml_member="source.gml",
-        selections=[dict(feature_id="feature", source_feature_id="urn:mrn:123")],
     ),
 }
 
@@ -101,10 +76,10 @@ class ImportSelectionTests(unittest.TestCase):
             return runtime
 
         with (
-            patch.dict(IMPORTERS, {"geodesic_trace": trace}),
+            patch.dict(IMPORTERS, {"interpreted_geometry": trace}),
             patch(
                 "worldatlas.source_imports.run_import.read_recipe",
-                return_value=("geodesic_trace", ARGUMENTS["geodesic_trace"]),
+                return_value=("interpreted_geometry", ARGUMENTS["interpreted_geometry"]),
             ),
         ):
             runtime = run_import(self.connect, "trace")
@@ -146,7 +121,7 @@ class ImportSelectionTests(unittest.TestCase):
     def test_missing_required_download_inputs_are_rejected(self):
         with patch(
             "worldatlas.source_imports.run_import.read_recipe",
-            return_value=("osm_way_chain", ARGUMENTS["osm_way_chain"]),
+            return_value=("selected_vector_features", ARGUMENTS["selected_vector_features"]),
         ):
             with self.assertRaisesRegex(ValueError, "requires --cache-dir"):
                 run_import(self.connect, "record")

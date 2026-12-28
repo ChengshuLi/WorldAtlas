@@ -14,7 +14,7 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 | --- | --- |
 | `geographic_entities`, `geographic_levels`, `map_category_bindings` | Parent and child relationships, physical eligibility and the map codes that encode ownership. |
 | `geographic_rules`, `geographic_rule_features`, `geographic_rule_targets` | Each operation, the geometry it uses and its explicit child targets or face labels. |
-| `source_features` | The actual coordinates used by the rules. |
+| `source_features` | The coordinates used by the rules and, for assembled boundaries, the [section breaks](../../../../database/README.md#source-features) used by the review viewer. |
 | `construction_records`, `construction_sources`, `geographic_rule_sources`, `source_assets` | How each feature was built, supporting citations and exact raw-file identities. Physical-stage source IDs also resolve through this catalog. |
 
 The query excludes `geographic_entities.color_rgb`. See [how builds generate, reuse and save colors](../display/README.md#reuse-colors-from-an-earlier-build).

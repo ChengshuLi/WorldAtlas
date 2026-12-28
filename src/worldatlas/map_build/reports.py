@@ -1,6 +1,8 @@
 """Describe the saved identity and completed report for a map build."""
 
-from typing import NotRequired, TypedDict
+from typing import NotRequired
+
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.execution.timing import TimingReport
 from worldatlas.shared.files import FilePin

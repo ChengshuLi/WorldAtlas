@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 from osgeo import gdal
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, MultiPolygon, Polygon, box
 
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.basins import Basins
@@ -52,6 +52,72 @@ class BasinTests(unittest.TestCase):
             A basin index for both fixture polygons.
         """
         return Basins([self.path], 'DEST', groups or {3: [100], 7: [200]}, [0, 0, 2, 2])
+
+    def test_shared_meridian_between_basin_groups_is_ambiguous_from_both_crops(self):
+        for crs in ('EPSG:4326', 'EPSG:3857', 'EPSG:3832'):
+            with self.subTest(crs=crs):
+                self.check_shared_meridian(crs)
+
+    def check_shared_meridian(self, crs):
+        path = self.root / 'edge.shp'
+        write_basin_shapefile(path, 'DEST', [
+            (100, box(179, 0, 180, 1)), (200, box(-180, 0, -179, 1))
+        ], crs=crs)
+        for sign in (-1, 1):
+            edge = sign * 180
+            bounds = box(sign * 179, 0, edge, 1).bounds
+            basins = Basins([path], 'DEST', {3: [100], 7: [200]}, bounds)
+            self.assertEqual(basins.basin_ids_at_point((edge, .5)), {100, 200})
+            self.assertEqual(basins.group_at_point((edge, .5)), -1)
+            inside = sign * 179.75
+            self.assertEqual(basins.group_at_point((inside, .5)), 3 if sign > 0 else 7)
+            line = LineString([(sign * 179.5, .5), (edge, .5)])
+            self.assertEqual(basins.river_exit_group_and_point(line), (-1, None))
+
+    def test_basin_inside_a_crop_that_stops_short_of_the_date_line(self):
+        for sign in (-1, 1):
+            for crs in ('EPSG:4326', 'EPSG:3857', 'EPSG:3832'):
+                with self.subTest(sign=sign, crs=crs):
+                    path = self.root / 'seam.shp'
+                    # The raw envelope ends at 179.5°. GDAL's ordinary crop
+                    # filter alone would miss the basin containing this point.
+                    write_basin_shapefile(path, 'DEST', [
+                        (100, box(sign * 179.5, 0, -sign * 180, 1)),
+                    ], crs=crs)
+                    crop = box(sign * 179.6, .2, sign * 179.9, .8)
+                    local = Basins([path], 'DEST', {3: [100]}, crop.bounds)
+                    self.assertEqual(local.group_at_point((sign * 179.7, .5)), 3)
+                    distant = Basins([path], 'DEST', {3: [100]}, (-1, 0, 1, 1))
+                    self.assertEqual(distant.group_at_point((0, .5)), -1)
+
+    def test_wide_basin_keeps_points_on_and_beside_its_original_bank(self):
+        # Moving these banks one turn and back rounds in opposite directions.
+        for x in (-100.1, -100.2):
+            with self.subTest(x=x):
+                write_basin_shapefile(self.path, 'DEST', [(100, box(x, 0, 179, 1))])
+                basin = Basins([self.path], 'DEST', {3: [100]}, (x - .5, 0, x + .5, 1))
+                self.assertEqual(basin.group_at_point((np.nextafter(x, -180), .5)), 3)
+                self.assertEqual(basin.group_at_point((x, .5)), 3)
+                self.assertEqual(basin.group_at_point((np.nextafter(x, 0), .5)), -1)
+
+    def test_polar_closure_and_multipart_basins_preserve_each_part(self):
+        cap = Polygon([(-180, 90), (-180, 80), (-60, 81), (60, 81),
+                       (180, 80), (180, 90)])
+        outline = MultiPolygon([cap, box(-180, 0, 179, 1)])
+        path = self.root / 'parts.geojson'
+        path.write_text(json.dumps({'type': 'Feature', 'properties': {'DEST': 100},
+                                    'geometry': outline.__geo_interface__}))
+        basins = Basins([path], 'DEST', {3: [100]}, (-180, 0, 180, 90))
+        for x in (-179.5, 0, 179.5):
+            self.assertEqual(basins.group_at_point((x, 85)), 3)
+        self.assertEqual(basins.group_at_point((179.5, .5)), 3)
+        self.assertEqual(basins.group_at_point((0, .5)), -1)
+
+    def test_empty_layer_has_no_basin_coverage(self):
+        path = self.root / 'empty.geojson'
+        path.write_text('{"type":"FeatureCollection","features":[]}')
+        basins = Basins([path], 'DEST', {3: [100]}, (-1, -1, 1, 1))
+        self.assertEqual(basins.group_at_point((0, 0)), -1)
 
     def test_source_values_map_to_actual_construction_groups(self):
         basins = self.basins()

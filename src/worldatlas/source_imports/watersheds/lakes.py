@@ -8,15 +8,18 @@ import numpy as np
 from pydantic import Field
 from shapely.geometry import LineString, Point, Polygon
 
-from worldatlas.geodesy.geojson import validate_geometry
+from worldatlas.geodesy.geojson import read_geometry
+from worldatlas.geodesy.longitude import (
+    align_polygon_to_signed_grid,
+    rectangles_from_wgs84_bounds,
+)
 from worldatlas.shared.text import NonEmptyText
+from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
-from worldatlas.source_imports.watersheds.sources import Sources, VectorSelection
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways,
     rasterize_waterways,
-    rectangles_from_wgs84_bounds,
 )
 
 
@@ -27,7 +30,7 @@ class LakeLayer(VectorSelection, closed=True):
 
 
 def _outlet_group(
-    lake: Polygon,
+    copies: Sequence[Polygon],
     outlet: str,
     network: Waterways,
     assigned: Mapping[tuple[str, str], tuple[int, ...]],
@@ -35,7 +38,7 @@ def _outlet_group(
     """Check the flow direction and destination at every mapped lake contact.
 
     Args:
-        lake: Published water polygon in WGS84 degrees, including island holes.
+        copies: All longitude copies of the lake, including its island holes.
         outlet: Expected outgoing OSM way ID.
         network: Directed rivers and streams, after any reviewed reversals.
         assigned: Downstream groups by directed edge in the network.
@@ -48,25 +51,28 @@ def _outlet_group(
     """
     exits = set()
     groups = set()
-    for way in network.way_ids_intersecting_shapes((lake,)):
+    contacts = (
+        (query, way) for query, ways in network.stream_contacts(copies) for way in ways
+    )
+    for water, way in contacts:
         line = network.way_line(way)
-        wet = line.intersection(lake)
+        wet = line.intersection(water)
         # A way can start on shore or pass through the lake. A grazing
         # contact, a shared bank or repeated crossings cannot prove an exit.
         if (
             not line.is_simple
             or not isinstance(wet, (Point, LineString))
-            or line.intersection(lake.boundary).length > 0
+            or line.intersection(water.boundary).length > 0
             or (isinstance(wet, Point) and not line.boundary.covers(wet))
         ):
             raise ValueError(f'ambiguous lake contact on OSM way {way}')
         end_point = Point(line.coords[-1])
-        if not lake.covers(end_point):
-            if Polygon(lake.exterior).covers(end_point):
+        if not water.covers(end_point):
+            if Polygon(water.exterior).covers(end_point):
                 raise ValueError(f'OSM way {way} ends on a lake island')
             exits.add(way)
         for (start, first), (end, last) in network.iter_way_connection_pairs(way):
-            if not network.way_line(way, start, end).intersects(lake):
+            if not network.way_line(way, start, end).intersects(water):
                 continue
             destinations = assigned.get((first, last), ())
             if len(destinations) != 1:
@@ -117,13 +123,20 @@ def read_lake_destinations(
             horizontal_only=True,
         )
         for key, way in layer['outlets'].items():
-            lake = validate_geometry(geometries[key])
-            if not isinstance(lake, Polygon) or not any(
-                lake.intersects(crop) for crop in crops
-            ):
+            shape = read_geometry(geometries[key])
+            if not isinstance(shape, Polygon):
                 raise ValueError(f'lake {key} must be one polygon in the terrain')
-            group = _outlet_group(lake, str(way), network, assigned)
-            lakes[group].append(lake)
+            copies = list(align_polygon_to_signed_grid(shape))
+            if not all(part.is_valid for part in copies):
+                raise ValueError('expected valid geometry')
+            local = [
+                part for part in copies if any(part.intersects(crop) for crop in crops)
+            ]
+            if not local:
+                raise ValueError(f'lake {key} must be one polygon in the terrain')
+            # The outlet may be on the opposite side of 180° from the terrain.
+            group = _outlet_group(copies, str(way), network, assigned)
+            lakes[group].extend(local)
     return dict(lakes)
 
 

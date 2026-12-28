@@ -11,13 +11,25 @@ import osmium
 from osgeo import ogr, osr
 from shapely.geometry import LineString, MultiPolygon, Point, box, mapping
 
-from worldatlas.source_imports.vector.features import read_provider_geometries
-from worldatlas.source_imports.watersheds.build_boundary import construct_boundary
-from worldatlas.source_imports.watersheds.sources import (
+from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
+from worldatlas.source_imports.boundaries.sources import (
     SourceLine,
     Sources,
     _select_vector_line,
+    _shared_basin_edge,
 )
+from worldatlas.source_imports.vector.features import read_provider_geometries
+
+
+def line_feature(points):
+    """Create a GeoJSON line with the original coordinates, including malformed ones."""
+    return {'type': 'Feature', 'properties': {},
+            'geometry': {'type': 'LineString', 'coordinates': points}}
+
+
+def line_collection(*lines):
+    """Return a GeoJSON collection with one feature per input line."""
+    return {'type': 'FeatureCollection', 'features': [line_feature(line) for line in lines]}
 
 
 def read_line(sources: Sources, selection: SourceLine) -> LineString:
@@ -33,22 +45,24 @@ class SourceGeometryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_geojson_selection_has_no_dependency_on_an_earlier_boundary(self):
+    def test_geojson_native_id_is_independent_of_feature_position(self):
         path = self.root / 'source.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [1, 1], [2, 0]]}}]}))
+        first, second = [[0, 0], [1, 1]], [[2, 0], [3, 1]]
+        document = line_collection(first, second)
+        document['features'][0]['id'] = 27
+        document['features'][1]['id'] = 0
+        path.write_text(json.dumps(document))
         sources = Sources({'provider': path})
-        line = read_line(sources, dict(source='provider', geojson_feature=0))
-        self.assertEqual(list(line.coords), [(0., 0.), (1., 1.), (2., 0.)])
-
-    def test_geojson_feature_positions_cannot_wrap_or_exceed_the_file(self):
-        path = self.root / 'source.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}}]}))
-        sources = Sources({'provider': path})
-        for position in (-1, 1):
-            with self.subTest(position=position), self.assertRaisesRegex(ValueError, 'position is outside'):
-                read_line(sources, dict(source='provider', geojson_feature=position))
+        selection = dict(source='provider', id_field='@fid', source_feature_id=0)
+        lines = sources.read_source_lines({
+            'second': selection, 'first': dict(selection, source_feature_id=27),
+            'same': dict(selection, source_feature_id='0'),
+        })
+        self.assertEqual(list(lines['second'].coords), [(2., 0.), (3., 1.)])
+        self.assertEqual(list(lines['first'].coords), [(0., 0.), (1., 1.)])
+        self.assertEqual(lines['same'], lines['second'])
+        with self.assertRaisesRegex(ValueError, 'feature is missing'):
+            read_line(sources, dict(selection, source_feature_id=1))
 
     def test_relation_order_is_reconstructed_from_its_selected_source_members(self):
         path = self.root / 'river.osm'
@@ -64,15 +78,52 @@ class SourceGeometryTests(unittest.TestCase):
         line = read_line(sources, dict(source='river', relation='30', role='main_stream'))
         self.assertEqual(list(line.coords), [(0., 0.), (1., 1.), (2., 0.)])
 
+    def test_missing_osm_node_and_relation_identify_the_requested_feature(self):
+        path = self.root / 'river.osm'
+        path.write_text('<osm version="0.6"><node id="1" lon="0" lat="0"/></osm>')
+        sources = Sources({'river': path})
+        with self.assertRaisesRegex(ValueError, 'selected OSM node 42 is missing'):
+            sources.resolve_recipe_point(dict(source='river', node=42), {})
+        with self.assertRaisesRegex(ValueError, 'selected OSM relation 30 is missing'):
+            read_line(sources, dict(source='river', relation=30, role='main_stream'))
+
+    def test_missing_way_is_identified_directly_and_in_a_river_relation(self):
+        path = self.root / 'river.osm'
+        path.write_text(
+            '<osm version="0.6"><relation id="30">'
+            '<member type="way" ref="20" role="main_stream"/></relation></osm>'
+        )
+        sources = Sources({'river': path})
+        for selector in (dict(way=20), dict(relation=30, role='main_stream')):
+            with self.subTest(selector=selector), self.assertRaisesRegex(
+                ValueError, 'selected OSM way 20 is missing'
+            ):
+                read_line(sources, dict(source='river', **selector))
+
+    def test_relation_rejects_incomplete_selected_ways(self):
+        path = self.root / 'river.osm'
+        for refs in ('<nd ref="2"/>', '<nd ref="2"/><nd ref="3"/>'):
+            with self.subTest(refs=refs):
+                path.write_text(
+                    '<osm version="0.6"><node id="1" lon="0" lat="0"/>'
+                    '<node id="2" lon="1" lat="1"/>'
+                    '<way id="10"><nd ref="1"/><nd ref="2"/></way>'
+                    f'<way id="20">{refs}</way>'
+                    '<relation id="30"><member type="way" ref="10" role="main_stream"/>'
+                    '<member type="way" ref="20" role="main_stream"/></relation></osm>'
+                )
+                sources = Sources({'river': path})
+                with self.assertRaisesRegex(ValueError, 'missing nodes'):
+                    read_line(sources, dict(source='river', relation=30, role='main_stream'))
+
     def test_selected_geojson_archive_member_is_read_without_extraction(self):
         archive = self.root / 'provider.zip'
-        geometry = {'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}
-        document = json.dumps({'features': [{'geometry': geometry}]})
+        document = json.dumps(line_collection([[0, 0], [1, 1]]))
         with zipfile.ZipFile(archive, 'w') as output:
             output.writestr('nested/source.geojson', document)
             output.writestr('../source.geojson', document)
         sources = Sources({'provider': archive})
-        selection = {'source': 'provider', 'geojson_feature': 0, 'member': 'nested/source.geojson'}
+        selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0, 'member': 'nested/source.geojson'}
         self.assertEqual(list(read_line(sources, selection).coords), [(0., 0.), (1., 1.)])
         with self.assertRaisesRegex(ValueError, 'invalid source archive member'):
             read_line(sources, dict(selection, member='../source.geojson'))
@@ -88,7 +139,7 @@ class SourceGeometryTests(unittest.TestCase):
             {'type': 'Feature', 'properties': {}, 'geometry': geometry}
             for geometry in geometries
         ]}))
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={
                 'ridge': {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0},
@@ -112,6 +163,15 @@ class SourceGeometryTests(unittest.TestCase):
         ]:
             with self.subTest(point=point), self.assertRaisesRegex(ValueError, message):
                 sources.resolve_recipe_point(point, lines)
+
+    def test_a_published_osm_way_can_cross_the_date_line_outside_drainage(self):
+        path = self.root / 'stream.osm'
+        path.write_text(
+            '<osm version="0.6"><node id="1" lon="179" lat="0"/>'
+            '<node id="2" lon="-179" lat="1"/><way id="10">'
+            '<nd ref="1"/><nd ref="2"/><tag k="waterway" v="stream"/></way></osm>')
+        line = read_line(Sources({'provider': path}), {'source': 'provider', 'way': 10})
+        self.assertEqual(list(line.coords), [(179., 0.), (-179., 1.)])
 
     def test_network_reads_the_selected_pbf_or_xml_member_of_an_archive(self):
         archive = self.root / 'provider.zip'
@@ -157,12 +217,9 @@ class SourceGeometryTests(unittest.TestCase):
             for member in self.root.glob('ranges.*'):
                 output.write(member, 'native/' + member.name)
         other = self.root / 'river.geojson'
-        other.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString',
-            'coordinates': [[1.5, -1], [1.5, 1]],
-        }}]}))
+        other.write_text(json.dumps(line_collection([[1.5, -1], [1.5, 1]])))
 
-        geometry, report = construct_boundary(
+        geometry, report = calculate_boundary(
             {'provider': archive, 'river': other},
             line_selections={
                 'ridge': {
@@ -170,15 +227,15 @@ class SourceGeometryTests(unittest.TestCase):
                     'layer': 'ranges', 'id_field': 'Name',
                     'source_feature_id': 'provider ridge',
                 },
-                'river': {'source': 'river', 'geojson_feature': 0},
+                'river': {'source': 'river', 'id_field': '@fid', 'source_feature_id': 0},
             },
             sections=[{'line': 'ridge'}, {'line': 'river'}],
             joins=[{'near': (1.4, 0.1)}],
-            start={'point': (0.5, 0.0)},
-            end={'point': (1.5, 1.0)},
+            start={'line': 'ridge', 'vertex': 0},
+            end={'line': 'river', 'vertex': 1},
         )
         self.assertEqual(geometry['coordinates'], [
-            [.5, 0.], [1.0000000000000002, 0.], [1.5, 0.], [1.5, 1.],
+            [0., 0.], [1.0000000000000002, 0.], [1.5, 0.], [1.5, 1.],
         ])
         self.assertEqual(report['joins'], [[1.5, 0.]])
 
@@ -217,7 +274,7 @@ class SourceGeometryTests(unittest.TestCase):
         sources = Sources({'provider': path, 'same_file': path})
         selection = {'source': 'provider', 'id_field': 'id', 'source_feature_id': 'area'}
         with patch(
-            'worldatlas.source_imports.watersheds.sources.read_provider_geometries',
+            'worldatlas.source_imports.boundaries.sources.read_provider_geometries',
             wraps=read_provider_geometries,
         ) as read:
             lines = sources.read_source_lines({
@@ -241,9 +298,9 @@ class SourceGeometryTests(unittest.TestCase):
     def test_boundary_recipe_selects_an_arc_of_a_vector_polygon(self):
         path = self.root / 'area.geojson'
         path.write_text(json.dumps({'type': 'Polygon', 'coordinates': [
-            [[0, 0], [2, 0], [2, 2], [0, 2], [0, 0]]
+            [[0, 0], [1, 0], [2, 0], [2, 2], [1, 2], [0, 2], [0, 0]]
         ]}))
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={'rim': {
                 'source': 'provider', 'id_field': '@fid',
@@ -251,8 +308,8 @@ class SourceGeometryTests(unittest.TestCase):
             }},
             sections=[{'line': 'rim', 'arc_through': (0., 1.)}],
             joins=[],
-            start={'point': (1., 0.)},
-            end={'point': (1., 2.)},
+            start={'line': 'rim', 'vertex': 1},
+            end={'line': 'rim', 'vertex': 4},
         )
         self.assertEqual(geometry['coordinates'], [[1., 0.], [0., 0.], [0., 2.], [1., 2.]])
 
@@ -276,7 +333,7 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
             read_line(Sources({'provider': path}), lines['polygon'])
         lines['polygon']['arc_vertices'] = (0, 2)
-        geometry, report = construct_boundary(
+        geometry, report = calculate_boundary(
             {'provider': path},
             line_selections=lines,
             sections=[{'line': 'entry'}, {'line': 'polygon'}, {'line': 'exit'}],
@@ -327,6 +384,101 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'simple open line'):
             _select_vector_line(dict(polygon, coordinates=[ring_with_loop]), dict(selection, arc_vertices=(0, 3)))
 
+    def test_polygon_arc_and_ring_are_checked_on_their_continuous_grid(self):
+        # In signed degrees the first edge would cross the third one.
+        ring = [[179, 0], [-179, 2], [-178, 2], [-178, 0], [-177, 0],
+                [-177, 3], [179, 3], [179, 0]]
+        polygon = dict(type='Polygon', coordinates=[ring])
+        for vertices in (None, (0, 3)):
+            selection = dict(exterior=True)
+            if vertices:
+                selection['arc_vertices'] = vertices
+            line = _select_vector_line(polygon, selection)
+            self.assertEqual(list(map(list, line.coords)), ring[:4] if vertices else ring)
+
+    def test_date_line_polygon_keeps_its_hole_in_the_provider_order(self):
+        shell = [[178, 0], [-178, 0], [-178, 4], [178, 4], [178, 0]]
+        hole = [[-179, 1], [179, 1], [179, 3], [-179, 3], [-179, 1]]
+        for ring in (hole, hole[::-1]):
+            selected = _select_vector_line(
+                dict(type='Polygon', coordinates=[shell, ring]), dict(interior_ring=0))
+            self.assertEqual(list(map(list, selected.coords)), ring)
+
+    def test_basin_groups_meet_on_the_date_line_and_never_at_greenwich(self):
+        path = self.root / 'basins.geojson'
+        rings = [
+            [[179, 0], [180, 0], [180, 1], [179, 1], [179, 0]],
+            [[-180, 0], [-179, 0], [-179, 1], [-180, 1], [-180, 0]],
+            [[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]],
+            [[-1, 1], [1, 1], [1, 2], [-1, 2], [-1, 1]],
+            [[179, 1], [-179, 1], [-179, 2], [179, 2], [179, 1]],
+            [[179, 1], [-180, 1], [-180, 2], [179, 2], [179, 1]],
+        ]
+        path.write_text(json.dumps(dict(type='FeatureCollection', features=[
+            dict(type='Feature', properties={'key': i},
+                 geometry=dict(type='Polygon', coordinates=[ring]))
+            for i, ring in enumerate(rings)
+        ])))
+        def boundary(a, b):
+            selector = dict(source='data', id_field='key', basin_groups=[[a], [b]])
+            return calculate_boundary(
+                {'data': path}, line_selections={'edge': selector},
+                sections=[{'line': 'edge'}], joins=[],
+                start=dict(line='edge', vertex=0), end=dict(line='edge', vertex=1)
+            )[0]['coordinates']
+        for a, b in [(0, 1), (1, 0)]:
+            self.assertEqual(sorted((abs(x), y) for x, y in boundary(a,b)), [(180,0), (180,1)])
+        for a,b in [(2,4), (4,2)]:
+            self.assertEqual(sorted(boundary(a,b)), [[-179,1],[179,1]])
+        # Both basins stay on the eastern side. The provider spells the
+        # same endpoint as +180 and -180 in the two rings.
+        for a, b in [(0, 5), (5, 0)]:
+            self.assertEqual(sorted(boundary(a, b)), [[179, 1], [180, 1]])
+        for a,b in [(2,3), (3,2)]:
+            with self.assertRaisesRegex(ValueError, 'Greenwich'):
+                boundary(a,b)
+
+    def test_basin_inside_a_multipart_basin_hole_shares_only_its_bank(self):
+        detached = [[170, 1], [171, 1], [171, 2], [170, 1]]
+        shell = [[178, 0], [-178, 0], [-178, 4], [178, 4], [178, 0]]
+        hole = [[-179, 1], [179, 1], [179, 3], [-179, 3], [-179, 1]]
+        bank = [[179.5, 1], [-179.5, 1]]
+        inside = bank + [[-179.5, 2], [179.5, 2], bank[0]]
+        shapes = {
+            '0': dict(type='MultiPolygon', coordinates=[[detached], [shell, hole]]),
+            '1': dict(type='Polygon', coordinates=[inside]),
+        }
+        for groups in (([0], [1]), ([1], [0])):
+            line = _shared_basin_edge(shapes, groups)
+            self.assertIn(list(map(list, line.coords)), [bank, bank[::-1]])
+
+    def test_polygon_alignment_must_not_round_a_vertex_onto_another(self):
+        ring = [[179., 0.], [-10.1, 0.], [-10.1, 1.], [179., 1.], [179., 0.]]
+        line = _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
+        self.assertEqual(list(map(list, line.coords)), ring)
+
+        # Neither side of Greenwich can shift without losing a digit.
+        ring = [[10.1, 0], [179, 0], [-10.1, 0], [-10.1, 1], [179, 1], [10.1, 1], [10.1, 0]]
+        for order in (ring, ring[::-1]):
+            line = _select_vector_line(dict(type='Polygon', coordinates=[order]), dict(exterior=True))
+            self.assertEqual(list(map(list, line.coords)), order)
+
+    def test_wide_basins_keep_only_the_original_shared_vertices(self):
+        # The detached part introduces longitudes inside the shared span.
+        # Its temporary subdivisions must not appear in the result.
+        common = [[.1, 0.], [180., 2.], [-.1, 4.]]
+        lower = common + [[-.1, 1.], [180., -1.], [.1, -1.], common[0]]
+        upper = common + [[-.1, 5.], [180., 5.], [.1, 3.], common[0]]
+        for order in (1, -1):
+            detached = [[1, 6], [2, 6], [2, 7], [1, 7], [1, 6]]
+            shapes = {
+                '0': dict(type='MultiPolygon', coordinates=[[lower[::order]], [detached]]),
+                '1': dict(type='Polygon', coordinates=[upper[::order]]),
+            }
+            for groups in (([0], [1]), ([1], [0])):
+                line = _shared_basin_edge(shapes, groups)
+                self.assertIn(list(map(list, line.coords)), [common, common[::-1]])
+
     def test_boundary_joins_the_shared_edge_of_two_basin_groups(self):
         path = self.root / 'basins.geojson'
         shapes = {
@@ -341,10 +493,10 @@ class SourceGeometryTests(unittest.TestCase):
             for feature_id, geometry in shapes.items()
         ]}))
         with patch(
-            'worldatlas.source_imports.watersheds.sources.read_provider_geometries',
+            'worldatlas.source_imports.boundaries.sources.read_provider_geometries',
             wraps=read_provider_geometries,
         ) as read:
-            geometry, report = construct_boundary(
+            geometry, report = calculate_boundary(
                 {'provider': path},
                 line_selections={
                     'edge': {'source': 'provider', 'id_field': 'id',
@@ -355,7 +507,7 @@ class SourceGeometryTests(unittest.TestCase):
                 sections=[{'line': 'edge'}, {'line': 'exit'}],
                 joins=[{'near': (1., 1.7)}],
                 start={'intersection': ('entry', 'edge'), 'near': (1., .2)},
-                end={'point': (2., 1.75)},
+                end={'line': 'exit', 'vertex': 1},
             )
         read.assert_called_once()
         self.assertEqual(report['joins'], [[1., 1.75]])
@@ -393,18 +545,18 @@ class SourceGeometryTests(unittest.TestCase):
             [
                 [[0, 0], [8, 0], [8, 8], [0, 8], [0, 0]],
                 [[1, 1], [2, 1], [2, 2], [1, 2], [1, 1]],
-                [[4, 2], [6, 2], [6, 4], [4, 4], [4, 2]],
+                [[4, 2], [5, 2], [6, 2], [6, 4], [5, 4], [4, 4], [4, 2]],
             ],
         ]}))
         selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
                      'part': 1, 'interior_ring': 1}
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={'shore': selection},
             sections=[{'line': 'shore', 'arc_through': (4., 3.)}],
             joins=[],
-            start={'point': (5., 2.)},
-            end={'point': (5., 4.)},
+            start={'line': 'shore', 'vertex': 1},
+            end={'line': 'shore', 'vertex': 4},
         )
         self.assertEqual(geometry['coordinates'], [[5., 2.], [4., 2.], [4., 4.], [5., 4.]])
         first_ring = read_line(Sources({'provider': path}), dict(selection, interior_ring=0))
@@ -447,23 +599,13 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
             read_line(sources, dict(selector, part=0))
 
-    def test_invalid_source_coordinates_are_rejected(self):
+    def test_invalid_line_coordinates_are_rejected(self):
         path = self.root / 'invalid.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [0, 100]]}}]}))
-        sources = Sources({'provider': path})
-        with self.assertRaisesRegex(ValueError, 'finite WGS84'):
-            read_line(sources, {'source': 'provider', 'geojson_feature': 0})
-
-    def test_geojson_selection_requires_a_line_with_two_points(self):
-        path = self.root / 'provider.geojson'
-        for geometry, error in (
-            ({'type': 'Point', 'coordinates': [0, 0]}, 'must be a line'),
-            ({'type': 'LineString', 'coordinates': [[0, 0]]}, 'at least two selected points'),
-        ):
-            path.write_text(json.dumps({'features': [{'geometry': geometry}]}))
-            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, error):
-                read_line(Sources({'provider': path}), {'source': 'provider', 'geojson_feature': 0})
+        selection = dict(source='provider', id_field='@fid', source_feature_id=0)
+        for points in ([[0, 0], [0, 100]], [[0, 0]]):
+            path.write_text(json.dumps(line_collection(points)))
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                read_line(Sources({'provider': path}), selection)
 
     def test_standalone_vector_source_alias_resolves_to_the_local_path(self):
         path = self.root / 'basins.shp'
@@ -482,8 +624,6 @@ class SourceGeometryTests(unittest.TestCase):
                         '<member type="way" ref="20" role="main_stream"/></relation></osm>')
         sources = Sources({'river': path})
         self.assertEqual(sources.resolve_recipe_point({'source': 'river', 'node': 1}, {}), (1., 0.))
-        with self.assertRaisesRegex(ValueError, 'unknown source point selection'):
-            sources.resolve_recipe_point({}, {})
         self.assertEqual(list(read_line(sources, {'source': 'river', 'way': 10}).coords),
                          [(1., 0.), (2., 0.)])
         selection = {'source': 'river', 'relation': 30, 'role': 'main_stream'}
@@ -493,12 +633,20 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'disconnected or closed'):
             sources.join_river_relation_ways(dict(selection, relation=40))
 
+    def test_invalid_node_id_fails_before_reading_a_boundary_source(self):
+        for name in ('river.osm', 'river.pbf', 'river.zip'):
+            sources = Sources({'river': self.root / name})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'positive'):
+                sources.resolve_recipe_point({'source': 'river', 'node': '07'}, {})
+
     def test_pbf_point_selection_includes_isolated_nodes_without_loading_ways(self):
         path = self.root / 'provider.osm.pbf'
         with osmium.SimpleWriter(str(path)) as writer:
             writer.add_node(osmium.osm.mutable.Node(id=42, location=(44., 43.), version=2))
             writer.add_node(osmium.osm.mutable.Node(id=99, location=(45., 44.), version=1))
             writer.add_node(osmium.osm.mutable.Node(id=101, location=(45., 91.), version=1))
+        # Keep the provider's suffix even when it is uppercase.
+        path = path.rename(path.with_suffix('.PBF'))
         sources = Sources({'provider': path})
         specification = {'source': 'provider', 'node': 42}
         self.assertEqual(sources.resolve_recipe_point(specification, {}), (44., 43.))

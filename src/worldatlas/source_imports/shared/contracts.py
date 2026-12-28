@@ -20,20 +20,18 @@ from typing import (
     Any,
     NotRequired,
     Required,
-    TypedDict,
     Union,
     cast,
     get_args,
     get_origin,
     get_type_hints,
-    is_typeddict,
 )
 
 from psycopg.sql import quote
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core.core_schema import DictSchema, TypedDictSchema
-from typing_extensions import TypeForm
+from typing_extensions import TypedDict, TypeForm, is_typeddict
 
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NONBLANK_PATTERN
@@ -160,8 +158,8 @@ def recipe_schema(
 def source_paths(annotation: TypeForm[object], path: str = "$") -> list[str]:
     """Return the PostgreSQL JSON paths to values declared as ``SourceId``.
 
-    For example, ``list[SourceId]`` at ``$."way_source_ids"`` yields
-    ``$."way_source_ids"[*]``. PostgreSQL uses those paths to extract IDs
+    For example, ``list[SourceId]`` at ``$."source_ids"`` yields
+    ``$."source_ids"[*]``. PostgreSQL uses those paths to extract IDs
     from the actual JSON arguments. The type marker controls extraction
     even when the field has a name like ``source_id``.
 

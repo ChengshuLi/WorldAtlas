@@ -39,13 +39,13 @@ JOIN atlas.construction_records AS c ON c.id = f.construction_id
 WHERE f.id = 'FEATURE_ID';
 ```
 
-After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) validates and saves the batch in one transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
+After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
 
 ## How it works
 
 The [import registry](run_import.py) maps each method to a typed constructor. Imports and builds share [verified downloads](../source_assets/README.md) and [GeoJSON validation](../geodesy/README.md#validate-geojson).
 
-Each feature links to its producing recipe by `construction_id`. A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
+Each feature links to its producing recipe by `construction_id`. For assembled boundaries, the importer also saves [section measurements](../../../database/README.md#source-features) so the review viewer can display individual sections without reconstructing the boundary. A build [freezes the selected features, recipes and raw catalog records](../map_build/inputs/README.md) together.
 
 ### Argument validation
 
@@ -63,13 +63,9 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 
 | Method | Package | Purpose | Requires `--cache-dir` |
 | --- | --- | --- | --- |
-| `selected_vector_features` | [`vector/`](vector/README.md) | Select features from a provider’s vector dataset. | Yes |
-| `selected_osm_features` | [`osm/`](osm/README.md) | Select features from an archived OpenStreetMap extract. | Yes |
-| `osm_way_chain` | [`osm/`](osm/README.md) | Join archived OpenStreetMap ways into a boundary. | Yes |
-| `s130_areas` | [`iho/`](iho/README.md) | Import complete IHO S-130 sea areas. | Yes |
-| `watershed_boundary` | [`watersheds/`](watersheds/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
-| `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |
-| `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Import reviewed coordinates stored in the recipe. | No |
+| `selected_vector_features` | [`vector/`](vector/README.md) | Select vector features, including OpenStreetMap nodes and [IHO S-130 sea areas](vector/README.md#iho-s-130-sea-areas). | Yes |
+| `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from OpenStreetMap ways and river relations, other mapped lines, contours, drainage divides and flow paths. | Yes |
+| `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Save reviewed points, figure traces and polygons without changing their vertices. | No |
 
 Tests live beside their code. `test_run_import.py` checks dispatch. The tests in `shared/` cover generated SQL and database constraints, mixed file acquisition, and atomic feature saves. `worldatlas.source_assets.test_source_assets` checks the raw-file cache. Package READMEs describe their construction tests.
 

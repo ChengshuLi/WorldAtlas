@@ -16,28 +16,20 @@ import psycopg
 
 from worldatlas.shared.database import connect_neon, neon_connection_url
 from worldatlas.shared.files import JSONValue
-from worldatlas.source_imports.iho.areas import s130_areas
-from worldatlas.source_imports.interpreted.geometry import interpreted_geometry
-from worldatlas.source_imports.osm.features import selected_osm_features
-from worldatlas.source_imports.osm.ways import osm_way_chain
-from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.storage import FeatureResult, LineResult
-from worldatlas.source_imports.traces.geodesic import geodesic_trace
-from worldatlas.source_imports.vector.features import selected_vector_features
-from worldatlas.source_imports.watersheds.build_boundary import (
-    WatershedResult,
-    watershed_boundary,
+from worldatlas.source_imports.boundaries.boundary_import import (
+    BoundaryResult,
+    assembled_boundary,
 )
+from worldatlas.source_imports.interpreted.geometry import interpreted_geometry
+from worldatlas.source_imports.shared.runtime import Runtime
+from worldatlas.source_imports.shared.storage import FeatureResult
+from worldatlas.source_imports.vector.features import selected_vector_features
 
 IMPORTERS = {
     constructor.__name__: constructor
     for constructor in (
-        geodesic_trace,
-        osm_way_chain,
-        watershed_boundary,
+        assembled_boundary,
         selected_vector_features,
-        selected_osm_features,
-        s130_areas,
         interpreted_geometry,
     )
 }
@@ -72,7 +64,7 @@ def run_import(
     recipe_id: str,
     *,
     cache_dir: Path | None = None,
-) -> FeatureResult | LineResult | WatershedResult:
+) -> FeatureResult | BoundaryResult:
     """Run a construction validated when it was saved in Neon.
 
     Pass the saved keyword arguments and a separate ``Runtime`` object
@@ -96,7 +88,7 @@ def run_import(
     if importer is None:
         raise ValueError(f"unsupported source construction method: {method!r}")
     # The database has checked these keyword arguments against this method.
-    invoke = cast(Callable[..., FeatureResult | LineResult | WatershedResult], importer)
+    invoke = cast(Callable[..., FeatureResult | BoundaryResult], importer)
     return invoke(
         Runtime(
             connect=connect,

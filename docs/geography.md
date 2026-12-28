@@ -31,7 +31,8 @@ For a parent with land, use these four stages in order. Skip stages with no elig
 
 1. **Establish regions and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
-   - **Assigning whole islands only.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
+   - **Separating island groups.** When a documented boundary separates groups of whole islands, use `divide_area` with `unit=component`. Check [how the rule assigns islands crossed by the boundary](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments). Set `unassigned_only=true` to preserve earlier mainland and anchor assignments. Use a [boundary envelope](../src/worldatlas/map_build/division/README.md#boundary-envelopes) only when the line’s own extent covers the intended islands. Compare with `nearest_land` and inspect islands along all four edges. Never extend a line just to enlarge its scope.
+   - **Assigning anchors without a boundary.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
 
 2. **Assign remaining islands with `nearest_land`.** For each dry component, [find the nearest eligible shore](../src/worldatlas/map_build/land/README.md#how-it-works) using the whole component. Only its unassigned cells go to that shore’s owner. Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
 
@@ -97,9 +98,9 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Build with production methods
 
-1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. For a [figure trace](../src/worldatlas/source_imports/traces/README.md), verify the control points against the published figure.
+1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry`. For a [figure trace](../src/worldatlas/source_imports/interpreted/README.md#figure-traces), verify the control points against the published figure.
 
-2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/watersheds/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
+2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/boundaries/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
 
 3. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
 
@@ -143,7 +144,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 
 ### What the division viewer should show
 
-1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/traces/README.md) separately from connectors between segments.
+1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/interpreted/README.md#figure-traces) separately from connectors between segments.
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
 3. **Water.** Show each named basin, its source and the remaining-water rule where applicable. For water-only parents, review the actual dividing lines or assigned extents.
 

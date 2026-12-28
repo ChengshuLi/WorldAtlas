@@ -286,7 +286,6 @@ class WaterBatch:
             'binding_sha256': hashlib.sha256(
                 Path(__file__).read_bytes() + Path(geometry_io.__file__).read_bytes()
             ).hexdigest(),
-            'gdal': gdal.VersionInfo(),
         }
         self.timings = {'parse_validate_index_seconds': 0.0, 'tile_burn_seconds': 0.0}
 

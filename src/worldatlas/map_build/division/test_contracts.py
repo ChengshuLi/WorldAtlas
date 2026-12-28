@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from shapely.geometry import box, shape
+
 from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.database_contracts import main as generate_database_contracts
 from worldatlas.map_build.test_support import selection
@@ -46,6 +48,35 @@ class PhysicalEligibility(unittest.TestCase):
         self.geo["rules"].append(self.rule)
         self.geo["rule_targets"].append(self.target)
         self.geo["features"].append(dict(id="inside", geometry={"type": "Point"}))
+
+    def test_envelope_only_expands_the_linked_boundary(self):
+        self.rule["operation"] = "divide_area"
+        self.target["label_point_id"] = "inside"
+        for name, points in (
+            ("canal", [[2, 3], [4, 5], [3, 7]]),
+            ("other", [[8, 9], [9, 10]]),
+        ):
+            self.geo["features"].append(
+                dict(id=name, geometry=dict(type="LineString", coordinates=points))
+            )
+        links = self.geo["rule_features"]
+        links.extend(
+            [
+                dict(self.link, role="scope_envelope", feature_id="canal"),
+                dict(self.link, role="boundary_line", feature_id="other"),
+            ]
+        )
+        with self.assertRaisesRegex(ValueError, "must also be a boundary_line"):
+            RuleIndex(self.geo).compile(0)
+        links.append(dict(self.link, role="boundary_line", feature_id="canal"))
+        for order in (links, links[::-1]):
+            self.geo["rule_features"] = order
+            features = RuleIndex(self.geo).compile(0).rules[0]["features"]
+            self.assertEqual(set(features), {"scope_area", "boundary_line"})
+            self.assertEqual(len(features["boundary_line"]), 2)
+            (area,) = features["scope_area"]
+            self.assertEqual(area["id"], "canal")
+            self.assertTrue(shape(area["geometry"]).equals(box(2, 3, 4, 7)))
 
     def test_missing_parent_and_parent_without_rules_fail(self):
         index = RuleIndex(self.geo)

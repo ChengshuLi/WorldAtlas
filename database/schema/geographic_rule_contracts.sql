@@ -8,6 +8,7 @@ RETURNS text[] LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
     WHEN 'reference_landmass' THEN ARRAY['Point']
     WHEN 'scope_area' THEN ARRAY['MultiPolygon', 'Polygon']
     WHEN 'scope_component' THEN ARRAY['Point']
+    WHEN 'scope_envelope' THEN ARRAY['LineString']
     WHEN 'scope_landmass' THEN ARRAY['Point']
   END;
 $$;

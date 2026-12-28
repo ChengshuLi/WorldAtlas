@@ -1,17 +1,19 @@
 """Exercise lake outlet selection, network direction and terrain masks."""
 
 import json
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import unittest
 
 import numpy as np
+from pyproj import Transformer
 from shapely.geometry import LineString, Polygon, box, mapping
 
+from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds.lakes import (
-    read_lake_destinations, seed_lake_outlets,
+    read_lake_destinations,
+    seed_lake_outlets,
 )
-from worldatlas.source_imports.watersheds.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
@@ -60,6 +62,94 @@ class LakeTests(unittest.TestCase):
             self.read([self.outflow], {})
         with self.assertRaisesRegex(ValueError, 'known drainage'):
             self.read([self.outflow], {'8': [1], '9': [1]})
+
+    def test_lake_outlet_can_start_on_either_copy_of_the_same_shore(self):
+        for sign in (-1, 1):
+            edge = sign * 180
+            self.lake = box(sign * 179, 0, edge, 1)
+            bounds = self.lake.bounds
+            for x in (edge, -edge):
+                exit_way = [(x, .5), (-sign * 179, .5)]
+                self.assertEqual(
+                    self.read([exit_way], {'8': [1]}, bounds=bounds),
+                    {8: [self.lake]},
+                )
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([exit_way], {'8': [1]}, reverse=[1], bounds=bounds)
+
+    def test_opposite_shore_sign_preserves_outlet_direction_and_water_cells(self):
+        for sign in (-1, 1):
+            with self.subTest(sign=sign):
+                self.lake = box(sign * 179.5, 0, -sign * 180, 1)
+                left = 179. if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((2, 4)), (left, .25, 0, 1, 0, -.5), 'EPSG:4326')
+                shore = (sign * 179.5, .5)
+                bounds = grid.geographic_bounds()
+                lakes = self.read([[shore, (sign * 178, .5)]], {'8': [1]}, bounds=bounds)
+                seeds = {8: np.zeros((2, 4), bool)}
+                seed_lake_outlets(grid, lakes, seeds, None)
+                expected = [False, False, True, True][::sign]
+                np.testing.assert_array_equal(seeds[8], [expected, expected])
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([[shore, (sign * 179.75, .5)]], {'8': [1]}, bounds=bounds)
+
+    def test_crossing_lake_aligns_island_before_validation_and_crop_selection(self):
+        # On the raw plane the island appears outside the enclosing shoreline.
+        self.lake = Polygon(box(-179, 0, 179, 1).exterior,
+                            [box(-179.8, .1, -179.2, .9).exterior])
+        grid = TerrainGrid(np.zeros((1, 5)), (-180., .2, 0, .6, 0, -.2), 'EPSG:4326')
+        lakes = self.read([[(179, .5), (178, .5)]], {'8': [1]}, bounds=grid.geographic_bounds())
+        seeds = {8: np.zeros((1, 5), bool)}
+        seed_lake_outlets(grid, lakes, seeds, None)
+        self.assertTrue(seeds[8][0, 0])
+        self.assertFalse(seeds[8][0, 2])
+        self.assertTrue(seeds[8][0, 4])
+
+    def test_crossing_lake_is_drawn_once_per_distinct_grid_position(self):
+        self.lake = box(-179.98, .98, 179.98, 1.02)
+        x, y = Transformer.from_crs(4326, 3832, always_xy=True).transform(180, 1)
+        local = TerrainGrid(
+            np.zeros((12, 12)), (x - 6000, 1000, 0, y + 6000, 0, -1000), 'EPSG:3832'
+        )
+        lakes = self.read(
+            [[(179.98, 1), (179.97, 1)]], {'8': [1]}, bounds=local.geographic_bounds()
+        )
+        # Both shore queries land on the same pixels in this Pacific crop.
+        self.assertEqual(len(local.pixel_geometries(lakes[8])), 1)
+        seeds = {8: np.zeros((12, 12), bool)}
+        seed_lake_outlets(local, lakes, seeds, None)
+        self.assertTrue(seeds[8][:, 5:7].any(axis=0).all())
+
+        # A full-width grid needs the two parts at opposite ends of the map.
+        world = TerrainGrid(np.zeros((1, 360)), (-180, 1, 0, 1.5, 0, -1), 'EPSG:4326')
+        self.assertEqual(len(world.pixel_geometries(lakes[8])), 2)
+        seeds = {8: np.zeros((1, 360), bool)}
+        seed_lake_outlets(world, lakes, seeds, None)
+        np.testing.assert_array_equal(np.flatnonzero(seeds[8]), [0, 359])
+
+    def test_wide_lake_keeps_exact_outlet_even_outside_the_selected_crop(self):
+        x = -100.1
+        self.lake = box(x, 0, 179, 1)
+        for shore, bounds in ((x, (-101, 0, -100, 1)), (179, (179, 0, 180, 1))):
+            with self.subTest(shore=shore):
+                lakes = self.read([[(x, .5), (x + .5, .5)]], {'8': [1]}, bounds=bounds)
+                self.assertEqual(len(lakes[8]), 1)
+                self.assertIn((shore, 0), lakes[8][0].exterior.coords)
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([[(x + .01, .5), (x + .5, .5)]], {'8': [1]}, bounds=bounds)
+
+    def test_an_invalid_lake_still_fails_after_alignment(self):
+        self.lake = Polygon([(179, 0), (-180, 1), (179, 1), (-180, 0)])
+        with self.assertRaisesRegex(ValueError, 'valid geometry'):
+            self.read([self.outflow], {'8': [1]}, bounds=(179, 0, 180, 1))
+
+    def test_date_line_contact_does_not_paint_lake_area_across_the_edge(self):
+        grid = TerrainGrid(np.zeros((2, 2)), (-180., .5, 0., 1., 0., -.5), 'EPSG:4326')
+        lakes = {8: [box(179.5, 0, 180, 1)], 9: [box(-180, 0, -179.5, 1)]}
+        seeds = {group: np.zeros(grid.elevation.shape, bool) for group in lakes}
+        seed_lake_outlets(grid, lakes, seeds, None)
+        self.assertFalse(seeds[8].any())
+        np.testing.assert_array_equal(seeds[9], [[True, False], [True, False]])
 
     def test_two_outlets_require_one_destination(self):
         ways = [self.outflow, [(1.2, 4), (0, 4)]]

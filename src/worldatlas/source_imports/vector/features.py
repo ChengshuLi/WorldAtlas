@@ -1,6 +1,7 @@
 """Read selected vector features from pinned provider files."""
 
 import json
+import re
 import time
 from collections.abc import Iterable, Set
 from pathlib import Path
@@ -19,7 +20,7 @@ from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
+from worldatlas.source_imports.shared.recipe_types import SourceId, integer_id_pattern
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources, gdal_dataset_path
 from worldatlas.source_imports.shared.storage import (
@@ -27,8 +28,13 @@ from worldatlas.source_imports.shared.storage import (
     FeatureResult,
     feature_result,
     save_features,
+    validate_features,
 )
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
+from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
+from worldatlas.source_imports.vector.s130 import read_s130_geometries
+
+_NATIVE_FID = re.compile(integer_id_pattern(signed=True))
 
 
 class PolygonInteriorPoint(TypedDict, closed=True):
@@ -45,12 +51,25 @@ class EnclosedLandPoint(TypedDict, closed=True):
     land_containing: tuple[float, float]
 
 
-class VectorSelection(FeatureIdentity):
+class UnionInteriorPoint(TypedDict, closed=True):
+    """Label the combined area of several provider polygons."""
+
+    feature_id: NonEmptyText
+    interior_point_of: Annotated[list[NonEmptyText | int], Field(min_length=2)]
+
+
+class VectorSelection(TypedDict, closed=True):
     """Select a provider geometry and optionally refine it or derive a point."""
 
+    feature_id: NonEmptyText
+    source_feature_id: NonEmptyText | int
+    expected_tags: NotRequired[dict[str, str]]
     polygon_containing: NotRequired[tuple[float, float]]
     fill_holes: NotRequired[bool]
     interior_point: NotRequired[PolygonInteriorPoint]
+
+
+type Selection = VectorSelection | EnclosedLandPoint | UnionInteriorPoint
 
 
 def native_geojson_geometry(
@@ -131,11 +150,11 @@ def _polygon_interior_point(
     return _interior_point(polygon)
 
 
-def _interior_point(polygon: Polygon) -> dict[str, Any]:
+def _interior_point(polygon: BaseGeometry) -> dict[str, Any]:
     """Return a verified GeoJSON label inside the polygon.
 
     Args:
-        polygon: Selected land or source polygon, including its holes.
+        polygon: Selected polygon or multipolygon, including its holes.
 
     Returns:
         A point strictly inside the polygon.
@@ -158,31 +177,40 @@ def _fill_holes(shape: BaseGeometry) -> BaseGeometry:
     return union_all([Polygon(part.exterior) for part in get_parts(shape)])
 
 
-def _enclosed_land_point(
-    selection: EnclosedLandPoint, geometries: dict[str, dict[str, Any]]
-) -> dict[str, Any]:
-    """Label one bounded dry area in the union of the selected water records.
+def _polygon_union(
+    ids: Set[str], geometries: dict[str, dict[str, Any]]
+) -> BaseGeometry:
+    """Combine the selected areas in stable provider ID order.
 
     Args:
-        selection: Water feature IDs and a longitude, latitude hint.
-        geometries: Original provider records indexed by string ID.
+        ids: Polygon IDs from a single source layer.
+        geometries: Provider geometries indexed by string ID.
+
+    Returns:
+        The union of the selected polygons, including any remaining holes.
+    """
+    areas = [validate_geometry(geometries[key]) for key in sorted(ids)]
+    if not all(isinstance(area, (Polygon, MultiPolygon)) for area in areas):
+        raise ValueError("an area union requires polygon sources")
+    return union_all(areas)
+
+
+def _enclosed_land_point(
+    merged: BaseGeometry, land_containing: tuple[float, float]
+) -> dict[str, Any]:
+    """Label one bounded dry area inside the selected water.
+
+    Args:
+        merged: Union of the water polygons.
+        land_containing: Longitude and latitude inside the intended land.
 
     Returns:
         A point computed from the enclosed polygon, independent of the hint.
 
     Raises:
-        ValueError: The sources are not polygons or the hint is outside land.
+        ValueError: The hint is outside enclosed land.
     """
-    hint = validate_geometry(
-        {"type": "Point", "coordinates": selection["land_containing"]}
-    )
-    water = [
-        validate_geometry(geometries[key])
-        for key in sorted(set(map(str, selection["enclosed_by"])))
-    ]
-    if not all(isinstance(g, (Polygon, MultiPolygon)) for g in water):
-        raise ValueError("enclosed_by requires polygon water sources")
-    merged = union_all(water)
+    hint = validate_geometry({"type": "Point", "coordinates": land_containing})
     # Filling adds only enclosed land. Subtract all water again to keep
     # lakes inside the island out of the label calculation.
     enclosed = _fill_holes(merged).difference(merged)
@@ -242,7 +270,7 @@ def read_provider_geometries(
 
     Args:
         path: Verified local vector dataset or archive.
-        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        id_field: Provider attribute, native ``@fid`` or IHO ``@s130_mrn``.
         source_feature_ids: Provider IDs to read.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -255,6 +283,10 @@ def read_provider_geometries(
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
     provider_ids = dict.fromkeys(map(str, source_feature_ids)).keys()
+    if id_field == "@s130_mrn":
+        if member is None or layer is not None:
+            raise ValueError("S-130 requires a GML archive member and no layer")
+        return read_s130_geometries(path, member, provider_ids)
     if Path(path).suffix.lower() == ".parquet":
         if member is not None or layer is not None or id_field == "@fid":
             raise ValueError(
@@ -315,6 +347,8 @@ def _read_gdal_geometries(
     if source_layer is None:
         raise ValueError("selected vector layer is missing")
     if id_field == "@fid":
+        if not all(map(_NATIVE_FID.fullmatch, provider_ids)):
+            raise ValueError("@fid requires an integer in canonical decimal form")
         fids = {key: int(key) for key in provider_ids}
     else:
         if source_layer.GetLayerDefn().GetFieldIndex(id_field) < 0:
@@ -324,8 +358,8 @@ def _read_gdal_geometries(
         source_layer.SetIgnoredFields(["OGR_GEOMETRY"])
         fids = {}
         for row in source_layer:
-            key = str(row.GetField(id_field))
-            if key in provider_ids:
+            value = row.GetField(id_field)
+            if value is not None and (key := str(value)) in provider_ids:
                 if key in fids:
                     raise ValueError("selected provider feature is duplicated")
                 fids[key] = row.GetFID()
@@ -398,24 +432,26 @@ def _select_geometry(
         value: Original provider geometry.
 
     Returns:
-        Validated output geometry.
+        Original geometry or the requested polygon or point.
     """
+    fill_holes = selection.get("fill_holes", False)
     if "interior_point" in selection:
-        if "polygon_containing" in selection or selection.get("fill_holes", False):
+        if "polygon_containing" in selection or fill_holes:
             raise ValueError(
                 "interior_point cannot be combined with polygon_containing or fill_holes"
             )
         return _polygon_interior_point(value, selection["interior_point"].get("part"))
+    if "polygon_containing" not in selection and not fill_holes:
+        return value
     shape = validate_geometry(value)
     # Test containment against the original holes before filling any of them.
     if "polygon_containing" in selection:
         part, shape = polygon_containing(value, shape, selection["polygon_containing"])
         value = dict(part)
-    if selection.get("fill_holes", False):
+    if fill_holes:
         if not isinstance(shape, (Polygon, MultiPolygon)):
             raise ValueError("fill_holes requires a polygon source")
-        value = json.loads(to_geojson(_fill_holes(shape)))
-        validate_geometry(value)
+        return json.loads(to_geojson(_fill_holes(shape)))
     return value
 
 
@@ -423,7 +459,7 @@ def read_features(
     path: Path | str,
     *,
     id_field: str,
-    selections: list[VectorSelection | EnclosedLandPoint],
+    selections: list[Selection],
     member: str | None = None,
     layer: str | None = None,
 ) -> list[Feature]:
@@ -431,7 +467,7 @@ def read_features(
 
     Args:
         path: Verified local vector dataset or archive.
-        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        id_field: Provider attribute, native ``@fid`` or IHO ``@s130_mrn``.
         selections: Output feature IDs paired with provider records and options.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -442,39 +478,81 @@ def read_features(
     Raises:
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
-    identifiers = {item["feature_id"] for item in selections}
-    # A source record can be saved under several IDs. Each output ID is unique.
-    if not selections or len(identifiers) != len(selections):
-        raise ValueError("output feature selections must be unique")
-    geometries = read_provider_geometries(
-        path,
-        id_field=id_field,
-        source_feature_ids=(
-            key
-            for item in selections
-            for key in (
-                item["enclosed_by"]
-                if "enclosed_by" in item
-                else [item["source_feature_id"]]
-            )
-        ),
-        member=member,
-        layer=layer,
-    )
+    features = _select_features(path, id_field, selections, member, layer)
+    validate_features(features)
+    return features
+
+
+def _select_features(
+    path: Path | str,
+    id_field: str,
+    selections: list[Selection],
+    member: str | None,
+    layer: str | None,
+) -> list[Feature]:
+    """Construct the batch shared by previews and imports.
+
+    Check inputs before geometry operations. The preview or save step validates
+    the final batch, including geometries passed through unchanged.
+
+    Args:
+        path: Local dataset or archive.
+        id_field: Provider ID attribute.
+        selections: Records and operations requested by the recipe.
+        member: Archive member, if specified.
+        layer: Dataset layer, if specified.
+
+    Returns:
+        Constructed features in selection order.
+    """
+    # Read the source in one batch, then build the outputs in recipe order.
+    source_feature_ids: list[str | int] = []
+    for item in selections:
+        if "enclosed_by" in item:
+            source_feature_ids.extend(item["enclosed_by"])
+        elif "interior_point_of" in item:
+            source_feature_ids.extend(item["interior_point_of"])
+        else:
+            source_feature_ids.append(item["source_feature_id"])
+    if Path(path).suffix.lower() in {".osm", ".pbf"}:
+        if id_field != "osm_id" or member is not None or layer is not None:
+            raise ValueError("raw OSM nodes require osm_id and a standalone file")
+        nodes = read_osm_nodes(path, set(map(str, source_feature_ids)))
+        geometries = {
+            key: {"type": "Point", "coordinates": list(node.position)}
+            for key, node in nodes.items()
+        }
+    else:
+        nodes = {}
+        geometries = read_provider_geometries(
+            path,
+            id_field=id_field,
+            source_feature_ids=source_feature_ids,
+            member=member,
+            layer=layer,
+        )
     result = []
     for selection in selections:
         if "enclosed_by" in selection:
-            value = _enclosed_land_point(selection, geometries)
+            ids = set(map(str, selection["enclosed_by"]))
+            water = _polygon_union(ids, geometries)
+            value = _enclosed_land_point(water, selection["land_containing"])
+        elif "interior_point_of" in selection:
+            ids = set(map(str, selection["interior_point_of"]))
+            if len(ids) < 2:
+                raise ValueError(
+                    "interior_point_of needs at least two distinct polygons"
+                )
+            value = _interior_point(_polygon_union(ids, geometries))
         else:
-            value = _select_geometry(
-                selection, geometries[str(selection["source_feature_id"])]
-            )
-        result.append(
-            {
-                "feature_id": selection["feature_id"],
-                "geometry": value,
-            }
-        )
+            key = str(selection["source_feature_id"])
+            if "expected_tags" in selection:
+                if key not in nodes:
+                    raise ValueError("expected_tags requires raw OSM nodes")
+                if selection["expected_tags"].items() - nodes[key].tags.items():
+                    raise ValueError(f"selected OSM node {key} has different tags")
+            value = _select_geometry(selection, geometries[key])
+        result.append({"feature_id": selection["feature_id"], "geometry": value})
     return result
 
 
@@ -483,7 +561,7 @@ def selected_vector_features(
     *,
     source_id: SourceId,
     id_field: NonEmptyText,
-    selections: list[VectorSelection | EnclosedLandPoint],
+    selections: list[Selection],
     member: NonEmptyText | None = None,
     layer: NonEmptyText | None = None,
 ) -> FeatureResult:
@@ -492,7 +570,7 @@ def selected_vector_features(
     Args:
         runtime: Import resources and saved recipe snapshot.
         source_id: Catalog ID of the vector source.
-        id_field: Provider ID attribute or ``@fid``.
+        id_field: Provider attribute, ``osm_id``, ``@fid`` or ``@s130_mrn``.
         selections: Provider features and their output IDs and options.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -502,9 +580,7 @@ def selected_vector_features(
     """
     started, timing = time.monotonic(), {}
     (path,) = acquire_sources(runtime, [source_id], timing=timing)
-    features = read_features(
-        path, id_field=id_field, selections=selections, member=member, layer=layer
-    )
+    features = _select_features(path, id_field, selections, member, layer)
     feature_ids = save_features(runtime, features)
     return feature_result(
         feature_ids,

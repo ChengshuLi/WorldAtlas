@@ -6,7 +6,8 @@ import os
 import uuid
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import TypedDict
+
+from typing_extensions import TypedDict
 
 from worldatlas.shared.files import JSONValue, compact_json_bytes, write_bytes_atomic
 

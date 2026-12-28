@@ -1,10 +1,14 @@
 """Describe the geographic records and source catalog saved with a map build."""
 
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Annotated, Literal, NotRequired
 
 from pydantic import Field, JsonValue
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
+
+if TYPE_CHECKING:
+    from worldatlas.source_imports.boundaries.sections import SectionBreaks
 
 type PhysicalClass = Literal["land", "water"]
 type EligibleClass = Literal["land", "water", "mixed"]
@@ -20,6 +24,7 @@ type RuleOperation = Literal[
 type RuleFeatureRole = Literal[
     "boundary_line",
     "scope_area",
+    "scope_envelope",
     "scope_component",
     "scope_landmass",
     "reference_component",
@@ -96,9 +101,10 @@ class FeatureReference(TypedDict):
 
 
 class GeographicFeature(FeatureReference):
-    """Hold an imported feature and its exact WGS84 GeoJSON geometry."""
+    """Hold imported geometry and any boundary section measurements."""
 
     geometry: GeoJSONGeometry
+    section_breaks: NotRequired["SectionBreaks"]
 
 
 class SourceReference(TypedDict):

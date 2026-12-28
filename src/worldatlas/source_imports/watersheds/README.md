@@ -1,94 +1,8 @@
-# Watershed boundaries
+# Calculate watershed sections
 
-Use `watershed_boundary` to construct one boundary from published lines, contours, terrain divides, flow paths or a combination. A source line can also locate an endpoint without contributing a section. A vector-only route needs no elevation or drainage inputs.
-
-## Use
-
-Find and run the `watershed_boundary` recipe using the [common import command](../README.md#run-one-construction).
-
-The importer checks joins and applicable river crossings before saving the line. The result reports source verification, calculation and database-write times, with R2 transfer time separate from local verification.
+[Boundary recipes](../boundaries/README.md#construction-settings) use `terrains` and `drainage` to calculate divides and stream-head paths. The assembler can combine those sections with published lines in the same recipe. A route made entirely of published lines can omit both settings.
 
 ## How it works
-
-### Construction settings
-
-Set the record's method to `watershed_boundary`. Put the geographic reasoning and supporting measurements in its `basis` column. The construction arguments specify inputs to the calculation and catalog links for supporting evidence.
-
-| Argument | What to supply |
-| --- | --- |
-| `feature_id` | Output ID in `atlas.source_features`. |
-| `sources` | Local aliases mapped to catalog IDs for files the calculation reads. |
-| `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
-| `sections` | Ordered lines, terrain divides, flow paths or [approved geodesic connectors](#connectors). All named lines use the same section and join settings, including grouped basin edges and contours. |
-| `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
-| `start`, `end` | Select a source vertex, OSM node, intersection or divide corner. See [endpoints](#endpoints) for replay of saved `point` coordinates. |
-| `terrains` (optional) | Elevation files, height conversion, crop domains, drainage definition and pairs of groups to separate. |
-| `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
-| `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
-
-A join hint chooses an actual intersection. It cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
-
-### Source lines and vertices
-
-When selecting an OSM river relation, give its relation ID and the member role, such as `main_stream`. The reader joins the ways at shared OSM nodes and starts the coordinate list at the endpoint with the lower node ID. To end the actual boundary at a particular OSM point, use a selector like `{"source": "river", "node": 241464871}`. The boundary assembler puts the selected section in order from its first join to its last join or endpoint.
-
-For a vector feature, use `{"source": "ranges", "id_field": "Name", "source_feature_id": "Main Range"}`. Follow the [vector selection rules](../vector/README.md#vector-selections) for `id_field`, `member` and `layer`. The reader uses WGS84 longitude and latitude and drops heights and measures. Use `part` for the zero-based provider component of a multipart feature.
-
-Set `exterior: true` to follow the outside ring of the selected polygon. To follow one hole, set `interior_ring` instead. For example, `"interior_ring": 0` selects the first hole in provider order. The exterior is excluded from that count. For a multipolygon, the ring index applies to the polygon selected by `part`.
-
-Add `"arc_vertices": [2, 4]` to either ring selector to copy vertices 2, 3 and 4 as a line. Indices are zero-based and inclusive. If the first index is higher, the selection wraps through vertex 0. The repeated closing coordinate has no separate index. The importer checks that the extracted arc is a simple open line, even if the original polygon crosses itself elsewhere. Whole-ring selections still require a valid polygon. Use the arc as a normal source line in `sections`.
-
-Use `{"line": "ridge", "vertex": 3}` to select the fourth vertex of a named line or polygon ring before clipping. The name comes from `lines`. The line may supply only the endpoint and have no entry in `sections`.
-
-Use `{"line": "rim", "arc_through": [87.5, 27.2]}` in `sections` to choose which side of a closed line to follow. The line is cut at the section's start and end. The hint selects the arc it is closest to, and the arc keeps its source vertices between those endpoints. Without a hint, the assembler takes the section between the two positions in the provider's stored vertex order.
-
-To follow a published drainage divide across several basins, put the provider IDs for each side in `basin_groups` on a named line selector.
-
-```json
-{"divide": {"source": "basins", "member": "basins.shp",
-            "id_field": "HYBAS_ID", "basin_groups": [[41, 42], [99]]}}
-```
-
-Each group selects whole polygons from the same vector layer. The importer merges the polygons within each group and takes the line they share. The groups must have no overlapping area and share one continuous, unbranched line.
-
-### Elevation and depth contours
-
-To trace a DEM contour, add a named selector to `lines`.
-
-```json
-{"rim": {"contour": {
-  "rasters": ["dem"],
-  "bounds": [71.22, 33.85, 72.81, 34.60],
-  "elevation_m": 550,
-  "near": [71.7, 34.3],
-  "smoothing_sigma_cells": 3.24
-}}}
-```
-
-List the names of the elevation files from `sources` in `rasters`. The files must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system.
-
-For an elevation or depth contour across the date line, give the west and east limits in signed degrees, for example `"bounds": [174, -54, -174, -46]`. This selects 174°E through 180° to 174°W. Supply aligned WGS84 raster coverage on both sides. The importer joins the native columns before smoothing and tracing. Keep `near` and join hints in signed WGS84 coordinates. This applies only to contours. Drainage domains still require increasing bounds.
-
-For WGS84 area rasters with a global grid declared in NetCDF metadata, the reader uses that origin and spacing even for a single tile. It checks both edges of each axis before accepting a rounding difference. Tiles without a declaration must align exactly.
-
-### Ocean climate contours
-
-To trace an ocean contour, point a source alias at an original [World Ocean Atlas 2023](https://www.ncei.noaa.gov/access/world-ocean-atlas-2023/) one-degree or quarter-degree profile CSV.gz. This example selects the 8 °C line at 100 m depth from a temperature file.
-
-```json
-{"front": {"woa_contour": {
-  "source": "temperature",
-  "depth_m": 100,
-  "level": 8,
-  "near": [180, 43],
-  "longitude_origin": 0,
-  "smoothing_sigma_cells": 6
-}}}
-```
-
-`depth_m` must match a published column. `level` uses the file's units. Omitting smoothing preserves missing samples. With smoothing, the Gaussian filter wraps in longitude and normalizes by the weight of valid samples. It bridges gaps only where that weight exceeds 10%. Inspect crossings near islands and coasts.
-
-Set `longitude_origin` to `-180` for a standard world grid or `0` to trace an ocean contour continuously across the date line. This setting controls the source raster. Keep coordinate hints in standard WGS84. Recheck vertex indices if the grid, depth, level or smoothing changes.
 
 ### Drainage groups and waterways
 
@@ -98,9 +12,7 @@ The drainage definition groups source basin values by where they drain. For exam
 
 Group IDs are local to the recipe. A stream’s group can come from the basin covering its outlet, or the recipe can name known destinations with `waterway_groups`. For example, if `A → B` reaches a fork at B and the two branches drain to groups 3 and 7, the stretch from A to B belongs to both groups. An unknown destination uses `-1` where the code needs a single label.
 
-When `basins` selects a Shapefile in a ZIP, GDAL opens the selected `.shp` member and reads its companion files inside the archive. The provider attribute named by `basin_attribute` supplies the IDs used in `groups`. Basin lookups for terrain exits and coastal land outlets are batched, with all basin matches retained for each cell.
-
-Terrain readers also open selected ZIP members through GDAL. GeoJSON readers stream selected members through Python's ZIP library.
+GDAL reads selected basin and terrain files directly from ZIP archives. When `basins` selects a `.shp` member, GDAL also reads its companion files from the archive. The provider attribute named by `basin_attribute` supplies the IDs used in `groups`. Basin lookups for terrain exits and coastal land outlets are batched, with all basin matches retained for each cell.
 
 Before processing terrain, the constructor checks rivers that intersect the analysis areas and follows their downstream connections. Missing coordinates or an unresolved route stop the run with the relevant way and node IDs. This includes a fork with one known branch and one unresolved branch. Check source coverage, supply any missing published reaches or correct the source-backed destination references, then rerun. Unrelated waterways outside the analysis do not block construction.
 
@@ -114,7 +26,7 @@ Pyosmium reads both OSM XML and PBF. ZIP members are unpacked to temporary files
 
 ### Lakes with a known outlet
 
-A flat lake surface can send a calculated divide through the lake. When the lake has a verified downstream destination, add `lakes` to the relevant `drainage` definition. Each entry selects one vector layer. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
+A flat lake surface can send a calculated divide through the lake. When the lake has a verified downstream destination, add `lakes` to the relevant `drainage` definition. Each entry selects one polygon layer. Follow the [vector selection guide](../vector/README.md#vector-selections) for `id_field`, `member` and `layer`. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
 
 ```json
 {
@@ -136,9 +48,9 @@ Keep the primary grid's native cell alignment and valid heights. Fill missing ce
 
 When filling ArcticDEM gaps with Copernicus GLO-30, set `height_offset` to the recipe alias for `nga-egm2008-2.5-minute-geoid`. This converts Copernicus heights from EGM2008 to ArcticDEM's WGS 84 ellipsoid reference. [ArcticDEM height reference](https://www.pgc.umn.edu/guides/stereo-derived-elevation-models/pgc-dem-products-arcticdem-rema-and-earthdem/)
 
-Flow looks at the eight neighboring cells and chooses the steepest drop per metre. For example, a 2 m drop over 10 m is steeper than a 3 m drop over 20 m. Distances are measured on WGS84 and calculated for several sets of rows in parallel. A cell at a crop edge can still drain inward. Where flow stops at the edge, a basin outline can supply the destination.
+Flow looks at the eight neighboring cells and chooses the steepest drop per metre. For example, a 2 m drop over 10 m is steeper than a 3 m drop over 20 m. On an axis-aligned WGS84 grid, the native longitude step gives each row one east–west distance and equal distances to both diagonals in the next row. Subtracting rounded longitudes could make equally steep slopes appear different. Exact ties keep the first neighbor in row order, from west to east within a row. For projected or rotated grids, the importer transforms each cell center to WGS84 before measuring distances. A cell at a crop edge can still drain inward. Where flow stops at the edge, a basin outline can supply the destination.
 
-If the floor of a pit is at 3 m and water can first spill out at 5 m, the code uses 5 m for that cell in a working copy. On flat ground it follows the route it found out of the pit. Use `closed_sinks` to name places where water really stops inland, with a point and group ID for each. The builder applies a sink to the crops covering it and raises an error if none do. Canals and drains are available as explicit source lines for a boundary. Flow tracing uses ways tagged as rivers or streams.
+If the floor of a pit is at 3 m and water can first spill out at 5 m, the code uses 5 m for that cell in a working copy. On flat ground it follows the route it found out of the pit. Use `closed_sinks` to name places where water really stops inland, with a point and group ID for each. The point selects a grid cell and can be a source selector or a longitude and latitude pair, as in `{"point": [-25, -15], "group": 1}`. The builder applies a sink to the crops covering it and raises an error if none do. Canals and drains are available as explicit source lines for a boundary. Flow tracing uses ways tagged as rivers or streams.
 
 For coastal terrain, `coastal_land` selects the land polygon layer, optionally by ZIP member. Use coastline-based coverage that includes islands and leaves inland water on the land side. The importer tests native terrain cell centers against those polygons and stops drainage at ocean cells and adjoining land outlets. A center on the coastline belongs to land. Mapped river destinations take precedence over basin identities at land outlets. If the basin coverage ends inland, follow the outlet's incoming flow back to the first mapped river or source-covered cells. Use their destination only when the references agree.
 
@@ -146,72 +58,43 @@ Check the chosen boundary against larger terrain domains when sources or constru
 
 Each item in a terrain's `domains` is an object with `bounds` in `[west, south, east, north]` order, such as `{"bounds": [37.2, 44.5, 38.1, 45.1]}`. An optional `output_bounds` rectangle limits which edges the crop contributes. Both rectangles use WGS84 unless the domain sets `crs`. Use adjoining output areas and overlapping context to keep calculation-edge artifacts out of the assembled graph. Larger-crop validation expands the context while retaining those output areas and the native grid. Projected bounds avoid changing the extent through a round trip to longitude and latitude. Source lookups and final coordinates still use WGS84.
 
-### Boundary assembly
+### Drainage near the date line
 
-#### Endpoints
+Keep drainage bounds in increasing order. The terrain edges retained by `output_bounds` and the finished route must fit between −180° and +180°. Check the full native cells along the crop edge. A projected cell can extend beyond the requested bounds and include points, streams and lake areas on both sides of 180°.
 
-To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. The names can refer to source lines or calculated terrain divides. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
+A divide ending at +180° can join a line at −180° at the same latitude. The importer keeps shared OSM nodes together and draws a stream along the date line only once on the local grid. If the required drainage path crosses the date line, the importer cannot trace it on this grid. Crossings outside the analysis area and its downstream connections do not block the calculation.
 
-Use `nearest_divide` to start or end at the divide corner nearest a source point, for example `{"nearest_divide": "TERRAIN_NAME", "near": {"line": "ridge", "vertex": 3}}`. The importer retains the corner’s grid-edge identity for routing.
+A [published boundary line](../boundaries/README.md#crossing-the-date-line) can cross 180° beyond the selected join, even when used only to locate a divide endpoint.
 
-For new work, select endpoints from the source. When replaying a saved explicit `point` endpoint, the assembler trims the source line at its nearest position and retains the supplied coordinate.
+### Routing a terrain divide
 
-#### Routing a terrain divide
+The importer constructs the complete interface between selected drainage groups. [Boundary assembly](../boundaries/README.md#endpoints) locates each join on the original grid edges. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
 
-The importer constructs the complete interface between selected drainage groups. Shapely finds intersections in batches and retains the original grid-edge IDs. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
+### River crossings
 
-#### Connectors
+When the recipe includes a drainage network, the constructor checks the complete line against its mapped rivers before saving. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there.
 
-New geodesic connectors require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). The importer supports three ways to connect sections.
+For a fork confirmed by geographic evidence, list its OSM node ID in the corresponding divide section, for example `{"divide": "ridge", "reviewed_forks": [123]}`. Explain the evidence in the recipe’s `basis`. The drainage network must show two outgoing branches reaching the two groups separated by that divide.
 
-- **Explicit geodesic.** A `geodesic` section joins two selected endpoints. For grids with different resolutions, `nearest_divide` can select a corner on each native grid. The constructor measures the connector and retains both grids.
-- **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
-- **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
+- **Divide through the fork.** The incoming flow must approach from one side and the two outgoing branches must leave on opposite sides.
+- **Divide along a terrain cell edge.** The importer leaves the divide unchanged and permits one branch to cross it at the cell edge only when all three conditions hold.
+  1. The fork lies strictly inside a native terrain cell away from the crop edge. Only one incoming and two outgoing stream segments touch the cell, with no additional bends or channels.
+  2. The cell drains to exactly the two selected groups. Each outgoing branch crosses directly into a neighboring cell draining only to its own group.
+  3. Of the two edges where the branches exit, the selected divide section follows exactly one in full.
 
-For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
-
-#### River crossings
-
-When the recipe includes a drainage network, the constructor checks the complete line against its mapped rivers before saving. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there. A mapped fork named in a divide section’s `via` can pass when its branches lead to the two groups being separated, one on each side. Explain why the fork was selected in the recipe’s `basis`. The result lists the approved contacts under `shared_drainage_contacts`.
-
-### Crossing the date line
-
-Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
-
-The constructor aligns source lines and geodesic connectors before intersecting and trimming them. At the same latitude, 0° and 360° identify the same point, as do −180° and +180°. The constructor splits the finished line only where it crosses 180°, saving ordered GeoJSON parts with equal latitudes at +180° and −180°.
-
-Touching or following a meridian is fine. If a construction crosses both Greenwich and the date line, use a shorter source selection. Native drainage divides and flow paths require the signed terrain grid.
+The report lists accepted forks under `shared_drainage_contacts`. Other crossings still fail, even along the same waterway.
 
 ## Code and tests
 
 | File | Responsibility |
 | --- | --- |
-| [`build_boundary.py`](build_boundary.py) | Read settings, call the functions, and save the result. |
-| [`contours.py`](contours.py) | Read ocean profiles and trace contours on ocean and elevation grids. |
+| [`calculation.py`](calculation.py) | Calculate the requested terrain sections and check the finished route against rivers. |
+| [`boundary.py`](boundary.py) | Find connected routes along native divide edges and drainage paths to stream heads. |
 | [`terrain.py`](terrain.py) | Read just the needed rows and columns of a height map and fill gaps from another map. |
 | [`coastline.py`](coastline.py) | Find ocean cells on the terrain grid from land polygons. |
 | [`drainage.py`](drainage.py) | Pick which neighboring cell water flows to and follow it to a known destination. |
 | [`lakes.py`](lakes.py) | Verify mapped lake outlets and mark their drainage destinations on the terrain. |
 | [`waterways.py`](waterways.py) | Read OSM rivers and streams and trace where they drain. |
 | [`basins.py`](basins.py) | Use basin outlines to tell where water goes when it leaves a terrain crop or reaches the shore. |
-| [`sources.py`](sources.py) | Select source lines and points and resolve the files needed by each reader. |
-| [`boundary.py`](boundary.py) | Choose a connected route along cell edges and join it to the other boundary sections. |
-| [`worldatlas.source_assets`](../../source_assets/README.md) | Look up catalog IDs and verify input files. |
-| [`../shared/storage.py`](../shared/storage.py) | Validate and save geometry with its construction reference. |
 
-Start with `watershed_boundary()` in `build_boundary.py` to follow the work in code. It reads the files, prepares the terrain, works out where water goes, and joins the boundary sections. Its typed arguments describe the construction fields that Neon checks.
-
-| File | What it verifies |
-| --- | --- |
-| `test_contours.py` | Elevation and ocean contours, missing samples, smoothing, intersections and date-line crossings. |
-| `test_terrain.py` | Native cell alignment, missing heights, secondary data and height conversion. |
-| `test_coastline.py` | Coastal and inland terrain coverage, including projected crops across the date line. |
-| `test_drainage.py` | Flow directions, flat terrain, distances, known/shared/unknown destinations and cycles. |
-| `test_lakes.py` | Outlet direction, ambiguous drainage, island holes and conflicting destinations. |
-| `test_waterways.py` | OSM versions and connections, missing routes, river seeds and the crossing check. |
-| `test_basins.py` | Basin identities, source coverage and coastal outlet classification. |
-| `test_sources.py` | Exact source-feature selection, archive access and river-relation order. |
-| `test_boundary.py` | Connected routes, joins, geographic connections and final geometry. |
-| `test_build_boundary.py` | The steps working together, shared and distinct drainage definitions, early failures, database writes and rollback. |
-
-[Run the source-import tests](../README.md#code-and-tests).
+The [source-import tests](../README.md#code-and-tests) cover terrain coverage, stream networks, drainage, divide routing and [boundary assembly](../boundaries/README.md#code-and-tests).

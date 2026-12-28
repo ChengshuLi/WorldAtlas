@@ -4,9 +4,10 @@ import gzip
 import json
 import re
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
 
 from pydantic import TypeAdapter
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.execution.code_archive import (
     SourceArchive,

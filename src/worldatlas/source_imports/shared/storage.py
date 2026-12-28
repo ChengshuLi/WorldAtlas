@@ -2,13 +2,15 @@
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired
 
 from psycopg.types.json import Jsonb
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import is_nonblank
+from worldatlas.source_imports.boundaries.sections import SectionBreaks
 from worldatlas.source_imports.shared.runtime import Runtime
 
 
@@ -17,6 +19,7 @@ class Feature(TypedDict):
 
     feature_id: str
     geometry: Mapping[str, JSONValue]
+    section_breaks: NotRequired[SectionBreaks]
 
 
 class ImportTiming(TypedDict):
@@ -34,11 +37,29 @@ class FeatureResult(TypedDict):
     timing: ImportTiming
 
 
-class LineResult(TypedDict):
-    """Identify a saved line and report how many vertices it contains."""
+def validate_features(features: Sequence[Feature]) -> list[str]:
+    """Check the final batch before preview or storage.
 
-    feature_id: str
-    vertices: int
+    Args:
+        features: Constructed features in WGS84 GeoJSON.
+
+    Returns:
+        Feature IDs in input order.
+
+    Raises:
+        ValueError: The batch is empty, IDs are blank or repeated, or a
+            geometry is invalid.
+    """
+    identifiers = [feature["feature_id"] for feature in features]
+    if (
+        not identifiers
+        or any(not is_nonblank(ident) for ident in identifiers)
+        or len(set(identifiers)) != len(identifiers)
+    ):
+        raise ValueError("feature IDs must be nonempty and unique")
+    for feature in features:
+        validate_geometry(feature["geometry"])
+    return identifiers
 
 
 def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
@@ -49,7 +70,8 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
 
     Args:
         runtime: Connection factory and snapshot of the recipe used.
-        features: Feature IDs and their constructed geometries.
+        features: Feature IDs, constructed geometries, and optional section breaks.
+            Omitting ``section_breaks`` on reimport clears that feature's saved breaks.
 
     Returns:
         Saved feature IDs in input order.
@@ -58,19 +80,17 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
         ValueError: The recipe changed, the batch is invalid, or a feature
             ID already belongs to another construction.
     """
-    identifiers = [feature["feature_id"] for feature in features]
-    if (
-        not identifiers
-        or any(not is_nonblank(ident) for ident in identifiers)
-        or len(set(identifiers)) != len(identifiers)
-    ):
-        raise ValueError("feature IDs must be nonempty and unique")
+    identifiers = validate_features(features)
     records = []
     for feature in features:
-        geometry = feature["geometry"]
-        validate_geometry(geometry)
+        breaks = feature.get("section_breaks")
         records.append(
-            (feature["feature_id"], Jsonb(dict(geometry)), runtime.recipe_id)
+            (
+                feature["feature_id"],
+                Jsonb(dict(feature["geometry"])),
+                runtime.recipe_id,
+                Jsonb(breaks) if breaks is not None else None,
+            )
         )
     with runtime.connect() as database, database.transaction():
         row = database.execute(
@@ -83,8 +103,11 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
             )
         with database.cursor() as cursor:
             cursor.executemany(
-                "INSERT INTO atlas.source_features (id,geometry,construction_id) VALUES (%s,%s,%s) "
-                "ON CONFLICT (id) DO UPDATE SET geometry=EXCLUDED.geometry "
+                "INSERT INTO atlas.source_features "
+                "(id,geometry,construction_id,section_breaks) "
+                "VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (id) DO UPDATE SET geometry=EXCLUDED.geometry, "
+                "section_breaks=EXCLUDED.section_breaks "
                 "WHERE atlas.source_features.construction_id=EXCLUDED.construction_id",
                 records,
             )

@@ -1,41 +1,38 @@
-"""Find the files, points, and lines named in a watershed recipe."""
+"""Find the files, points, and lines named in a boundary recipe."""
 
-import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
 from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
-from zipfile import ZipFile
 
-import osmium
-from osmium.filter import IdFilter
-from osmium.osm import NODE, Node
+import shapely as shp
 from pydantic import Field, FiniteFloat
-from shapely import line_merge, union_all
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.geojson import Position, validate_geometry
-from worldatlas.geodesy.wgs84 import longitude_in_range
-from worldatlas.shared.files import JSONValue, read_json
+from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
+from worldatlas.geodesy.longitude import can_skip_alignment, wrap_longitude
+from worldatlas.geodesy.topology import Topology, line_topology, topology_paths
+from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_assets.archives import archive_member
+from worldatlas.source_imports.boundaries.assembly import (
+    ResolvedSection,
+    select_intersection,
+)
+from worldatlas.source_imports.boundaries.contours import (
+    OceanContourSettings,
+    trace_elevation_contour,
+    trace_ocean_contours,
+)
+from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
 from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
 )
-from worldatlas.source_imports.watersheds.boundary import (
-    choose_intersection_join,
-    continuous_longitudes,
-)
-from worldatlas.source_imports.watersheds.contours import (
-    OceanContourSettings,
-    trace_elevation_contour,
-    trace_ocean_contours,
-)
-from worldatlas.source_imports.watersheds.terrain import prepare_elevation_grid
+from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes, validate_node_id
+from worldatlas.source_imports.watersheds.terrain import open_elevation_crops
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
 
@@ -48,16 +45,6 @@ class FileSelection(TypedDict):
 
     source: NonEmptyText
     member: NotRequired[NonEmptyText]
-
-
-class GeoJSONLine(FileSelection):
-    """Pick a line from a GeoJSON file by its position.
-
-    For example, ``{"source": "author", "geojson_feature": 2}`` picks the
-    third feature in the file. The first feature is at position 0.
-    """
-
-    geojson_feature: Annotated[int, Field(ge=0)]
 
 
 class VectorSelection(FileSelection):
@@ -95,7 +82,7 @@ class ElevationContourSettings(TypedDict, closed=True):
     bounds: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
     elevation_m: FiniteFloat
     near: Position
-    smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
+    smoothing_sigma_cells: NotRequired[PositiveFiniteFloat]
 
 
 class ElevationContourLine(TypedDict, closed=True):
@@ -133,20 +120,13 @@ class OsmRiverLine(TypedDict):
 
 
 SourceLine = (
-    GeoJSONLine
-    | VectorLine
+    VectorLine
     | SharedBasinEdge
     | ElevationContourLine
     | OceanContourLine
     | OsmWayLine
     | OsmRiverLine
 )
-
-
-class CoordinatePoint(TypedDict, closed=True):
-    """Supply an explicit WGS84 longitude and latitude."""
-
-    point: Position
 
 
 class OsmNodePoint(TypedDict, closed=True):
@@ -170,7 +150,38 @@ class IntersectionPoint(TypedDict, closed=True):
     near: Position
 
 
-type SourcePoint = CoordinatePoint | OsmNodePoint | LineVertexPoint | IntersectionPoint
+type SourcePoint = OsmNodePoint | LineVertexPoint | IntersectionPoint
+# Grid lookups can use a hint. Only a source selection can supply a boundary vertex.
+type GridReference = Position | SourcePoint
+
+
+def _aligned_polygons(
+    polygons: list[Polygon | MultiPolygon],
+) -> tuple[list[Polygon | MultiPolygon], Topology]:
+    """Place all shells and holes on a common grid before planar operations.
+
+    Args:
+        polygons: Provider shapes with validated WGS84 coordinates.
+
+    Returns:
+        Validated shapes and the source vertices for shared boundaries.
+
+    Raises:
+        ValueError: The shapes cannot share a grid or are invalid.
+    """
+    topology = Topology([])
+    if not all(map(can_skip_alignment, polygons)):
+        parts, feature_ids = shp.get_parts(polygons, return_index=True)
+        rings, part_ids = shp.get_rings(parts, return_index=True)
+        topology = topology_paths([shp.get_coordinates(ring) for ring in rings])
+        # Alignment can add vertices, so rebuild by ring and part membership.
+        aligned = [shp.LinearRing(path) for path in topology.paths]
+        parts = shp.polygons(aligned, indices=part_ids)
+        features = shp.multipolygons(parts, indices=feature_ids)
+        polygons = list(cast(Iterable[MultiPolygon], features))
+    if not all(p.is_valid for p in polygons):
+        raise ValueError('expected valid geometry')
+    return polygons, topology
 
 
 def _polygon_ring_arc(
@@ -214,7 +225,10 @@ def _polygon_ring_arc(
         LineString,
         validate_geometry({'type': 'LineString', 'coordinates': coordinates}),
     )
-    if line.is_closed or not line.is_simple:
+    aligned = line
+    if not can_skip_alignment(line):
+        aligned = line_topology(shp.get_coordinates(line))
+    if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
     return line
 
@@ -247,15 +261,17 @@ def _select_vector_line(geometry: dict[str, Any], selection: VectorLine) -> Line
         # leave this arc intact.
         return _polygon_ring_arc(geometry, interior_ring, selection['arc_vertices'])
     # Whole-ring selection still requires a valid polygon.
-    shape = validate_geometry(geometry)
     if exterior or interior_ring is not None:
+        shape = read_geometry(geometry)
         if not isinstance(shape, Polygon):
             raise ValueError('selecting a ring requires a polygon part')
+        _aligned_polygons([shape])
         if interior_ring is None:
             return LineString(shape.exterior.coords)
         if not 0 <= interior_ring < len(shape.interiors):
             raise ValueError('select a valid zero-based interior_ring')
         return LineString(shape.interiors[interior_ring].coords)
+    shape = validate_geometry(geometry)
     if not isinstance(shape, LineString):
         raise ValueError('select a vector line or set exterior or interior_ring')
     return shape
@@ -278,54 +294,26 @@ def _shared_basin_edge(
         ValueError: A selected feature is invalid, the sides overlap in area,
             or the groups do not share one continuous, unbranched line.
     """
-    group_areas = []
-    for group in basin_groups:
-        polygons = [
-            validate_geometry(geometries[feature_id])
-            for feature_id in sorted(set(map(str, group)))
-        ]
-        if any(
-            not isinstance(polygon, (Polygon, MultiPolygon)) for polygon in polygons
-        ):
-            raise ValueError('basin groups require Polygon or MultiPolygon features')
-        # Dissolving each side removes edges between basins in the same group.
-        group_areas.append(union_all(polygons))
-    first, second = group_areas
+    groups = [sorted(set(map(str, group))) for group in basin_groups]
+    polygons: list[Polygon | MultiPolygon] = []
+    for group in groups:
+        for feature_id in group:
+            shape = read_geometry(geometries[feature_id])
+            if not isinstance(shape, (Polygon, MultiPolygon)):
+                raise ValueError(
+                    'basin groups require Polygon or MultiPolygon features'
+                )
+            polygons.append(shape)
+    aligned, topology = _aligned_polygons(polygons)
+    split = len(groups[0])
+    first, second = shp.union_all(aligned[:split]), shp.union_all(aligned[split:])
     shared = first.intersection(second)
     if shared.area > 0:
         raise ValueError('basin groups must not overlap in area')
-    edge = line_merge(shared)
+    edge = shp.line_merge(shared)
     if not isinstance(edge, LineString):
         raise ValueError('basin groups must share one continuous, unbranched line')
-    return edge
-
-
-def _read_pbf_node(path: Path, node_id: int) -> tuple[float, float]:
-    """Read one node from a PBF file, including a node that no way uses.
-
-    Args:
-        path: Local OSM PBF file.
-        node_id: Numeric OSM ID of the point to read.
-
-    Returns:
-        Longitude and latitude in WGS84 degrees.
-
-    Raises:
-        ValueError: The file has no matching node, has duplicates, or has
-            invalid coordinates for the node.
-    """
-    reader = osmium.FileProcessor(path, NODE).with_filter(IdFilter([node_id]))
-    selected = []
-    for entry in reader:
-        # Only nodes were requested. Copy the coordinates before the reader
-        # advances because the OSM object is valid only during this iteration.
-        location = cast(Node, entry).location
-        if not location.valid():
-            raise ValueError('invalid OSM node coordinates')
-        selected.append((location.lon, location.lat))
-    if len(selected) != 1:
-        raise ValueError('selected OSM node is missing or duplicated')
-    return selected[0]
+    return topology.source_line(edge)
 
 
 class Sources:
@@ -434,27 +422,40 @@ class Sources:
             )
         return self.networks[key]
 
+    def resolve_grid_reference(
+        self, reference: GridReference, lines: Mapping[str, LineString]
+    ) -> tuple[float, float]:
+        """Locate a terrain cell or corner using a hint or a source point.
+
+        Args:
+            reference: WGS84 coordinate hint or named point selection.
+            lines: Source lines available to the selection.
+
+        Returns:
+            Longitude and latitude used to select a grid location.
+        """
+        if isinstance(reference, dict):
+            return self.resolve_recipe_point(reference, lines)
+        longitude, latitude = reference
+        return longitude, latitude
+
     def resolve_recipe_point(
         self, specification: SourcePoint, lines: Mapping[str, LineString]
     ) -> tuple[float, float]:
         """Find the longitude and latitude of a point named in the recipe.
 
         Args:
-            specification: Literal coordinates, an OSM node, a named line and
-                zero-based vertex index, or an intersection of two lines.
+            specification: An OSM node, a named line and zero-based vertex
+                index, or an intersection of two lines.
             lines: Resolved lines by recipe name, before boundary clipping.
 
         Returns:
             The selected longitude and latitude in degrees.
 
         Raises:
-            ValueError: The selection is unsupported, a PBF point is missing,
-                duplicated, or invalid, a vertex reference is invalid, or the
-                selected lines never meet.
+            ValueError: An OSM node is missing or invalid, a PBF node is duplicated,
+                a vertex reference is invalid, or the selected lines never meet.
         """
-        if 'point' in specification:
-            longitude, latitude = specification['point']
-            return longitude, latitude
         if 'vertex' in specification:
             name = specification['line']
             line = lines.get(name)
@@ -465,28 +466,30 @@ class Sources:
             if not 0 <= vertex < len(coordinates):
                 raise ValueError(f'vertex {vertex} is out of range for line {name!r}')
             longitude, latitude = coordinates[vertex]
-            return longitude_in_range(longitude, -180), latitude
+            return wrap_longitude(longitude, -180), latitude
         if 'node' in specification:
             source, node = specification['source'], str(specification['node'])
             path = self.files[source]
             # The general OSM reader handles standalone files and archives.
             # For a .pbf file, scan for just this node to avoid storing a whole network.
-            if path.suffix != '.pbf':
-                return self.read_osm_network([source]).nodes[node]
+            if path.suffix.lower() != '.pbf':
+                validate_node_id(node)
+                position = self.read_osm_network([source]).nodes.get(node)
+                if position is None:
+                    raise ValueError(f'selected OSM node {node} is missing')
+                return position
             key = source, node
             if key not in self.points:
-                self.points[key] = _read_pbf_node(path, int(node))
+                self.points[key] = read_osm_nodes(path, {node})[node].position
             return self.points[key]
-        if 'intersection' in specification:
-            first, second = specification['intersection']
-            # When a river meets a coastline twice, near tells us which
-            # of the two meeting points the recipe intends to use.
-            (left, right), _ = continuous_longitudes((lines[first], lines[second]))
-            longitude, latitude = choose_intersection_join(
-                left, right, specification['near']
-            ).point
-            return longitude_in_range(longitude, -180), latitude
-        raise ValueError('unknown source point selection')
+        first, second = specification['intersection']
+        # When a river meets a coastline twice, near tells us which
+        # of the two meeting points the recipe intends to use.
+        return select_intersection(
+            ResolvedSection(lines[first]),
+            ResolvedSection(lines[second]),
+            specification['near'],
+        ).point
 
     def read_source_lines(
         self, selections: Mapping[str, SourceLine]
@@ -530,13 +533,13 @@ class Sources:
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset
-            feature_ids: set[str | int] = set()
+            feature_ids: list[str | int] = []
             for selection in named_vectors.values():
                 if 'basin_groups' in selection:
                     for group in selection['basin_groups']:
-                        feature_ids.update(group)
+                        feature_ids.extend(group)
                 else:
-                    feature_ids.add(selection['source_feature_id'])
+                    feature_ids.append(selection['source_feature_id'])
             geometries = read_provider_geometries(
                 path,
                 id_field=id_field,
@@ -556,9 +559,9 @@ class Sources:
         return {name: lines[name] for name in selections}
 
     def _read_individual_line(
-        self, part: ElevationContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
+        self, part: ElevationContourLine | OsmWayLine | OsmRiverLine
     ) -> LineString:
-        """Read a contour, positional GeoJSON line, or OSM line.
+        """Read a contour or OSM line.
 
         Args:
             part: Selector for one complete source line.
@@ -571,10 +574,9 @@ class Sources:
         """
         if 'contour' in part:
             contour = part['contour']
-            grid = prepare_elevation_grid(
-                [self.files[raster] for raster in contour['rasters']],
-                contour['bounds'],
-            )
+            paths = [self.files[raster] for raster in contour['rasters']]
+            with open_elevation_crops(paths, [(contour['bounds'], 4326)]) as (crop,):
+                grid = crop.read()
             return trace_elevation_contour(
                 grid,
                 contour['elevation_m'],
@@ -584,41 +586,16 @@ class Sources:
         if 'way' in part:  # An OsmWayLine selects one OSM way.
             # A recipe can draw the boundary along a coastline, so keep ways
             # with any tag for this lookup.
-            points = list(
-                self.read_osm_network([part['source']]).way_line(part['way']).coords
-            )
+            network = self.read_osm_network([part['source']])
+            points = [network.nodes[n] for n in network.way_node_ids(part['way'])]
         elif 'relation' in part:  # An OsmRiverLine joins selected relation members.
             points = self.join_river_relation_ways(part)
-        elif 'geojson_feature' in part:  # A GeoJSONLine selects a feature by position.
-            path = self.files[part['source']]
-            if 'member' in part:
-                with (
-                    ZipFile(path) as archive,
-                    archive.open(archive_member(archive, part['member'])) as stream,
-                ):
-                    document = json.load(stream)
-            else:
-                document = read_json(path)
-            index = part['geojson_feature']
-            if not 0 <= index < len(document['features']):
-                raise ValueError('GeoJSON feature position is outside the source')
-            geometry = document['features'][index]['geometry']
-            if geometry['type'] != 'LineString':
-                raise ValueError('selected GeoJSON feature must be a line')
-            points = geometry['coordinates']
         else:
             raise ValueError('unsupported source line selection')
-        if len(points) < 2:
-            raise ValueError('source line needs at least two selected points')
-        # These readers must give us one longitude and one latitude per
-        # point. For example, [10, 95] fails because latitude stops at 90°.
-        try:
-            line = validate_geometry({'type': 'LineString', 'coordinates': points})
-        except ValueError as error:
-            raise ValueError(
-                'source line requires finite WGS84 longitude/latitude pairs'
-            ) from error
-        return cast(LineString, line)
+        return cast(
+            LineString,
+            validate_geometry({'type': 'LineString', 'coordinates': points}),
+        )
 
     def join_river_relation_ways(
         self, specification: OsmRiverLine
@@ -635,16 +612,21 @@ class Sources:
             boundary recipe supplies the locations where its own line stops.
 
         Raises:
-            ValueError: The selected members do not form one open, connected chain.
+            ValueError: The relation is missing, a selected way is incomplete,
+                or the selected members do not form one open, connected chain.
         """
         network = self.read_osm_network([specification['source']])
-        _, members = network.relations[str(specification['relation'])]
+        relation_id = str(specification['relation'])
+        relation = network.relations.get(relation_id)
+        if relation is None:
+            raise ValueError(f'selected OSM relation {relation_id} is missing')
+        _, members = relation
         # If the pieces are 20–30 and 10–20, node 20 has neighbors 10 and 30.
         # Save both directions so we can walk the same line from either end.
         adjacent = {}
         for kind, reference, role in members:
             if kind == 'way' and role == specification['role']:
-                nodes = network.ways[reference].nodes
+                nodes = network.way_node_ids(reference)
                 for first, last in pairwise(nodes):
                     adjacent.setdefault(first, set()).add(last)
                     adjacent.setdefault(last, set()).add(first)

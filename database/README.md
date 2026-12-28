@@ -75,7 +75,22 @@ A feature stores geometry; its construction describes how raw sources produce it
 
 Required text uses the [shared nonblank check](../src/worldatlas/shared/README.md#how-it-works).
 
+### Source features
+
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
+
+`section_breaks` is an optional JSONB column. For every `assembled_boundary`, the importer saves it in the same transaction as the geometry. Other features leave it `NULL`.
+
+| Field | Meaning |
+| --- | --- |
+| `after_edges` | Zero-based indices of the join vertices in the saved `LineString`. For example, `[3, 8]` places the first join after three edges and the second five edges later. A single section has `[]`. Crossing the date line adds no join. |
+| `sha256` | Fingerprint of the calculation arguments, input file checksums, geometry and join indices, even for a single section. |
+
+The fingerprint excludes `evidence_sources`, so citation-only edits appear in the next selection without reimporting the boundary. It treats coordinate `-0.0` as `0.0` to match PostgreSQL JSONB and preserves every other coordinate exactly.
+
+Map builds preserve these measurements in the frozen selection. Missing or stale measurements do not block map calculation. Before displaying sections, the review viewer checks them against the saved recipe, source checksums and geometry. If measurements are missing, invalid or stale, [reimport the affected construction](../src/worldatlas/source_imports/README.md#run-one-construction) and build a fresh selection.
+
+### Entities and rules
 
 `geographic_levels` describes the hierarchy. `geographic_entities` links each entity to its level and parent and records its physical class. Deferred constraints validate the final state of a transaction, including edits involving a parent and its children. Independent families do not require a database-wide entity lock.
 

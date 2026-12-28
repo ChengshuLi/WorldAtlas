@@ -14,7 +14,7 @@ For `divide_area` with `unit=component`, check how the [ownership majority](#bou
 
 ### Example — Pacific Ocean
 
-Two `assign_area` rules divide the Pacific Ocean into the North Pacific Ocean and South Pacific Ocean. Each uses its corresponding [IHO S-130 polygon](../../source_imports/iho/README.md) as `scope_area` and claims the parent’s water cells whose centres fall inside it. Both rules run in the same step with `physical_class=water`, `unit=cell` and `unassigned_only=false`.
+Two `assign_area` rules divide the Pacific Ocean into the North Pacific Ocean and South Pacific Ocean. Each uses its corresponding [IHO S-130 polygon](../../source_imports/vector/README.md#iho-s-130-sea-areas) as `scope_area` and claims the parent’s water cells whose centres fall inside it. Both rules run in the same step with `physical_class=water`, `unit=cell` and `unassigned_only=false`.
 
 Check that the two claims cover the parent without gaps or overlaps. The S-130 boundary departs from the equator near the Galápagos and the northern Gilbert Islands. Near the Gilberts, check that the disconnected South Pacific pocket follows the source polygon.
 
@@ -25,6 +25,12 @@ The [execution order](../README.md#inside-one-parent-division) determines when e
 A rule's scope combines its `scope_area` polygons and scope points within the parent. Without scope selectors, the rule covers the whole parent. `physical_class` limits which cells the rule can claim. With `unassigned_only=true`, it can claim only cells that had no owner when the rule group started.
 
 GDAL determines which map cell centres fall inside a `scope_area` polygon. With `unit=cell`, the polygon selects those cells. With `unit=component`, the combined polygons select a whole component only if they cover more than half its cells. For example, covering 51 of 100 cells selects the entire island. A scope point can also select it directly. This test decides which components enter the rule. For `divide_area`, a separate [majority decides ownership](#boundary-cuts-and-assignments).
+
+### Boundary envelopes
+
+A `divide_area` rule can link the same `LineString` as both `boundary_line` and `scope_envelope`. At compilation, each such line contributes one `scope_area` using its own western, eastern, southern and northern limits. A date-line crossing splits the rectangle at 180°. A line with no width or height cannot define an area.
+
+For example, a rule dividing mainland Africa, Europe and Asia can use the Suez Canal, Ural and Caucasus boundaries as `boundary_line` features. If only the Suez Canal also has the `scope_envelope` role, the canal alone determines the rectangle. Moving a label never changes the scope.
 
 ### Land selectors
 

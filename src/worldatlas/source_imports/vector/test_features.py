@@ -32,6 +32,40 @@ class VectorTests(unittest.TestCase):
         }
         self.write()
 
+    def test_raw_nodes_require_a_unique_live_record_and_matching_tags(self):
+        path = self.path.with_suffix(".osm")
+        node = '<node id="7" lon="20" lat="10"><tag k="place" v="town"/></node>'
+        selection = dict(feature_id="town", source_feature_id=7,
+                         expected_tags={"place": "town"})
+        recipe = dict(id_field="osm_id", selections=[selection])
+        upper = path.with_suffix(".OSM")
+        upper.write_text('<osm version="0.6">' + node + '</osm>')
+        self.assertEqual(read_features(upper, **recipe), [
+            dict(feature_id="town", geometry=dict(type="Point", coordinates=[20, 10]))
+        ])
+        for contents, error in [
+            (node + node, "duplicate"),
+            ('<node id="7" visible="false"/>', "deleted"),
+            ("", "missing"),
+            (node.replace('v="town"', 'v="city"'), "different tags"),
+        ]:
+            path.write_text('<osm version="0.6">' + contents + '</osm>')
+            with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
+                read_features(path, **recipe)
+        for change in [dict(id_field="@fid"), dict(layer="points"), dict(member="file.osm")]:
+            with self.assertRaisesRegex(ValueError, "standalone"):
+                read_features(path, **(recipe | change))
+        with self.assertRaisesRegex(ValueError, "expected_tags"):
+            read_features(self.path, id_field="provider_id",
+                          selections=[dict(selection, source_feature_id="a")])
+
+    def test_invalid_osm_node_ids_fail_before_opening_the_file(self):
+        path = self.path.with_suffix(".osm")
+        for key in (-1, 0, "07", "+7", "7\n", "7_0"):
+            selection = dict(feature_id="town", source_feature_id=key)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "positive"):
+                read_features(path, id_field="osm_id", selections=[selection])
+
     def write(self, ids=("a", "b")):
         """Write the default GeoJSON selection fixture.
 
@@ -151,6 +185,15 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be opened by PyArrow") as error:
             read_features(path, **self.recipe)
         self.assertIn(str(path), str(error.exception))
+
+    def test_null_attribute_never_matches_a_text_identifier(self):
+        self.recipe["selections"][0]["source_feature_id"] = "None"
+        self.write((None, "other"))
+        with self.assertRaisesRegex(ValueError, "missing"):
+            read_features(self.path, **self.recipe)
+        self.write((None, "None"))
+        row, = read_features(self.path, **self.recipe)
+        self.assertEqual(row["geometry"]["coordinates"], [21, 10])
 
     def test_missing_and_duplicate_provider_ids(self):
         self.write(("b",))
@@ -330,6 +373,41 @@ class VectorTests(unittest.TestCase):
         self.recipe["selections"][0]["fill_holes"] = True
         with self.assertRaisesRegex(ValueError, "fill_holes requires a polygon source"):
             read_features(self.path, **self.recipe)
+
+    def test_interior_point_of_combined_polygons(self):
+        path = self.write_geoparquet(
+            ["north", "south"],
+            [MultiPolygon([box(0, 0, 6, 8), box(20, 0, 23, 2)]), box(6, 0, 12, 8)],
+        )
+        selection = dict(feature_id="combined", interior_point_of=["north", "south"])
+        expected = [{"feature_id": "combined", "geometry": {"type": "Point", "coordinates": [6, 4]}}]
+        self.assertEqual(read_features(path, id_field="provider_id", selections=[selection]), expected)
+        selection["interior_point_of"].reverse()
+        self.assertEqual(read_features(path, id_field="provider_id", selections=[selection]), expected)
+        selection["interior_point_of"] = ["north", "north"]
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            read_features(path, id_field="provider_id", selections=[selection])
+
+    def test_native_ids_cannot_alias_one_polygon_but_text_ids_remain_distinct(self):
+        features = [
+            dict(type="Feature", id=i, properties={"code": code},
+                 geometry=box(i, 0, i + 1, 1).__geo_interface__)
+            for i, code in enumerate(("1", "01"), start=1)
+        ]
+        self.path.write_text(json.dumps(dict(type="FeatureCollection", features=features)))
+
+        def label(field, ids):
+            selection = dict(feature_id="combined", interior_point_of=ids)
+            return read_features(self.path, id_field=field, selections=[selection])[0]["geometry"]
+
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            label("@fid", [1, "1"])
+        for alias in ("01", "+1", "0_1", "-0", "-01", "1\n"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "@fid"):
+                label("@fid", [1, alias])
+        expected = {"type": "Point", "coordinates": [2, 0.5]}
+        self.assertEqual(label("@fid", [1, "2"]), expected)
+        self.assertEqual(label("code", ["1", "01"]), expected)
 
     def test_land_between_water_features(self):
         water = box(0, 0, 12, 12).difference(box(2, 2, 10, 10))
@@ -514,6 +592,7 @@ class VectorTests(unittest.TestCase):
         layer = source.CreateLayer("points", crs, ogr.wkbPoint)
         layer.CreateField(ogr.FieldDefn("provider_id", ogr.OFTString))
         feature = ogr.Feature(layer.GetLayerDefn())
+        feature.SetFID(-2)
         feature.SetField("provider_id", "a")
         geometry = ogr.Geometry(ogr.wkbPoint)
         geometry.AddPoint_2D(1113194.9079327357, 0)
@@ -526,6 +605,11 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selected vector layer is missing"):
             read_features(path, layer="absent", **self.recipe)
         result = read_features(path, layer="points", **self.recipe)[0]
+        # GeoPackage allows negative native feature IDs.
+        self.assertEqual(read_features(
+            path, layer="points", id_field="@fid",
+            selections=[dict(feature_id="selected", source_feature_id=-2)],
+        ), [result])
         self.assertAlmostEqual(result["geometry"]["coordinates"][0], 10)
         self.assertAlmostEqual(result["geometry"]["coordinates"][1], 0)
 

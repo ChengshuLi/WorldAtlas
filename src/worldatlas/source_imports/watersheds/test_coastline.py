@@ -13,7 +13,8 @@ from shapely.geometry import LineString, box, mapping
 from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
-    native_terrain_coverage,
+    geographic_envelope,
+    open_elevation_crops,
 )
 
 
@@ -25,6 +26,17 @@ class CoastalLandTests(TestCase):
             grid = TerrainGrid(np.zeros((2, 2)), (0., .5, 0., 1., 0., -.5), 'EPSG:4326')
             coast = CoastalLand(path, (0., 0., 1., 1.))
             np.testing.assert_array_equal(coast.ocean_cells(grid), np.zeros((2, 2), dtype=bool))
+
+    def test_coast_uses_the_near_side_of_the_date_line(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'land.geojson'
+            for sign in (1, -1):
+                path.write_text(json.dumps(mapping(box(sign * 179.5, 0, -sign * 180, 1))))
+                left = 179. if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((1, 4)), (left, .25, 0, 1, 0, -1), 'EPSG:4326')
+                coast = CoastalLand(path, grid.geographic_bounds())
+                expected = [True, True, False, False][::sign]
+                np.testing.assert_array_equal(coast.ocean_cells(grid), [expected])
 
     def test_coastline_source_must_cover_land_with_polygons(self):
         with TemporaryDirectory() as directory:
@@ -56,13 +68,11 @@ class CoastalLandTests(TestCase):
             ) as elevation:
                 elevation.SetProjection(CRS.from_epsg(3832).to_wkt())
                 elevation.SetGeoTransform(grid.transform)
-            extent = native_terrain_coverage(
+            with open_elevation_crops(
                 [Path(directory) / 'dem.tif'], [((left, bottom, right, top), 3832)]
-            )
+            ) as (crop,):
+                self.assertEqual(crop.geographic_bounds(), grid.geographic_bounds())
+                extent = geographic_envelope([crop.geographic_bounds()])
             self.assertEqual((extent[0], extent[2]), (-180, 180))
             coast = CoastalLand(path, extent)
             np.testing.assert_array_equal(coast.ocean_cells(grid), [[False, True, True, False]])
-
-    def test_coverage_requires_a_primary_elevation_grid(self):
-        with self.assertRaisesRegex(ValueError, 'source tiles'):
-            native_terrain_coverage([], [((0., 0., 1., 1.), 4326)])

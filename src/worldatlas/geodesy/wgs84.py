@@ -1,132 +1,16 @@
-"""Measure distances and sample paths on the WGS84 ellipsoid."""
+"""Measure and sample WGS84 geodesics and convert surface points to ECEF coordinates."""
 
 import math
 from collections.abc import Sequence
-from fractions import Fraction
-from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod, Transformer
-from shapely.geometry import LineString, Point
 
 _GEOD = Geod(ellps="WGS84")
 _TO_ECEF = Transformer.from_crs(4979, 4978, always_xy=True)
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
 MAX_RADIUS = _GEOD.a / (1 - _GEOD.f)
-
-
-type LongitudeOrigin = Literal[-180, 0]
-
-
-def longitude_in_range(longitude: float, origin: LongitudeOrigin) -> float:
-    """Convert a longitude between the two supported global grids.
-
-    Args:
-        longitude: Degrees in either the −180 to 180 or 0 to 360 range.
-        origin: Western edge of the desired range in degrees.
-
-    Returns:
-        The equivalent longitude, preserving exact values already in range.
-        For example, −170 becomes 190 when the grid starts at zero.
-    """
-    if longitude < origin:
-        return longitude + 360
-    if longitude > origin + 360:
-        return longitude - 360
-    return longitude
-
-
-def longitude_shift(first: float, last: float) -> int:
-    """Choose the shorter span between consecutive longitudes.
-
-    Args:
-        first: Starting longitude in degrees.
-        last: Ending longitude on the same grid.
-
-    Returns:
-        Degrees to add to the second longitude. Exactly half a turn
-        preserves the direction supplied by the source.
-    """
-    delta = last - first
-    # A difference just over half a turn can round to exactly 180°.
-    if abs(delta) == 180:
-        delta = Fraction(last) - Fraction(first)
-    if delta > 180:
-        return -360
-    if delta < -180:
-        return 360
-    return 0
-
-
-def has_longitude_jump(
-    x: NDArray[np.float64], source: NDArray[np.float64] | None = None
-) -> bool:
-    """Check whether a working grid preserves the path between source vertices.
-
-    Args:
-        x: Aligned longitude values in degrees.
-        source: Original values before moving vertices to this grid.
-
-    Returns:
-        Whether a segment takes the long way around or reverses a half-turn.
-    """
-    # Short spans need no further checks. At a half-turn the two directions
-    # are equally long, so the original coordinates decide which one to use.
-    for i in np.flatnonzero(np.abs(np.diff(x)) >= 180):
-        if longitude_shift(x[i], x[i + 1]):
-            return True
-        if source is not None:
-            a, b = source[i : i + 2]
-            eastward = b + longitude_shift(a, b) > a
-            if eastward != (x[i + 1] > x[i]):
-                return True
-    return False
-
-
-def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:
-    """Split a line at 180° without moving its original signed coordinates.
-
-    Args:
-        points: Ordered longitude and latitude pairs in either supported
-            longitude range. Each segment takes the shorter longitude span.
-
-    Returns:
-        Signed parts in order. Adjacent parts meet at the same latitude on
-        opposite sides of the map. A run along the seam stays with the
-        incoming part, or the departing part if the line starts there.
-    """
-    dateline = LineString([(180, -90), (180, 90)])
-    vertices = iter(points)
-    previous, latitude = next(vertices)
-    offset = -360.0 if previous > 180 else 0.0
-    parts = [[[previous + offset, latitude]]]
-    for x, y in vertices:
-        # Follow the source direction before converting to signed longitudes.
-        # A half-turn from 90 to 270 crosses the seam, but 90 to −90 does not.
-        offset += longitude_shift(previous, x)
-        if x > 180 - offset or x < -180 - offset:
-            edge = 180.0 if x > 180 - offset else -180.0
-            offset -= 2 * edge
-            start, latitude = parts[-1][-1]
-            if start != edge:
-                segment = LineString(
-                    [
-                        (longitude_in_range(start, 0), latitude),
-                        (longitude_in_range(x, 0), y),
-                    ]
-                )
-                latitude = cast(Point, segment.intersection(dateline)).y
-                parts[-1].append([edge, latitude])
-            # An initial run on the seam belongs to the departing side.
-            if len(parts) == 1 and all(lon == edge for lon, _ in parts[0]):
-                for point in parts[0]:
-                    point[0] = -edge
-            else:
-                parts.append([[-edge, latitude]])
-        parts[-1].append([x + offset, y])
-        previous = x
-    return parts
 
 
 def ecef_points(longitudes: ArrayLike, latitudes: ArrayLike) -> NDArray[np.float64]:
@@ -164,6 +48,19 @@ def geodesic_distance(first: Sequence[float], second: Sequence[float]) -> float:
     return value
 
 
+def geodesic_path_length(points: Sequence[Sequence[float]]) -> float:
+    """Measure a path on WGS84, including each intermediate vertex.
+
+    Args:
+        points: Ordered longitude and latitude pairs in degrees.
+
+    Returns:
+        Total geodesic length of the consecutive edges in metres.
+    """
+    lon, lat = np.asarray(points, dtype=np.float64).T
+    return float(_GEOD.line_length(lon, lat))
+
+
 def geodesic_distances(
     lon1: ArrayLike, lat1: ArrayLike, lon2: ArrayLike, lat2: ArrayLike
 ) -> NDArray[np.float64]:
@@ -191,7 +88,7 @@ def geodesic_distances(
     return distances
 
 
-def geodesic(
+def sample_geodesic(
     first: Sequence[float],
     last: Sequence[float],
     max_step_m: float,

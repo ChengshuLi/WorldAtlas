@@ -142,7 +142,9 @@ class WaterShardTests(unittest.TestCase):
             report = json.loads(report_path.read_text())
             self.assertEqual(mask['sha256'], report['output_sha256'])
             self.assertEqual(mask['report']['sha256'], sha256_file(report_path))
-            self.assertEqual(rasterizer[:2], (report['script_sha256'], report['rasterizer']))
+            self.assertEqual(
+                rasterizer, (report['script_sha256'], report['gdal_kernel']['binding_sha256'])
+            )
             self.assertEqual(report['policy'], {'method': 'overture-inland-subtype-v1'})
             self.assertEqual(report['tile_size'], 4)
             self.assertEqual(report['counts']['polygons'], 3)

@@ -10,7 +10,9 @@ from collections.abc import Generator, Iterable
 from contextlib import AbstractContextManager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal, Protocol, Self, TypedDict
+from typing import Any, Literal, Protocol, Self
+
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.execution.control import emit_progress
 from worldatlas.map_build.execution.journal import (

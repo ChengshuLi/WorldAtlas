@@ -14,6 +14,7 @@ from scipy.sparse import coo_matrix
 from scipy.sparse.csgraph import connected_components
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.topology import polygon_parts
 from worldatlas.map_build.core.grid import Grid, GridWindow
 
 type Edge = list[tuple[float, float, int]]
@@ -153,16 +154,6 @@ class TileGraph:
         return groups, Borders(
             *[[(a, b, int(groups[i])) for a, b, i in side] for side in self._outside]
         )
-
-
-def polygon_parts(overlay: BaseGeometry | np.ndarray) -> np.ndarray:
-    """Extract the area pieces of a polygon overlay.
-
-    Returns:
-        Polygons without point or line contacts along the clip boundary.
-    """
-    parts = shp.get_parts(overlay)
-    return parts[shp.area(parts) > 0]
 
 
 def _coverage(

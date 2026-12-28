@@ -19,6 +19,30 @@ BEGIN
   INSERT INTO atlas.source_features VALUES ('__geometry',candidate,'__geometry_recipe');
   DELETE FROM atlas.source_features WHERE id='__geometry';
  END LOOP;
+ -- The same 64 digits are valid as a JSON string but invalid as a number.
+ INSERT INTO atlas.source_features (id,geometry,construction_id,section_breaks)
+ VALUES ('__geometry','{"type":"LineString","coordinates":[[0,0],[1,1],[2,2]]}',
+  '__geometry_recipe',jsonb_build_object('after_edges',jsonb_build_array(1),
+   'sha256',repeat('1',64)));
+ BEGIN
+  UPDATE atlas.source_features
+  SET section_breaks=jsonb_set(section_breaks,'{sha256}',repeat('1',64)::jsonb)
+  WHERE id='__geometry';
+  RAISE EXCEPTION 'numeric section fingerprint accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE atlas.source_features
+  SET section_breaks=section_breaks || '{"extra":true}'::jsonb
+  WHERE id='__geometry';
+  RAISE EXCEPTION 'unexpected section break field accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN
+  UPDATE atlas.source_features
+  SET geometry='{"type":"MultiLineString","coordinates":[[[0,0],[1,1]],[[1,1],[2,2]]]}'
+  WHERE id='__geometry';
+  RAISE EXCEPTION 'section breaks on multiple lines accepted';
+ EXCEPTION WHEN check_violation THEN NULL; END;
+ DELETE FROM atlas.source_features WHERE id='__geometry';
  INSERT INTO atlas.source_features VALUES ('__geometry',
   '{"type":"Point","coordinates":[10,20]}','__geometry_recipe');
  FOR candidate IN SELECT jsonb_array_elements('[

@@ -6,7 +6,6 @@ The output directory must not already exist.
 
 import json
 import shutil
-import sys
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -157,9 +156,8 @@ def run(
         emit: Function that receives each progress message.
 
     Returns:
-        Mask and report file pins, followed by the rasterizer identity. The
-        identity contains the script checksum, engine name, kernel
-        checksum, and GDAL version.
+        Mask and report file pins, followed by the checksums of the water
+        script and its rasterization code.
 
     Raises:
         ValueError: Input validation fails, the input changes, or the mask is incomplete.
@@ -255,19 +253,6 @@ def run(
         'selection_notes': settings.get('selection_notes'),
         'configuration_sha256': configuration_sha256,
         'grid': vars(grid),
-        'runtime': {
-            'python': sys.version,
-            'pyarrow': pyarrow.__version__,
-            'gdal': gdal.VersionInfo('--version'),
-            'geos': '.'.join(
-                str(f())
-                for f in (
-                    ogr.GetGEOSVersionMajor,
-                    ogr.GetGEOSVersionMinor,
-                    ogr.GetGEOSVersionMicro,
-                )
-            ),
-        },
         'output_sha256': mask['sha256'],
     }
     report_path = output / 'report.json'
@@ -275,13 +260,7 @@ def run(
     if not complete:
         raise ValueError(f'incomplete water shard: see {report_path}')
 
-    rasterizer_identity = (
-        script_sha256,
-        'gdal',
-        kernel_provenance['binding_sha256'],
-        kernel_provenance['gdal'],
-    )
     return (
         ShardMask(**mask, status='candidate-only', report=files.pin(report_path)),
-        rasterizer_identity,
+        (script_sha256, kernel_provenance['binding_sha256']),
     )

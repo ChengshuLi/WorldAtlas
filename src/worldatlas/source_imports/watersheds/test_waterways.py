@@ -8,12 +8,19 @@ import zipfile
 
 import numpy as np
 import osmium
-from shapely.geometry import LineString
+from pyproj import Transformer
+from shapely.geometry import LineString, box
 
+from worldatlas.source_imports.boundaries.assembly import ResolvedSection, select_intersection
+from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
-from worldatlas.source_imports.watersheds.drainage import unique_destination_labels
+from worldatlas.source_imports.watersheds.calculation import _fork_exits, _ReviewedFork
+from worldatlas.source_imports.watersheds.drainage import (
+    count_destinations, unique_destination_labels,
+)
 from worldatlas.source_imports.watersheds.waterways import (
-    Waterways, rasterize_waterway_destinations, rasterize_waterways,
+    Waterways, _shared_segment_ends, _split_source_edges,
+    rasterize_waterway_destinations, rasterize_waterways,
 )
 
 
@@ -88,6 +95,82 @@ class WaterwayTests(unittest.TestCase):
             self.assertEqual(result['crossings'], [])
             self.assertEqual(result['junction_contacts'], ['2'])
             self.assertEqual(result['shared_drainage_contacts'], [{'node': '2', 'groups': [3, 7]}])
+
+    def test_fork_exits_require_the_same_cell_and_distinct_single_destinations(self):
+        nodes = (
+            self.node(7, 2.5, 4.9)
+            + self.node(1, 2.4, 4.5)
+            + self.node(2, 2.5, 2.5)
+            + self.node(3, 0.5, 2.4)
+            + self.node(4, 4.5, 2.4)
+        )
+        ways = self.way(10, [7, 1, 2, 3]) + self.way(20, [2, 4])
+
+        def read(extra=""):
+            return Waterways([self.write("fork.osm", nodes + ways + extra)])
+
+        network = read()
+        fork = _ReviewedFork(0, "2", {"3": 1, "4": 2})
+        grid = TerrainGrid(
+            np.zeros((5, 5)), (0.0, 1.0, 0.0, 5.0, 0.0, -1.0), "EPSG:4326"
+        )
+        cols = np.indices((5, 5))[1]
+        labels = {1: cols <= 2, 2: cols >= 2}
+        exits = _fork_exits(fork, network, grid, labels)
+        self.assertEqual({e.way for e in exits}, {"10", "20"})
+        self.assertFalse(_fork_exits(fork, network, grid, {1: cols < 2, 2: cols >= 2}))
+        self.assertFalse(_fork_exits(fork, network, grid, {1: cols <= 3, 2: cols >= 2}))
+        extra = self.node(5, 2.1, 1.1) + self.node(6, 2.2, 4.1) + self.way(30, [5, 6])
+        self.assertFalse(_fork_exits(fork, read(extra), grid, labels))
+        for west in (0.5, 2.0, 5.0):
+            crop = TerrainGrid(
+                grid.elevation, (west, 1.0, 0.0, 5.0, 0.0, -1.0), grid.crs
+            )
+            self.assertFalse(_fork_exits(fork, network, crop, labels))
+
+    def test_close_joins_follow_flow_even_when_distances_round_to_a_tie(self):
+        lo = .00001
+        hi = float(np.nextafter(lo, np.inf))
+        # The sloping edge's two intersections round to the same longitude.
+        for a, p, q, b in (
+            ((-.001, 0.), (lo, 0.), (hi, 0.), (.001, 0.)),
+            ((0., -.001), (0., lo), (0., hi), (0., .001)),
+            ((59.999, .001), (59.99999, hi), (59.99999, lo), (60.001, -.001)),
+        ):
+            cuts = {frozenset((a, b)): {p, q}}
+            for start, first, last, end in ((a, p, q, b), (b, q, p, a)):
+                with self.subTest(start=start, end=end):
+                    split = _split_source_edges(LineString([start, end]), cuts)
+                    self.assertEqual(list(split.coords), [start, first, last, end])
+
+    def test_short_shared_stretch_follows_flow_in_both_directions(self):
+        a, b = (-.001, 0.), (.001, 0.)
+        p, q = (.00001, 0.), (float(np.nextafter(.00001, np.inf)), 0.)
+        shared = LineString([p, q])
+        self.assertEqual(list(_shared_segment_ends(a, b, shared)), [(p, q)])
+        self.assertEqual(list(_shared_segment_ends(b, a, shared)), [(q, p)])
+
+    def test_river_join_uses_the_same_vertex_on_both_copies_of_a_cut_edge(self):
+        # The intersection is not representable exactly in binary. Using
+        # the original unsplit edge produces a spurious point crossing.
+        a, b = (59.4185198, 54.7035941), (59.4178659, 54.7027828)
+        c, d = (
+            (59.41833333333334, 54.70333333333333),
+            (59.41791666666667, 54.70305555555556),
+        )
+        river = LineString([a, b])
+        q = select_intersection(ResolvedSection(LineString([c, d])), ResolvedSection(river), a).point
+        nodes = self.node(1, *a) + self.node(2, *b)
+        network = Waterways([self.write("head.osm", nodes + self.way(10, [1, 2]))])
+        for step in (1, -1):
+            boundary = LineString([c, q, b][::step])
+            report = network.check_boundary_crossings(
+                boundary,
+                followed_source_line=LineString([q, b]),
+                source_cuts={frozenset((b, a)): {q}},
+            )
+            self.assertFalse(report["crossings"])
+            self.assertEqual(list(network.way_line(10).coords), [a, b])
 
     def test_tributary_at_the_crossing_does_not_exempt_the_main_channel(self):
         nodes = (self.node(1, 0, 2) + self.node(2, 0, 0) +
@@ -250,6 +333,195 @@ class WaterwayTests(unittest.TestCase):
         _, report = network.trace_destinations_from_ways({3: ['10']})
         with self.assertRaisesRegex(ValueError, '20.*missing source coordinates'):
             network.require_known_drainage_in_bounds([[0, 0, 1, 1]], report)
+
+    def test_date_line_stream_uses_one_geometry_for_search_and_crossings(self):
+        for sign in (1, -1):
+            boundary = LineString([(sign * 179.995, 0), (sign * 179.995, 1)])
+            for end in (180, -180):
+                nodes = self.node(1, sign * 179.99, .5) + self.node(2, end, .5)
+                path = self.write('river.osm', nodes + self.way(11, [1, 2]))
+                network = Waterways([path], rivers_and_streams_only=True)
+                self.assertEqual(network.way_ids_intersecting_bounds((-1, 0, 1, 1)), [])
+                with self.assertRaisesRegex(ValueError, 'boundary crosses a river'):
+                    network.check_boundary_crossings(boundary)
+                self.assertEqual(network.way_line(11).coords[-1], (sign * 180, .5))
+                self.assertEqual(network.nodes['2'], (end, .5))
+                west = 179.625 if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((1, 6)), (west, .0625, 0., 1., 0., -1.), 'EPSG:4326')
+                assigned, _ = network.trace_destinations_from_ways({3: [11]})
+                masks, _, _ = rasterize_waterway_destinations(network, assigned, grid)
+                self.assertEqual(np.flatnonzero(masks[3]).tolist(), [5 if sign == 1 else 0])
+
+    def test_meridian_is_in_both_closed_crops_but_not_in_neighboring_crops(self):
+        for edge in (-180, 180):
+            for end in (edge, -edge):
+                nodes = self.node(1, edge, .25) + self.node(2, end, .75)
+                network = Waterways([self.write('edge.osm', nodes + self.way(10, [1, 2]))])
+                _, report = network.trace_destinations_from_ways({})
+                for west, east in ((179, 180), (-180, -179), (179, -179), (-180, 180)):
+                    bounds = (west, 0, east, 1)
+                    self.assertEqual(network.way_ids_intersecting_bounds(bounds), ['10'])
+                    with self.assertRaisesRegex(ValueError, '10.*unresolved downstream'):
+                        network.require_known_drainage_in_bounds([bounds], report)
+                near = np.nextafter(180., 0.)
+                for bounds in ((179, 0, near, 1), (-near, 0, -179, 1), (179, 1, 180, 2)):
+                    self.assertEqual(network.way_ids_intersecting_bounds(bounds), [])
+                    network.require_known_drainage_in_bounds([bounds], report)
+
+    def test_missing_stream_at_either_copy_of_crop_edge_blocks_drainage(self):
+        for edge in (-180, 180):
+            network = Waterways([self.write(
+                'partial.osm', self.node(1, edge, .5) + self.way(10, [1, 99])
+            )])
+            _, report = network.trace_destinations_from_ways({})
+            for bounds in ((179, 0, 180, 1), (-180, 0, -179, 1)):
+                with self.assertRaisesRegex(ValueError, '10.*missing source coordinates'):
+                    network.require_known_drainage_in_bounds([bounds], report)
+            network.require_known_drainage_in_bounds([(179, 1, 180, 2)], report)
+
+    def test_contact_and_seed_use_the_same_meridian_for_both_signs(self):
+        for sign in (1, -1):
+            nodes = self.node(1, sign * 179.8, .75) + self.node(2, -sign * 180, .75)
+            nodes += self.node(3, sign * 180, .25)
+            ways = self.way(10, [1, 2]) + self.way(20, [2, 3])
+            network = Waterways([self.write('edge.osm', nodes + ways)])
+            for edge in (-180, 180):
+                boundary = LineString([(edge, .5), (edge, 1)])
+                contact = network.check_boundary_crossings(boundary)
+                self.assertEqual(contact['crossings'], [])
+                across = LineString([(edge, 0), (edge, .5)])
+                result = network.check_boundary_crossings(across, followed_source_line=across)
+                self.assertEqual(result['crossings'], [])
+            assigned, _ = network.trace_destinations_from_ways({3: [20]})
+            for crs in ('EPSG:4326', 'EPSG:3857', 'EPSG:3832'):
+                with self.subTest(sign=sign, crs=crs):
+                    project = Transformer.from_crs(4326, crs, always_xy=True)
+                    west, top = project.transform(-180., 1.)
+                    east, bottom = project.transform(-179., 0.)
+                    grid = TerrainGrid(
+                        np.zeros((2, 2)),
+                        (west, (east - west) / 2, 0., top, 0., (bottom - top) / 2), crs,
+                    )
+                    masks, report, _ = rasterize_waterway_destinations(network, assigned, grid)
+                    self.assertEqual(report['nearby_ways'], 2)
+                    np.testing.assert_array_equal(masks[3], [[True, False], [True, False]])
+
+    def test_date_line_cells_match_the_same_layout_at_greenwich(self):
+        # Compare full masks, including the part of a native cell across 180°.
+        for crs in ('EPSG:4326', 'EPSG:3857'):
+            project = Transformer.from_crs(4326, crs, always_xy=True)
+            step, top = project.transform(.125, .375)
+            for sign in (-1, 1):
+                for extra in (0., .5):
+                    def draw(meridian, source):
+                        edge = project.transform(meridian, 0.)[0]
+                        left = edge - (6 - extra if sign > 0 else extra) * step
+                        grid = TerrainGrid(
+                            np.zeros((6, 6)), (left, step, 0., top, 0., -top / 3), crs
+                        )
+                        x = source + sign * .03125
+                        river = LineString([(source, .29), (x, -.29)])
+                        lake = box(source, -.21, x, .21)
+                        return (
+                            cell_containing_point(grid, (x, .07), required=False),
+                            rasterize_waterways([river], grid),
+                            rasterize_waterways([lake], grid),
+                        )
+
+                    with self.subTest(crs=crs, sign=sign, extra=extra):
+                        expected = draw(0., 0.)
+                        actual = draw(sign * 180., -sign * 180.)
+                        self.assertEqual(actual[0], expected[0])
+                        np.testing.assert_array_equal(actual[1:], expected[1:])
+
+    def test_meridian_runs_do_not_move_the_approach_or_fill_a_gap(self):
+        # Two stretches on 180° are separated by a bend outside the western crop.
+        path = [(179, .95), (180, .95), (180, .8), (179, .75), (179, .25),
+                (180, .2), (180, .05), (179, .05)]
+        for points in (path, path[::-1]):
+            line = LineString(points)
+            for crs in ('EPSG:4326', 'EPSG:3857'):
+                project = Transformer.from_crs(4326, crs, always_xy=True)
+                west, top = project.transform(-180., 1.)
+                east, bottom = project.transform(-179., 0.)
+                dx, dy = (east - west) / 4, (bottom - top) / 4
+                grid = TerrainGrid(np.zeros((4, 4)), (west, dx, 0., top, 0., dy), crs)
+                self.assertEqual(np.flatnonzero(rasterize_waterways([line], grid)).tolist(), [0, 12])
+                middle = TerrainGrid(np.zeros((4, 4)), (0., dx, 0., top, 0., dy), crs)
+                self.assertFalse(rasterize_waterways([line], middle).any())
+
+    def test_projected_stream_on_first_edge_survives_cropping(self):
+        crs = 'EPSG:3857'
+        x, y = Transformer.from_crs(4326, crs, always_xy=True).transform(-180., 2.)
+        origin = (x, 30., 0., y + 105, 0., -30.)
+        grid = TerrainGrid(np.zeros((8, 8)), origin, crs)
+        crop = TerrainGrid(np.zeros((4, 4)), (x, 30., 0., y + 45, 0., -30.), crs,
+                           native_origin=origin, window_offset=(2, 0))
+        for edge in (-180, 180):
+            river = LineString([(edge, 1.99975), (edge, 2.00025)])
+            full = rasterize_waterways([river], grid)
+            self.assertEqual(np.flatnonzero(full).tolist(), [16, 24, 32])
+            np.testing.assert_array_equal(rasterize_waterways([river], crop), full[2:6, :4])
+
+    def test_wide_crop_uses_the_date_line_edge_it_contains(self):
+        # This crop crosses Greenwich and contains +180° but excludes −180°.
+        grid = TerrainGrid(np.zeros((2, 226)), (-45.5, 1., 0., 1., 0., -1.), 'EPSG:4326')
+        for edge in (-180., 180.):
+            self.assertEqual(cell_containing_point(grid, (edge, .5)), (0, 225))
+            line = LineString([(edge, .25), (edge, .75)])
+            np.testing.assert_array_equal(np.argwhere(rasterize_waterways([line], grid)), [[0, 225]])
+
+    def test_polar_crop_places_both_date_line_signs_in_one_cell(self):
+        crs = 'EPSG:3031'
+        x, y = Transformer.from_crs(4326, crs, always_xy=True).transform(180., -85.)
+        grid = TerrainGrid(np.zeros((3, 3)), (x - 1500, 1000., 0., y + 1500, 0., -1000.), crs)
+        for edge in (-180., 180.):
+            self.assertEqual(cell_containing_point(grid, (edge, -85.)), (1, 1))
+            line = LineString([(edge, -85.002), (edge, -84.998)])
+            np.testing.assert_array_equal(np.argwhere(rasterize_waterways([line], grid)), [[1, 1]])
+
+    def test_projected_meridian_marks_only_one_column(self):
+        # The two signs can round to opposite sides of one native pixel edge.
+        crs = 'EPSG:3832'
+        project = Transformer.from_crs(4326, crs, always_xy=True)
+        x, y = project.transform(180., 1.)
+        grid = TerrainGrid(np.zeros((4, 4)), (x - 30000, 30000., 0., y, 0., -30000.), crs)
+        for edge in (180., -180.):
+            self.assertEqual(cell_containing_point(grid, (edge, .5)), (1, 1))
+            river = LineString([(edge, .85), (edge, .15)])
+            self.assertEqual(np.flatnonzero(rasterize_waterways([river], grid)).tolist(), [1, 5, 9, 13])
+
+    def test_boundary_contacts_include_stream_ends_on_both_sides(self):
+        nodes = (self.node(1, 179, .25) + self.node(2, 180, .25)
+                 + self.node(3, -179, .75) + self.node(4, -180, .75))
+        ways = self.way(10, [1, 2]) + self.way(20, [3, 4])
+        network = Waterways([self.write('rivers.osm', nodes + ways)])
+        for edge in (-180, 180):
+            contact = network.check_boundary_crossings(LineString([(edge, 0), (edge, 1)]))
+            self.assertEqual(contact['river_endpoint_contacts'], ['2', '4'])
+
+    def test_date_line_branches_share_nodes_but_unrelated_streams_align_independently(self):
+        nodes = (self.node(1, 179, 0) + self.node(2, -180, 0) + self.node(3, 180, 1)
+                 + self.node(4, 180, 3) + self.node(5, -179, 3))
+        ways = self.way(10, [1, 2]) + self.way(20, [2, 3]) + self.way(30, [4, 5])
+        network = Waterways([self.write('rivers.osm', nodes + ways)], reverse=[10])
+        self.assertEqual(network.way_line(10).coords[0], (180, 0))
+        self.assertEqual(list(network.way_line(20).coords), [(180, 0), (180, 1)])
+        self.assertEqual(network.way_line(30).coords[0], (-180, 3))
+        self.assertEqual(network.way_ids_intersecting_bounds((-1, -5, 1, 5)), [])
+
+    def test_drainage_rejects_a_date_line_crossing_even_at_a_way_split(self):
+        nodes = self.node(1, 179, 0) + self.node(2, -180, 0) + self.node(3, -179, 0)
+        for ways in (self.way(10, [1, 3]), self.way(10, [1, 2]) + self.way(20, [2, 3])):
+            network = Waterways([self.write('crossing.osm', nodes + ways)])
+            self.assertEqual(network.way_ids_intersecting_bounds((-1, -1, 1, 1)), [])
+            for bounds in [(179.5, -1, 180, 1), (-180, -1, -179.5, 1)]:
+                with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                    network.way_ids_intersecting_bounds(bounds)
+            with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                network.way_line(10)
+            with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                network.trace_destinations_from_ways({3: [10]})
 
     def test_bounds_crossing_the_antimeridian_check_both_sides(self):
         points = [
@@ -446,7 +718,9 @@ class WaterwayTests(unittest.TestCase):
             Waterways([invalid])
         incomplete = self.write('incomplete.osm', self.node(1) + self.way(10, [1, 2]))
         network = Waterways([incomplete])
-        with self.assertRaisesRegex(ValueError, 'selected OSM way has missing nodes'):
+        with self.assertRaisesRegex(ValueError, 'selected OSM way 20 is missing'):
+            network.way_line(20)
+        with self.assertRaisesRegex(ValueError, 'selected OSM way 10 has missing nodes'):
             network.way_line(10)
         _, report = network.trace_destinations_from_ways({})
         network.require_known_drainage_in_bounds([[10, 10, 12, 12]], report)
@@ -481,7 +755,8 @@ class WaterwayTests(unittest.TestCase):
         assigned, _ = network.trace_destinations_from_ways({3: ['10'], 9876543210: ['20']})
         seeds, report, way_ids = rasterize_waterway_destinations(network, assigned, grid)
         self.assertEqual(set(way_ids), set(network.way_ids_intersecting_grid_bounds(grid)))
-        np.testing.assert_array_equal(unique_destination_labels(seeds, grid.elevation.shape),
+        counts = count_destinations(seeds, grid.elevation.shape)
+        np.testing.assert_array_equal(unique_destination_labels(seeds, counts),
                                       [[3, 3], [9876543210, 9876543210]])
         self.assertEqual(report['shared_seed_cells'], 0)
 

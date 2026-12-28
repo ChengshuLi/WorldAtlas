@@ -7,13 +7,13 @@ basin covering that point can identify the water's destination.
 from collections import defaultdict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import TypedDict
 
 import numpy as np
 from pyproj import Transformer
 from shapely import get_coordinates, points
 from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
+from typing_extensions import TypedDict
 
 from worldatlas.source_imports.shared.sources import read_vector_features
 from worldatlas.source_imports.watersheds.drainage import index_incoming_flow

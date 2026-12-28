@@ -10,6 +10,7 @@ from worldatlas.map_build import build as pipeline
 from worldatlas.map_build.execution import runtime
 from worldatlas.map_build.test_support import open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import json_bytes, pin_file, read_json, write_json
+from worldatlas.shared.runtime import runtime_identity
 
 
 class ExecutorResumeTests(unittest.TestCase):
@@ -76,6 +77,39 @@ class ExecutorResumeTests(unittest.TestCase):
         self.assertEqual(event["event"], "failed")
         self.assertEqual(event["attempt"], attempt.name)
 
+    def test_changed_computational_runtime_stops_resume_during_setup(self):
+        first = self.runner()
+        with open_prepared_pipeline(first):
+            self.execute(first)
+        changed = runtime_identity()
+        changed["numpy"] = "other-release"
+        changed["proj_database"]["sha256"] = "0" * 64
+        resumed = self.runner(resume=True)
+        with (
+            patch.object(runtime, "runtime_identity", return_value=changed),
+            patch.object(resumed, "physical") as physical,
+            self.assertRaisesRegex(ValueError, "numpy .*other-release.*proj_database"),
+        ):
+            resumed.run()
+        physical.assert_not_called()
+        self.assert_setup_failed(resumed.attempt.directory)
+
+    def test_relocated_runtime_and_storage_updates_reuse_completed_work(self):
+        first = self.runner()
+        with open_prepared_pipeline(first):
+            result = self.execute(first)
+        moved = runtime_identity()
+        moved["executable"]["path"] = "/moved/python"
+        moved["proj_database"]["path"] = "/moved/proj.db"
+        moved["boto3"] = moved["psycopg"] = "other-release"
+        resumed = self.runner(resume=True)
+        with (
+            patch.object(runtime, "runtime_identity", return_value=moved),
+            open_prepared_pipeline(resumed),
+        ):
+            self.assertEqual(self.execute(resumed), result)
+        self.assertEqual(read_json(resumed.attempt.directory / "producer.json")["runtime"], moved)
+
     def test_changed_input_pin_fails_before_reuse(self):
         first = self.runner()
         with open_prepared_pipeline(first):
@@ -119,6 +153,7 @@ class ExecutorResumeTests(unittest.TestCase):
         self.assertEqual(pin_file(identity_path), original)
         first_producer = read_json(first.attempt.directory / "producer.json")
         resumed_producer = read_json(resumed.attempt.directory / "producer.json")
+        self.assertEqual(resumed_producer["runtime"], runtime_identity())
         self.assertNotIn("code", resumed_producer)
         self.assertEqual(
             resumed_producer["source_archive"],

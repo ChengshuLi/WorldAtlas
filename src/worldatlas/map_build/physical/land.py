@@ -7,12 +7,13 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
 
 import numpy as np
 import pyarrow as pa
 import shapely as shp
 from osgeo import gdal, osr
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.map_build.core.grid import Grid, GridWindow
@@ -100,7 +101,6 @@ class LandRasterReport(TypedDict):
     feature_counts: list[int]
     land_cells: int
     land_sha256: str
-    gdal: str
 
 
 def run(
@@ -180,7 +180,6 @@ def run(
         'feature_counts': feature_counts,
         'land_cells': land_cells,
         'land_sha256': files.pin(output / 'land.tif')['sha256'],
-        'gdal': gdal.VersionInfo('--version'),
     }
     write_json(output / 'report.json', report)
     return report
