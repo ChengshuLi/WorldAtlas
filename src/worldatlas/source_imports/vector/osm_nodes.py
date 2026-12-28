@@ -6,6 +6,7 @@ from typing import NamedTuple, cast
 
 import osmium
 from osmium.filter import IdFilter
+from osmium.io import File
 from osmium.osm import NODE, Node
 
 
@@ -33,7 +34,10 @@ def read_osm_nodes(path: Path | str, ids: Set[str]) -> dict[str, OsmNode]:
     if any(number <= 0 for number in numbers):
         raise ValueError("OSM node IDs must be positive")
     nodes = {}
-    for entry in osmium.FileProcessor(path, NODE).with_filter(IdFilter(numbers)):
+    # Osmium's filename detection is case-sensitive. Use the same format
+    # for a provider's .PBF or .OSM as for its lowercase counterpart.
+    source = File(str(path), Path(path).suffix[1:].lower())
+    for entry in osmium.FileProcessor(source, NODE).with_filter(IdFilter(numbers)):
         node = cast(Node, entry)
         key = str(node.id)
         if key in nodes or node.deleted:

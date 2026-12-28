@@ -38,6 +38,11 @@ class VectorTests(unittest.TestCase):
         selection = dict(feature_id="town", source_feature_id=7,
                          expected_tags={"place": "town"})
         recipe = dict(id_field="osm_id", selections=[selection])
+        upper = path.with_suffix(".OSM")
+        upper.write_text('<osm version="0.6">' + node + '</osm>')
+        self.assertEqual(read_features(upper, **recipe), [
+            dict(feature_id="town", geometry=dict(type="Point", coordinates=[20, 10]))
+        ])
         for contents, error in [
             (node + node, "duplicate"),
             ('<node id="7" visible="false"/>', "deleted"),
@@ -176,6 +181,15 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be opened by PyArrow") as error:
             read_features(path, **self.recipe)
         self.assertIn(str(path), str(error.exception))
+
+    def test_null_attribute_never_matches_a_text_identifier(self):
+        self.recipe["selections"][0]["source_feature_id"] = "None"
+        self.write((None, "other"))
+        with self.assertRaisesRegex(ValueError, "missing"):
+            read_features(self.path, **self.recipe)
+        self.write((None, "None"))
+        row, = read_features(self.path, **self.recipe)
+        self.assertEqual(row["geometry"]["coordinates"], [21, 10])
 
     def test_missing_and_duplicate_provider_ids(self):
         self.write(("b",))

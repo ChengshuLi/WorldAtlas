@@ -630,6 +630,8 @@ class SourceGeometryTests(unittest.TestCase):
             writer.add_node(osmium.osm.mutable.Node(id=42, location=(44., 43.), version=2))
             writer.add_node(osmium.osm.mutable.Node(id=99, location=(45., 44.), version=1))
             writer.add_node(osmium.osm.mutable.Node(id=101, location=(45., 91.), version=1))
+        # Keep the provider's suffix even when it is uppercase.
+        path = path.rename(path.with_suffix('.PBF'))
         sources = Sources({'provider': path})
         specification = {'source': 'provider', 'node': 42}
         self.assertEqual(sources.resolve_recipe_point(specification, {}), (44., 43.))

@@ -472,7 +472,7 @@ class Sources:
             path = self.files[source]
             # The general OSM reader handles standalone files and archives.
             # For a .pbf file, scan for just this node to avoid storing a whole network.
-            if path.suffix != '.pbf':
+            if path.suffix.lower() != '.pbf':
                 return self.read_osm_network([source]).nodes[node]
             key = source, node
             if key not in self.points:

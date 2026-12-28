@@ -353,8 +353,8 @@ def _read_gdal_geometries(
         source_layer.SetIgnoredFields(["OGR_GEOMETRY"])
         fids = {}
         for row in source_layer:
-            key = str(row.GetField(id_field))
-            if key in provider_ids:
+            value = row.GetField(id_field)
+            if value is not None and (key := str(value)) in provider_ids:
                 if key in fids:
                     raise ValueError("selected provider feature is duplicated")
                 fids[key] = row.GetFID()
