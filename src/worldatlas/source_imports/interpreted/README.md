@@ -4,7 +4,7 @@
 
 ## Use
 
-Run the [common import command](../README.md#run-one-construction) without a cache directory. List distinct supporting files in `source_ids`. The importer links that evidence without downloading it. Each entry in `selections` pairs an output `feature_id` with a WGS84 `geometry` in longitude, latitude order.
+Run the [common import command](../README.md#run-one-construction) without a cache directory. List at least one supporting source in `source_ids`. Each ID must be unique. The importer links that evidence without downloading it. Include at least one entry in `selections`, pairing each output `feature_id` with a WGS84 `geometry` in longitude, latitude order.
 
 ## Figure traces
 
