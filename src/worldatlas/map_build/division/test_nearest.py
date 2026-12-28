@@ -193,7 +193,7 @@ class StrictNearest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing participant shore for entity 18"):
                 write_nearest_water_cell_claims(
                     grid,
-                    iter([(1, [(3, 4, 1)])]),
+                    iter([(1, np.array([[3, 4, 1]], dtype=np.uint32))]),
                     references,
                     column_windows=((0, grid.width),),
                     directory=Path(temp) / "claims",

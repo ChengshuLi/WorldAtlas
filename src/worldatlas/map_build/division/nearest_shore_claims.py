@@ -1,7 +1,7 @@
 """Write claims for land components and water cells using their nearest shores."""
 
 from collections.abc import Collection, Iterator, Set
-from itertools import accumulate, chain, groupby
+from itertools import accumulate, groupby
 from pathlib import Path
 
 import numpy as np
@@ -127,7 +127,7 @@ def _shore_search_mask_for_window(
 
 
 def iter_shore_search_masks(
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
     column_windows: tuple[tuple[int, int], ...],
 ) -> Iterator[list[tuple[tuple[int, int, int, int], np.ndarray]]]:
     """Make small Boolean rectangles for the nearest-shore search.
@@ -144,20 +144,10 @@ def iter_shore_search_masks(
         Each mask is a 2-D bool array marking eligible cells inside its bounds.
     """
     for _, batch_rows in groupby(eligible_rows, key=lambda row: row[0] // 64):
-        eligible_batch_rows = list(batch_rows)
-        row_numbers = np.asarray(
-            [row for row, _ in eligible_batch_rows], dtype=np.int64
-        )
-        row_offsets = np.fromiter(
-            accumulate((len(spans) for _, spans in eligible_batch_rows), initial=0),
-            dtype=np.intp,
-        )
-        spans = np.asarray(
-            list(
-                chain.from_iterable(row_spans for _, row_spans in eligible_batch_rows)
-            ),
-            dtype=np.uint32,
-        ).reshape(-1, 3)
+        rows, parts = zip(*batch_rows)
+        row_numbers = np.asarray(rows, dtype=np.int64)
+        row_offsets = np.fromiter(accumulate(map(len, parts), initial=0), dtype=np.intp)
+        spans = np.concatenate(parts)
         search_windows = []
         for window_start, window_end in column_windows:
             if (
@@ -171,7 +161,7 @@ def iter_shore_search_masks(
 
 def write_nearest_water_cell_claims(
     grid: Grid,
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
     reference_cells: OwnedShoreRuns,
     distance_limit: float | None = None,
     *,
@@ -225,7 +215,7 @@ def write_nearest_water_cell_claims(
             f"missing participant shore for entity {error.args[0]}"
         ) from error
 
-    def iter_claim_rows() -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+    def iter_claim_rows() -> Iterator[tuple[int, np.ndarray]]:
         """Process the eligible windows and merge their assigned spans in row order.
 
         Yields:

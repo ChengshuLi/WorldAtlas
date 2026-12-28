@@ -20,10 +20,10 @@ class MapEncodingTests(unittest.TestCase):
             physical = root / "physical"
             owners = root / "owners"
             write_layer(physical, grid, [
-                (0, [(0, 2, 17), (2, 4, 1)]),
-                (1, [(0, 4, 1)]),
+                (0, np.array([(0, 2, 17), (2, 4, 1)])),
+                (1, np.array([(0, 4, 1)])),
             ])
-            write_layer(owners, grid, [(0, [(0, 4, 17)])])
+            write_layer(owners, grid, [(0, np.array([(0, 4, 17)]))])
             map_codes = {(17, "land"): 80, (17, "water"): 320}
             for invalid, missing_class in (({}, "land"), ({(17, "land"): 80}, "water")):
                 with self.subTest(missing_class=missing_class):

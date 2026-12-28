@@ -19,7 +19,7 @@ from worldatlas.map_build.core.partition import (
     insert_segment_centres,
     split_grid_line,
 )
-from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans
+from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans, row_intervals
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
     split_runs_into_tile_columns,
@@ -84,14 +84,10 @@ def _parent_tiles(
         return
     tiles_per_row = (parent.grid.width + TILE_SIDE - 1) // TILE_SIDE
     for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
-        spans = [
-            (y, start, stop)
-            for y in rows
-            for start, stop, _ in nonzero_row_spans(*parent.row(y))
-        ]
-        if not spans:
+        spans = row_intervals((y, nonzero_row_spans(*parent.row(y))) for y in rows)
+        if not len(spans):
             continue
-        y, left, right = np.asarray(spans).T
+        y, left, right = spans.T
         source, columns, starts, stops = split_runs_into_tile_columns(
             left, right, TILE_SIDE
         )

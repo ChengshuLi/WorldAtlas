@@ -127,7 +127,7 @@ class LandFacesTests(TestCase):
             # Replace the empty grid with a valid one that already owns the islet.
             snapshot = self.context.current_ownership_directory
             snapshot.rename(self.root / "original")
-            write_layer(snapshot, self.grid, [(91, [(138, 139, 11)])])
+            write_layer(snapshot, self.grid, [(91, np.array([(138, 139, 11)]))])
             return claims
 
         with (
@@ -458,7 +458,7 @@ class LandFacesTests(TestCase):
             pass
         sources = LandSources(index, [], None)
         mask = self.root / "full"
-        write_layer(mask, grid, [(y, [(0, grid.width, 1)]) for y in range(grid.height)])
+        write_layer(mask, grid, [(y, np.array([(0, grid.width, 1)])) for y in range(grid.height)])
         with (
             open_grid(mask, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 3),

@@ -11,7 +11,12 @@ import numpy as np
 from worldatlas.geodesy.geojson import Point
 from worldatlas.map_build.core.component_grid import ComponentGrid, match_component_runs
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
+from worldatlas.map_build.core.layers import (
+    LayerReport,
+    merge_spans,
+    write_layer,
+    write_run_rows,
+)
 from worldatlas.map_build.core.partition import divide_regions, geographic_cuts
 from worldatlas.map_build.core.rle import (
     RowRunIndex,
@@ -57,7 +62,7 @@ def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport
 
 def write_single_owner_claims(
     grid: Grid,
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
     target: int,
     directory: Path | str,
 ) -> LayerReport:
@@ -73,14 +78,19 @@ def write_single_owner_claims(
     Returns:
         Claim layer report with bounds and cell counts.
     """
-    return write_layer(
-        directory,
-        grid,
-        (
-            (row_index, [(start, end, target) for start, end, _ in spans])
-            for row_index, spans in eligible_rows
-        ),
-    )
+
+    def rows() -> Iterator[tuple[int, np.ndarray]]:
+        """Replace the mask code without changing the basin's physical spans.
+
+        Yields:
+            Row number and spans labelled with the target child.
+        """
+        for y, spans in eligible_rows:
+            claims = spans.copy()
+            claims[:, 2] = target
+            yield y, claims
+
+    return write_layer(directory, grid, rows())
 
 
 def owner_spans(runs: np.ndarray, ids: np.ndarray, owners: np.ndarray) -> np.ndarray:
@@ -329,11 +339,8 @@ def _claim_rows(
                 owner_spans_by_class.append(
                     owner_spans(components.row(row_index), component_ids, child_ids)
                 )
-            # Put the land and water spans back into column order.
-            spans = np.concatenate(owner_spans_by_class)
             proposed_owner_runs = complete_row(
-                scope.grid.width,
-                spans[np.argsort(spans[:, 0], kind="stable")],
+                scope.grid.width, merge_spans(owner_spans_by_class)
             )
         else:
             proposed_owner_runs = faces.row(row_index)

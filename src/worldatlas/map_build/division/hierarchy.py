@@ -14,7 +14,12 @@ from typing import NotRequired, TypedDict
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
+from worldatlas.map_build.core.layers import (
+    LayerReport,
+    merge_spans,
+    write_layer,
+    write_run_rows,
+)
 from worldatlas.map_build.core.rle import (
     complete_row,
     nonzero_row_spans,
@@ -271,7 +276,7 @@ def assemble_ownership(
 
                 # Read one parent at a time so wide layers and many siblings
                 # do not require keeping all their files open at once.
-                claims_by_row: dict[int, dict[int, list[tuple[int, int, int]]]] = {}
+                claims_by_row: dict[int, dict[int, list[np.ndarray]]] = {}
                 for start_row, end_row, parent in active:
                     check_cancelled()
                     with open_grid(local_results[parent], grid) as children:
@@ -281,9 +286,9 @@ def assemble_ownership(
                             # Save (first column, end column, owner ID) for
                             # each stretch with an owner. Skip zero gaps.
                             claims = nonzero_row_spans(ends, owners)
-                            if claims:
+                            if len(claims):
                                 claims_by_depth = claims_by_row.setdefault(y, {})
-                                claims_by_depth.setdefault(depths[parent], []).extend(
+                                claims_by_depth.setdefault(depths[parent], []).append(
                                     claims
                                 )
 
@@ -293,7 +298,9 @@ def assemble_ownership(
                         # Combine siblings at the same depth into one row.
                         # Columns they leave untouched get code zero.
                         local_rows = [
-                            complete_row(grid.width, sorted(claims), minimum_code=1)
+                            complete_row(
+                                grid.width, merge_spans(claims), minimum_code=1
+                            )
                             for _, claims in sorted(
                                 claims_by_depth.items(), reverse=True
                             )

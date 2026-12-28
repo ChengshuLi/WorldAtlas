@@ -16,7 +16,7 @@ from shapely.geometry import shape
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer, polygon_grid_bounds
 from worldatlas.map_build.core.grid import Grid, column_windows
-from worldatlas.map_build.core.layers import column_spans
+from worldatlas.map_build.core.layers import column_spans, merge_spans
 from worldatlas.map_build.core.physical_codes import (
     PHYSICAL_CLASS_BY_CODE,
     PHYSICAL_CODE_BY_CLASS,
@@ -24,6 +24,7 @@ from worldatlas.map_build.core.physical_codes import (
 from worldatlas.map_build.core.rle import (
     RowRunGrid,
     complete_row,
+    empty_row,
     expand_run_window,
     merge_adjacent_runs,
     nonzero_row_spans,
@@ -273,29 +274,29 @@ class Scope:
 
     def iter_eligible_cell_rows(
         self,
-    ) -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+    ) -> Iterator[tuple[int, np.ndarray]]:
         """Read the nonempty rows of cells the rule can claim.
 
         Yields:
             (row_index, spans), where each span is a (first_column,
-            exclusive_end_column, 1) tuple.
+            exclusive_end_column, 1) row of the array.
         """
         for row_index in self.assignment_row_range:
             eligible_spans = nonzero_row_spans(
                 *self.eligible_cell_runs_for_row(row_index)
             )
-            if eligible_spans:
+            if len(eligible_spans):
                 yield row_index, eligible_spans
 
     def iter_physical_and_eligible_cell_rows(
         self,
-    ) -> Iterator[tuple[int, list[tuple[int, int, int]], list[tuple[int, int, int]]]]:
+    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
         """Read the same scope before and after applying the assignment filters.
 
         Yields:
             (row_index, physical_spans, eligible_spans) for each row with physical
-            cells in scope. Both lists contain (first_column, end_column, 1)
-            tuples with exclusive ends. They share one list when the filters
+            cells in scope. Both arrays contain (first_column, end_column, 1)
+            records with exclusive ends. They share one array when the filters
             return the same runs. A row can have physical cells and no eligible
             cells, such as basin water that already has an owner.
         """
@@ -304,7 +305,7 @@ class Scope:
             physical_runs = self._filter_row_by_physical_class(row_index, area)
             eligible_runs = self._apply_assignment_filters(row_index, physical_runs)
             physical_spans = nonzero_row_spans(*physical_runs)
-            if not physical_spans:
+            if not len(physical_spans):
                 continue
             eligible_spans = (
                 physical_spans
@@ -585,7 +586,7 @@ class Scope:
             polygon_mask = self._polygon_mask_for_row(row_index)
             if polygon_mask is None:
                 # This row lies outside the polygon's bounds.
-                return complete_row(self.grid.width, ())
+                return empty_row(self.grid.width)
             # A single nonzero run means the parent owns the entire row.
             parent_values = parent_runs[1]
             if len(parent_values) == 1 and parent_values[0]:
@@ -732,11 +733,8 @@ class Scope:
                     )
                 )
         if not mask_spans_by_class:
-            return complete_row(self.grid.width, ())
-        mask_spans = np.concatenate(mask_spans_by_class)
-        return complete_row(
-            self.grid.width, mask_spans[np.argsort(mask_spans[:, 0], kind="stable")]
-        )
+            return empty_row(self.grid.width)
+        return complete_row(self.grid.width, merge_spans(mask_spans_by_class))
 
     def polygon_coverage_runs_for_row(
         self, row_index: int
@@ -754,7 +752,7 @@ class Scope:
         """
         mask_row = self._polygon_mask_for_row(row_index)
         if mask_row is None:
-            return complete_row(self.grid.width, ())
+            return empty_row(self.grid.width)
         return self._polygon_mask_row_to_runs(mask_row)
 
     def _polygon_mask_for_row(self, row_index: int) -> np.ndarray | None:

@@ -443,7 +443,7 @@ class ConstructionTests(unittest.TestCase):
             # The global grid contains this local six-column scope near 0°E, 0°N.
             grid = Grid(360_000, 90_000, .001)
             west, east, north, south = 180_000, 180_006, 89_995, 89_999
-            query = complete_row(grid.width, [(west, east, 1)])
+            query = complete_row(grid.width, np.array([(west, east, 1)]))
             scope = SimpleNamespace(
                 grid=grid,
                 rule={'id': 'local-watershed', 'unit': 'cell'},

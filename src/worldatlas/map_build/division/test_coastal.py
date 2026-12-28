@@ -53,7 +53,7 @@ class CoastalProjection(unittest.TestCase):
             starting_ownership=None,
             assignment_column_windows=((0, width),),
             iter_eligible_cell_rows=lambda: iter(
-                (i, [(0, width, 1)]) for i in range(grid.height)
+                (i, np.array([[0, width, 1]], dtype=np.uint32)) for i in range(grid.height)
             ),
         )
         actual = np.zeros_like(eligible, dtype='u4')

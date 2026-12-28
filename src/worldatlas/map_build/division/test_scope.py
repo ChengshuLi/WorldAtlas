@@ -233,7 +233,7 @@ class ScopeRows(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name, code in (("physical", 1), ("parent", 1), ("snapshot", 0)):
-                rows = ((y, [(0, grid.width, code)]) for y in range(grid.height))
+                rows = ((y, np.array([(0, grid.width, code)])) for y in range(grid.height))
                 write_layer(root / name, grid, rows if code else ())
             with open_test_scope_grids(root, grid) as data:
                 rule = dict(
@@ -465,13 +465,20 @@ class ScopeRows(unittest.TestCase):
                 self.assertEqual(
                     scope.polygon_coverage_runs_for_row(8)[1].tolist(), [0]
                 )
-                expected_rows = [(row, [(18, 19, 1)]) for row in (8, 9, 10)]
-                self.assertEqual(list(scope.iter_eligible_cell_rows()), expected_rows)
+                expected_rows = [(row, [[18, 19, 1]]) for row in (8, 9, 10)]
+                self.assertEqual(
+                    [(y, spans.tolist()) for y, spans in scope.iter_eligible_cell_rows()],
+                    expected_rows,
+                )
                 component_scope = Scope(
                     dict(by_point, unit="component"), grid, *data, lambda _: components
                 )
                 self.assertEqual(
-                    list(component_scope.iter_eligible_cell_rows()), expected_rows
+                    [
+                        (y, spans.tolist())
+                        for y, spans in component_scope.iter_eligible_cell_rows()
+                    ],
+                    expected_rows,
                 )
                 # A polygon and a component point contribute to the same area.
                 separate_polygon = dict(

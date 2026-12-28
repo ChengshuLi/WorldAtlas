@@ -97,7 +97,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 ownership,
                 grid,
-                [(2, [(3, 7, 11)]), (3, [(0, 16, 12)]), (4, [(8, 9, 11)])],
+                [(2, np.array([(3, 7, 11)])), (3, np.array([(0, 16, 12)])), (4, np.array([(8, 9, 11)]))],
             )
             mask = root / "membership"
             bounds = assigned_rows(ownership / "report.json", 11)
@@ -210,7 +210,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "physical",
                 grid,
-                ((y, [(0, 12, 17), (12, 24, 1)]) for y in range(grid.height)),
+                ((y, np.array([(0, 12, 17), (12, 24, 1)])) for y in range(grid.height)),
             )
             built = HierarchyDivision(
                 geography,
@@ -245,7 +245,7 @@ class HierarchyTests(unittest.TestCase):
             write_layer(
                 root / "all-land",
                 grid,
-                ((y, [(0, grid.width, 17)]) for y in range(grid.height)),
+                ((y, np.array([(0, grid.width, 17)])) for y in range(grid.height)),
             )
             all_land = HierarchyDivision(
                 geography,
@@ -544,7 +544,7 @@ class HierarchyTests(unittest.TestCase):
             physical = root / "physical"
             write_layer(
                 physical, grid,
-                ((row, [(0, 8, 17), (8, 16, 1)]) for row in range(grid.height)),
+                ((row, np.array([(0, 8, 17), (8, 16, 1)])) for row in range(grid.height)),
             )
             compiled = RuleIndex(geography).compile_divisions()
             serial_args = self.hierarchy_arguments(root / "serial")
@@ -1030,12 +1030,12 @@ class HierarchyTests(unittest.TestCase):
             root = Path(temp)
             layers = {
                 "world": [
-                    (2, [(0, 3, 101), (3, 9, 202), (9, 720, 303)]),
-                    (259, [(0, 720, 202)]),
+                    (2, np.array([(0, 3, 101), (3, 9, 202), (9, 720, 303)])),
+                    (259, np.array([(0, 720, 202)])),
                 ],
-                "west": [(2, [(0, 3, 711)])],
-                "east": [(2, [(3, 9, 815)]), (259, [(0, 720, 816)])],
-                "nested": [(2, [(0, 3, 719)])],
+                "west": [(2, np.array([(0, 3, 711)]))],
+                "east": [(2, np.array([(3, 9, 815)])), (259, np.array([(0, 720, 816)]))],
+                "nested": [(2, np.array([(0, 3, 719)]))],
                 "empty": [],
             }
             for name, rows in layers.items():

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, MutableMapping, Sequence
+from collections.abc import Iterable, MutableMapping
 from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 from numba import njit
 from numba.core.types import int64, uint64
 from numba.typed.typeddict import Dict as NumbaDict
+
+from worldatlas.map_build.core.rle import row_intervals
 
 if TYPE_CHECKING:
     from worldatlas.map_build.division.shores import OwnedShoreRuns
@@ -75,7 +77,7 @@ def _count_shore_edges(
 
 
 def count_basin_water_cells_and_shore_edges(
-    basin_water_rows: Iterable[tuple[int, Sequence[tuple[int, int, int]]]],
+    basin_water_rows: Iterable[tuple[int, np.ndarray]],
     shores: OwnedShoreRuns,
 ) -> BasinShoreCounts:
     """Count basin water cells and shared edges with eligible shore owners.
@@ -88,10 +90,7 @@ def count_basin_water_cells_and_shore_edges(
     Returns:
         The physical water count and shared edge counts by owner.
     """
-    water = np.fromiter(
-        ((y, start, end) for y, spans in basin_water_rows for start, end, _ in spans),
-        dtype=np.dtype((np.int64, 3)),
-    )
+    water = row_intervals(basin_water_rows)
     counts = NumbaDict.empty(int64, uint64)
     total = _count_shore_edges(
         water,

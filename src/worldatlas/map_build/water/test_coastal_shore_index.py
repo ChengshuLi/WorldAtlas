@@ -86,7 +86,7 @@ class ShoreIndexTest(unittest.TestCase):
         owners = np.zeros_like(physical)
         owners[0, 7], owners[1, 0], owners[3, 0] = 101, 202, 303
         # Row zero has one water cell, at column zero.
-        basin_water_rows = [(0, [(0, 1, 1)])]
+        basin_water_rows = [(0, np.array([[0, 1, 1]], dtype=np.uint32))]
         shores = ShoreGeometry(rle(physical)).label_by_land_owner(rle(owners))
         self.assertEqual(
             count_basin_water_cells_and_shore_edges(basin_water_rows, shores),

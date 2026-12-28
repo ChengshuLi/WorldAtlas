@@ -89,7 +89,7 @@ def nearest_basin_water(
     eligible_rows = (
         (row_index, eligible_spans)
         for row_index, _, eligible_spans in basin_scope_rows
-        if eligible_spans
+        if len(eligible_spans)
     )
     first_eligible_row = next(eligible_rows, None)
     if first_eligible_row is None:
