@@ -46,7 +46,7 @@ class ShoreSearch:
             top,
             np.minimum(top + side, grid.height),
         )
-        self.tree = cKDTree(ecef_points(lat, lon))
+        self.tree = cKDTree(ecef_points(lon, lat))
         self.tile_radius = float(radius.max())
         self.mixed = np.maximum.reduceat(
             runs[:, 3], index.offsets[:-1]
@@ -101,7 +101,7 @@ class ShoreSearch:
             Candidate owners, distance limits in metres, and a mask of
             components with possible competitors.
         """
-        centers = ecef_points(latitudes, longitudes)
+        centers = ecef_points(longitudes, latitudes)
         _, nearest = self.tree.query(centers)
         owners = self.samples[nearest, 3].astype(np.uint32)
         limits = self._sample_distances(rows, columns, columns + 1, nearest)
@@ -134,7 +134,7 @@ class ShoreSearch:
             One Cartesian point per run.
         """
         return ecef_points(
-            self.grid.latitude(rows), self.grid.longitude((left + right - 1) * 0.5)
+            self.grid.longitude((left + right - 1) * 0.5), self.grid.latitude(rows)
         )
 
     def upper_bounds(

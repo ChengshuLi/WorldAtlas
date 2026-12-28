@@ -35,7 +35,7 @@ class SparseShoreTests(unittest.TestCase):
             ]
         )
         actual = shore.measure_nearest_shore_distances(
-            ecef_points(qlat, qlon), qlon, qlat, data, tree
+            ecef_points(qlon, qlat), qlon, qlat, data, tree
         )
         np.testing.assert_array_equal(actual, expected)
 
@@ -98,7 +98,7 @@ class SparseShoreTests(unittest.TestCase):
         )
         self.assertEqual(len(checked), 2)
         chord = np.linalg.norm(
-            ecef_points(lat, lon)[0] - ecef_points(q, q)[0]
+            ecef_points(lon, lat)[0] - ecef_points(q, q)[0]
         )
         self.assertTrue(all(chord < limit < 400000 for limit in checked))
         self.assertTrue(np.all(lower[:, 2] > upper))

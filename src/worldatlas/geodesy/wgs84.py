@@ -129,12 +129,12 @@ def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]
     return parts
 
 
-def ecef_points(latitudes: ArrayLike, longitudes: ArrayLike) -> NDArray[np.float64]:
+def ecef_points(longitudes: ArrayLike, latitudes: ArrayLike) -> NDArray[np.float64]:
     """Convert WGS84 surface points to Earth-centred, Earth-fixed (ECEF) coordinates.
 
     Args:
-        latitudes: N geodetic latitudes in degrees.
-        longitudes: N matching longitudes in degrees.
+        longitudes: N longitudes in degrees.
+        latitudes: N matching geodetic latitudes in degrees.
 
     Returns:
         An N-by-3 array of (x, y, z) positions in metres at zero ellipsoidal height.

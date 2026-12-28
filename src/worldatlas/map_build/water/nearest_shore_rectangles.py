@@ -144,7 +144,7 @@ class _ShoreSearch:
         owners = np.zeros(len(top), dtype=np.uint32)
         band = self.band
         owner_ids = self.owner_entity_ids
-        points = ecef_points(latitudes, longitudes)
+        points = ecef_points(longitudes, latitudes)
         distances = shore_distance.bound_nearest_shore_distances(
             latitudes,
             longitudes,

@@ -45,7 +45,7 @@ class GeodesicTests(unittest.TestCase):
 
     def test_earth_centered_axes_and_date_line(self):
         a, b = REFERENCE_GEOD.a, REFERENCE_GEOD.b
-        points = ecef_points([0, 0, 90, -90, 0, 0], [0, 90, 20, 45, -180, 180])
+        points = ecef_points([0, 90, 20, 45, -180, 180], [0, 0, 90, -90, 0, 0])
         np.testing.assert_allclose(
             points,
             [[a, 0, 0], [0, a, 0], [0, 0, b], [0, 0, -b], [-a, 0, 0], [-a, 0, 0]],

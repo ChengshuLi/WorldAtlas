@@ -8,8 +8,8 @@ from worldatlas.map_build.water import shore_distance as s
 
 def run(lat, lon, qlat, qlon):
     d = {"latitudes": np.asarray(lat, dtype=float), "longitudes": np.asarray(lon, dtype=float)}
-    t = cKDTree(ecef_points(d["latitudes"], d["longitudes"]))
-    p = ecef_points([qlat], [qlon])[0]
+    t = cKDTree(ecef_points(d["longitudes"], d["latitudes"]))
+    p = ecef_points([qlon], [qlat])[0]
 
     class Track:
         n = t.n
@@ -68,7 +68,7 @@ class Tests(unittest.TestCase):
         lat[16] = 0.0
         lon[16] = 8.983119323728861
         data = {"latitudes": lat, "longitudes": lon}
-        points = ecef_points(lat, lon)
+        points = ecef_points(lon, lat)
         point = ecef_points([0.0], [0.0])[0]
         chord = np.linalg.norm(points[0] - point)
         self.assertAlmostEqual(chord, np.linalg.norm(points[16] - point), delta=0.001)

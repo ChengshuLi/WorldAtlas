@@ -286,7 +286,7 @@ def coastal_rows(
         np.searchsorted(owners, shores.owner_entity_ids_by_run).astype(np.int32),
     )
     joined = _join_gaps(runs)
-    polar = ecef_points(grid.latitude(np.arange(grid.height)), np.zeros(grid.height))
+    polar = ecef_points(np.zeros(grid.height), grid.latitude(np.arange(grid.height)))
     for rows in batched(scope.assignment_row_range, 256):
         check_cancelled()
         ends, codes = zip(
