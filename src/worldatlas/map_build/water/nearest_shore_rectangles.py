@@ -255,32 +255,27 @@ def assign_water_cells_to_nearest_shore(
         np.minimum(columns.ravel() + block, mask_columns),
     )
     resolved_cell_count = 0
-    unresolved_rows, unresolved_columns = [], []
     while len(rectangles.first_rows):
         counts = count_selected_cells(water, rectangles)
         active = counts > 0
-        rectangles = rectangles.select(active)
+        top, bottom, left, right = rectangles
+        # The point search already checks distance bounds for individual cells.
+        single_cells = active & (bottom - top == 1) & (right - left == 1)
+        if np.any(single_cells):
+            search.assign_cells(top[single_cells], left[single_cells], output)
+            resolved_cell_count += int(np.count_nonzero(single_cells))
+
+        remaining = active & ~single_cells
+        rectangles = rectangles.select(remaining)
         if not len(rectangles.first_rows):
             break
         check_cancelled()
         owners, beyond_band = search.classify(rectangles)
         _assign_rectangles(output, water, rectangles, owners)
         resolved = (owners != 0) | beyond_band
-        resolved_cell_count += int(counts[active][resolved].sum())
+        resolved_cell_count += int(counts[remaining][resolved].sum())
+        rectangles = rectangles.select(~resolved).split()
 
-        pending = rectangles.select(~resolved)
-        top, bottom, left, right = pending
-        single_cells = (bottom - top == 1) & (right - left == 1)
-        if np.any(single_cells):
-            unresolved_rows.append(top[single_cells])
-            unresolved_columns.append(left[single_cells])
-        rectangles = pending.select(~single_cells).split()
-
-    if unresolved_rows:
-        rows = np.concatenate(unresolved_rows)
-        columns = np.concatenate(unresolved_columns)
-        search.assign_cells(rows, columns, output)
-        resolved_cell_count += len(rows)
     # Zero is a valid result beyond the coastal limit. Verify coverage by count.
     if resolved_cell_count != total_selected_cells:
         raise RuntimeError("rectangle classification accounting mismatch")

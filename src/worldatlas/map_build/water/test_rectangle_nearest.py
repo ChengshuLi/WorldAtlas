@@ -17,6 +17,22 @@ class RectangleNearest(unittest.TestCase):
         search_points.assert_not_called()
         self.assertFalse(result.any())
 
+    def test_single_cells_skip_rectangle_classification(self):
+        indexes = s.build_owner_shore_indexes(
+            dict(
+                latitudes=np.array([0.5]),
+                longitudes=np.array([-0.5]),
+                owner_entity_ids=np.array([17]),
+            ),
+            [17],
+        )
+        water = np.array([[True, False, True]])
+        with patch.object(r._ShoreSearch, "classify", side_effect=AssertionError):
+            result = r.assign_water_cells_to_nearest_shore(
+                water, 180, 89, GRID, indexes, block=1, band=250_000.0
+            )
+        np.testing.assert_array_equal(result, [[17, 0, 0]])
+
     def test_rejects_inconsistent_rectangle_inputs(self):
         valid = dict(
             water=np.ones((2, 3), dtype=bool), first_column=0, first_row=0,
@@ -164,18 +180,11 @@ class RectangleNearest(unittest.TestCase):
             },
             owners,
         )
-        with patch.object(
-            s, "assign_points_to_nearest_shore", wraps=s.assign_points_to_nearest_shore
-        ) as search_points:
-            actual = r.assign_water_cells_to_nearest_shore(
-                np.ones((3, 12), dtype=bool),
-                175,
-                88,
-                GRID,
-                indexes,
-            )
-        search_points.assert_called_once()
-        self.assertEqual(actual[1, 5], 17)
+        actual = r.assign_water_cells_to_nearest_shore(
+            np.ones((3, 12), dtype=bool), 175, 88, GRID, indexes
+        )
+        # Column 5 is equidistant from both shores on every row.
+        np.testing.assert_array_equal(actual, np.tile([17] * 6 + [18] * 6, (3, 1)))
 
 
 if __name__ == "__main__":
