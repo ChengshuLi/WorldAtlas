@@ -22,7 +22,7 @@ With one worker slot or one shard, the builder processes shards in the main proc
 
 ## How it works
 
-The coastline rasterizer validates each batch of polygons and indexes its rows by the strips they could touch. GDAL draws each strip from the original geometry in memory. The connectivity tiles still need direct lookup by feature ID to retrieve the original polygons during division.
+The coastline rasterizer validates polygons in batches and indexes them by the horizontal strips of map rows they could touch. GDAL draws each strip from the original geometry in memory. The builder also needs direct lookup by feature ID to retrieve coastline polygons when it creates connectivity tiles or rebuilds them during division.
 
 For inland water, the builder skips the `ocean` and `physical` subtypes. The ocean is already represented by the coastline. Overture's `physical` records name features such as bays and straits, and can overlap the polygons used to fill water. A missing, blank, or non-text subtype leaves the shard incomplete. The builder draws valid polygons and multipolygons from the rows that pass this check. [Overture water guide](https://docs.overturemaps.org/guides/base/#water)
 
@@ -30,7 +30,9 @@ Both rasterizers use GDAL's default polygon fill, which selects cells by their c
 
 For each water batch, the rasterizer reads and checks the selected shapes before drawing. It lists which shapes can reach each tile and keeps the original edges needed to draw that tile. It then updates the water mask one tile at a time.
 
-The physical build saves one settings file per step under `configs/`. The coastline, water-shard, union and composition reports record the checksum of the settings they used. Each water task checks that it processed all rows. It identifies geometry problems by their zero-based row numbers in the original Parquet file. Invalid polygon rows are saved to `invalid-feature-rows.json` beside the shard report. Before merging the masks, the builder checks that every shard used the same rasterizer. After the merge, it verifies that the input files still match their checksums.
+The physical build saves settings under `configs/`. The coastline, water-shard, union and composition reports record the checksum of the settings they used.
+
+Each water task checks that it processed all rows. If it finds invalid polygons, it writes their zero-based Parquet row numbers to `invalid-feature-rows.json` beside the shard report. Before merging the masks, the builder checks that every shard used the same rasterizer. After the merge, it verifies the checksums of each shard’s mask and report.
 
 ### Physical connectivity
 
@@ -60,13 +62,15 @@ The physical stage saves three files under `components/` alongside its `report.j
 
 Both archives store tile-local IDs as runs of map cells. They retain pieces with no map cell centre because these can connect neighbouring tiles. Rebuild the physical grid if any of the three files are missing.
 
-The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile must match both physical masks cell for cell. The builder checks the total against the coastline mask before subtracting inland water. This catches omitted tiles even when water covers every landmass cell in the tile. Each division reuses intact tiles. When a parent covers part of a tile, the builder reuses the dry polygons’ cell IDs and contacts in each fully covered window. It joins the windows again because clipping can remove a connection elsewhere in the tile. [How divisions use the tiles](../division/README.md#how-it-works)
+The builder joins tiles wherever interior paths cross a shared edge, including at 180°. Contact at a single point leaves two pieces separate. Each tile’s landmass and dry component IDs must cover exactly the cells in their respective masks. The builder also checks the total number of landmass cells against the coastline mask. This catches omitted tiles even when inland water covers every landmass cell in the tile.
+
+A full tile measures 1,024 × 1,024 cells and contains 64 windows of 128 × 128 cells. If a parent boundary cuts through a tile, the builder can reuse the dry component IDs and edge contacts for windows entirely inside the parent. It joins the windows again because clipping can remove a connection elsewhere in the tile. [How divisions reuse tiles](../division/README.md#parent-layers)
 
 ### Checkpoints and outputs
 
 A standalone build keeps [checkpoints, timing and code snapshots](../execution/README.md#checkpoints-and-attempts) in its output directory and prints the physical build report with timing. In a full build these records live at the run root.
 
-The physical build writes two reports. Paths below are relative to the standalone output directory (`$base/physical` in the example) or `RUN/physical` in a full build that creates the grid.
+The two reports below describe the overall build and the finished grid. The coastline, water shards and water-mask union also have individual reports. Paths are relative to the standalone output directory (`$base/physical` in the example) or `RUN/physical` in a full build that creates the grid.
 
 | Report | Contents |
 | --- | --- |
