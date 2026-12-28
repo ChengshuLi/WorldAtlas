@@ -4,13 +4,16 @@ Use one `assembled_boundary` recipe for a route made of published lines, contour
 
 ## Use
 
-List the sections in traversal order. For example, the Huasteca boundary follows a published mountain front, switches to a river bank, then returns to the front. It uses the following sections and two join hints.
+List sections in traversal order and give one join hint between each pair of neighbors. In this simplified example, the boundary follows a mountain front, switches to a riverbank at the first crossing and returns to the front at the second.
 
 ```json
-[{"line": "front"}, {"line": "bank"}, {"line": "front"}]
+{
+  "sections": [{"line": "front"}, {"line": "bank"}, {"line": "front"}],
+  "joins": [{"near": [1, 0]}, {"near": [3, 0]}]
+}
 ```
 
-For a route that follows a coast, a drainage divide and a river, name the divide in the middle section and supply its [terrain and drainage settings](../watersheds/README.md). The importer calculates the divide before resolving the two joins.
+For a route that follows a coast, a drainage divide and a river, name the divide in the middle entry of `sections` and supply its [terrain and drainage settings](../watersheds/README.md). The importer calculates the divide before resolving the two joins.
 
 ```json
 [{"line": "coast"}, {"divide": "ridge"}, {"line": "river"}]
@@ -36,7 +39,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | `drainage` (optional) | Basin layer, ID field and destination groups, with optional streams, flow corrections, known destinations and lake outlets. |
 | `evidence_sources` (optional) | List of catalog IDs cited for review. The calculation does not download these files. |
 
-A join hint selects the nearest crossing. Equal distances are resolved in longitude then latitude order, treating both signs of 180° as −180° for comparison. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A hint cannot bridge a gap. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
+A join hint selects the nearest crossing. Equal distances are resolved in longitude then latitude order, treating both signs of 180° as −180° for comparison. Where two lines overlap, the ends of the overlap and every source vertex along it are candidates. A hint cannot bridge a gap. When choosing a path with `arc_through` or a contour’s `near` hint, the closest path must be unique. Follow the [geographic construction rules](../../../../docs/geography.md#build-with-production-methods) for new routes.
 
 ### Source lines and vertices
 
@@ -77,7 +80,7 @@ To trace a DEM contour, add a named selector to `lines`.
 
 List the names of the elevation files from `sources` in `rasters`. The files must share a native grid and cover the WGS84 crop (west, south, east, north). Omit `smoothing_sigma_cells` to use the original heights. When present, it is the standard deviation in native cells of a Gaussian filter applied before tracing. Include terrain around the desired line because the crop limits both smoothing and contour tracing. GDAL traces the requested height, and `near` selects the connected line closest to that point in the raster's coordinate system.
 
-For an elevation or depth contour across the date line, give the west and east limits in signed degrees, for example `"bounds": [174, -54, -174, -46]`. This selects 174°E through 180° to 174°W. Supply aligned WGS84 raster coverage on both sides. The importer joins the native columns before smoothing and tracing. Keep `near` and join hints in signed WGS84 coordinates. This applies only to contours. Drainage domains still require increasing bounds.
+For an elevation or depth contour across the date line, give the west and east limits in signed degrees, for example `"bounds": [174, -54, -174, -46]`. This selects 174°E through 180° to 174°W. Supply aligned WGS84 raster coverage on both sides. The importer joins the native columns before smoothing and tracing. Keep `near` and join hints in signed WGS84 coordinates. For drainage domains, follow the [drainage restrictions](../watersheds/README.md#drainage-near-the-date-line).
 
 For WGS84 area rasters with a global grid declared in NetCDF metadata, the reader uses that origin and spacing even for a single tile. It checks both edges of each axis before accepting a rounding difference. Tiles without a declaration must align exactly.
 
@@ -112,7 +115,7 @@ A coordinate hint can choose a corner or crossing. The selected geometry supplie
 
 #### Connectors
 
-New geodesic connectors require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). The importer supports three ways to connect sections.
+Reject geodesic connectors by default. Exceptions require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). The importer supports three ways to connect sections.
 
 - **Explicit geodesic.** A `geodesic` section joins two selected endpoints. For grids with different resolutions, `nearest_divide` can select a corner on each native grid. The constructor measures the connector and retains both grids.
 - **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
@@ -126,19 +129,9 @@ For `via` points, the constructor recalculates and reports the attachment points
 
 Keep each continuous feature in one section. For example, to follow an ocean contour from a published ridge across 180° to a depth contour, select the ocean contour with `longitude_origin: 0`. Use its two intersections as `start` and `end`. The ridge and depth contour can keep their original longitudes.
 
-The [shared longitude helpers](../../geodesy/README.md#work-across-the-date-line) keep the original vertices and record whole turns separately. Each source line gets its own continuous grid. Only the retained sections must fit together on one grid. Basin overlays recover shared vertices by looking them up in the source. A crossing that was trimmed away cannot determine the sign of a retained endpoint on 180°. A route entirely on the date line uses −180° on either input grid.
+Each source line can use its own [longitude range](../../geodesy/README.md#work-across-the-date-line). After trimming, the whole route must fit either −180° to +180° or 0° to 360°. If a source line or the retained route crosses both Greenwich and the date line, select a shorter stretch. Touching or following either meridian is fine.
 
-For `arc_through` and contour `near` hints, the closest path must be unique. The importer compares distances in the grid’s native units. Geographic grids use neighboring copies of the hint. For a projected crop near 180° W, the importer can project a hint at 179.9° E as −180.1° so it stays beside the crop. A world grid can have candidates on both sides. Bounding boxes narrow the search. Exact squared distances to the remaining segments decide which path wins, including ties on sloping edges.
-
-For every join, a spatial index finds pairs of edges that might meet. The importer checks those pairs using the original coordinates and integer offsets. Each contact retains its position on both source edges. This prevents a rounded intersection near a bend from moving the cut to the wrong side of the bend. After trimming, the assembler chooses one sign for each shared meridian, removes duplicate vertices and counts the remaining edges. Those counts supply the reported joins and the saved `after_edges`.
-
-The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. For example, 180° to 360° becomes −180° to 0° with no extra vertex. Only a half-turn whose direction cannot be expressed by either sign needs a midpoint, as in 90° to 270°.
-
-Touching or following a meridian is fine. If an individual source or the retained route crosses both Greenwich and the date line, use a shorter selection.
-
-For drainage, both the terrain edges retained by `output_bounds` and the finished route must fit the signed grid (−180° to +180°). The importer checks each edge before finding joins because a full projected grid cell can extend beyond the requested crop. A divide ending at +180° can meet a line recorded at −180° at the same latitude. A disconnected crop at the opposite edge cannot force the choice of sign. A published line can cross the date line beyond the selected join, including when it only locates a divide endpoint.
-
-The full native cells of a terrain crop determine its reach. A cell that straddles 180° includes points, streams and lake areas on both sides. The importer places each whole feature on the crop’s longitude grid before projecting it into pixels. A crop that only touches 180° includes contacts recorded at either sign of 180°. OSM stream segments that meet on the date line share one sign for each shared node. A river ending there from 179° uses +180°, even if the source says −180°. When a stream follows the date line, the importer draws that stretch once on the local terrain grid. Adding an upstream way outside the grid cannot move the stretch to the opposite edge. A river that continues across the date line cannot supply a route on the signed drainage grid. Distant crossings outside the analysis and its drainage connections do not block the import. Selecting a published OSM line as a boundary still uses its original coordinates.
+The importer saves one `LineString` with signed longitudes. Leave crossings such as `[178, 0]` to `[-179, 1]` intact. Adding a rounded vertex at 180° can change which map cells the line crosses.
 
 ## Code and tests
 

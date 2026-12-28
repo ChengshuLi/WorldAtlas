@@ -60,9 +60,17 @@ Check the chosen boundary against larger terrain domains when sources or constru
 
 Each item in a terrain's `domains` is an object with `bounds` in `[west, south, east, north]` order, such as `{"bounds": [37.2, 44.5, 38.1, 45.1]}`. An optional `output_bounds` rectangle limits which edges the crop contributes. Both rectangles use WGS84 unless the domain sets `crs`. Use adjoining output areas and overlapping context to keep calculation-edge artifacts out of the assembled graph. Larger-crop validation expands the context while retaining those output areas and the native grid. Projected bounds avoid changing the extent through a round trip to longitude and latitude. Source lookups and final coordinates still use WGS84.
 
+### Drainage near the date line
+
+Keep drainage bounds in increasing order. The terrain edges retained by `output_bounds` and the finished route must fit between −180° and +180°. Check the full native cells along the crop edge. A projected cell can extend beyond the requested bounds and include points, streams and lake areas on both sides of 180°.
+
+A divide ending at +180° can join a line at −180° at the same latitude. The importer keeps shared OSM nodes together and draws a stream along the date line only once on the local grid. If the required drainage path crosses the date line, the importer cannot trace it on this grid. Crossings outside the analysis area and its downstream connections do not block the calculation.
+
+A [published boundary line](../boundaries/README.md#crossing-the-date-line) can cross 180° beyond the selected join, even when used only to locate a divide endpoint.
+
 ### Routing a terrain divide
 
-The importer constructs the complete interface between selected drainage groups. [Boundary assembly](../boundaries/README.md#crossing-the-date-line) locates each join on the original grid edges. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
+The importer constructs the complete interface between selected drainage groups. [Boundary assembly](../boundaries/README.md#endpoints) locates each join on the original grid edges. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
 
 ### River crossings
 
