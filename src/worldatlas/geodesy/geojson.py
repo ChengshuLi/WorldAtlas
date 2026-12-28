@@ -58,6 +58,9 @@ def _closed_ring[PointCoordinates](
     return points
 
 
+type LineCoordinates[PointCoordinates] = Annotated[
+    Coordinates[PointCoordinates], Field(min_length=2)
+]
 type Ring[PointCoordinates] = Annotated[
     Coordinates[PointCoordinates], Field(min_length=4), AfterValidator(_closed_ring)
 ]
@@ -72,7 +75,7 @@ class Geometry[Kind: str, Coordinates](TypedDict, closed=True):
 
 type Point[PointCoordinates = Position] = Geometry[Literal["Point"], PointCoordinates]
 type GeoJSONLineString[PointCoordinates = list[float]] = Geometry[
-    Literal["LineString"], Coordinates[PointCoordinates]
+    Literal["LineString"], LineCoordinates[PointCoordinates]
 ]
 type Polygon[PointCoordinates = Position] = Geometry[
     Literal["Polygon"], Coordinates[Ring[PointCoordinates]]
@@ -80,8 +83,11 @@ type Polygon[PointCoordinates = Position] = Geometry[
 
 type GeoJSONGeometry[PointCoordinates = list[float]] = Annotated[
     Point[PointCoordinates]
-    | Geometry[Literal["MultiPoint", "LineString"], Coordinates[PointCoordinates]]
-    | Geometry[Literal["MultiLineString"], Coordinates[Coordinates[PointCoordinates]]]
+    | Geometry[Literal["MultiPoint"], Coordinates[PointCoordinates]]
+    | GeoJSONLineString[PointCoordinates]
+    | Geometry[
+        Literal["MultiLineString"], Coordinates[LineCoordinates[PointCoordinates]]
+    ]
     | Polygon[PointCoordinates]
     | Geometry[
         Literal["MultiPolygon"], Coordinates[Coordinates[Ring[PointCoordinates]]]

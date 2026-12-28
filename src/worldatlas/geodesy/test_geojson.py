@@ -25,6 +25,25 @@ class GeometryTests(unittest.TestCase):
             with self.subTest(geometry=geometry), self.assertRaises(ValueError):
                 validate_geometry(geometry)
 
+    def test_each_line_requires_two_positions_but_a_multipoint_can_have_one(self):
+        point = [[0, 0]]
+        line = [[0, 0], [1, 1]]
+        for kind, coordinates in (
+            ("LineString", point),
+            ("MultiLineString", [line, point]),
+        ):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                validate_geometry({"type": kind, "coordinates": coordinates})
+
+        for kind, coordinates in (
+            ("MultiPoint", point),
+            ("LineString", line),
+            ("MultiLineString", [line]),
+        ):
+            with self.subTest(kind=kind):
+                result = validate_geometry({"type": kind, "coordinates": coordinates})
+                self.assertEqual(result.geom_type, kind)
+
     def test_rejects_crossing_polygon_and_hole_outside_outer_ring(self):
         for rings in (
             [[(0, 0), (2, 2), (0, 2), (2, 0), (0, 0)]],
