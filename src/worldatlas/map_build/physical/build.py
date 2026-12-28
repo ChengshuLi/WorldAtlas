@@ -196,7 +196,9 @@ class PhysicalBuild:
         self.timing = timing
         self.run_lock = run_lock
         self.minimum_free_bytes = configuration.get('minimum_free_bytes', 2 * (1 << 30))
-        self.water_workers = configuration.get('max_parallel_shards', 2)
+        self.water_workers = configuration.get(
+            'max_parallel_shards', control.DEFAULT_WORKERS
+        )
         self.water_batch_size = configuration['inland_water'].get('batch_size', 8192)
         self.union_rows_per_block = configuration.get('union_rows_per_block', 128)
         self.physical_rows_per_block = configuration.get('physical_rows_per_block', 128)

@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import threading
 from contextlib import closing
 from functools import partial
@@ -21,6 +20,7 @@ from worldatlas.map_build.display.modes import (
 from worldatlas.map_build.division.encoding import encode
 from worldatlas.map_build.division.hierarchy import DivisionReport, HierarchyDivision
 from worldatlas.map_build.execution.control import (
+    DEFAULT_WORKERS,
     cancellation_context,
     install_build_stop_handlers,
 )
@@ -429,7 +429,7 @@ class Pipeline:
             physical,
             self.out / "division",
             physical_inputs=physical_inputs,
-            division_workers=self.cfg.get("division_workers") or os.cpu_count() or 1,
+            division_workers=self.cfg.get("division_workers", DEFAULT_WORKERS),
             compiled_divisions=self.compiled_divisions,
             reuse=reusable_division,
             checkpoints=self.attempt.checkpoints,

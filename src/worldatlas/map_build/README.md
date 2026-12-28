@@ -60,9 +60,10 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the ID inside `archive`. A direct R2 reference supplies the bucket, key, byte size and SHA-256 in the configuration. [File verification and caching](../source_assets/README.md#how-it-works)
 
-`physical_controls.max_parallel_shards` limits how many water shards can run at once. Each worker acquires and verifies a file before rasterizing it. One process can download while another rasterizes. The same limit applies when the physical build indexes source files and calculates polygon connectivity across tiles.
+Both worker limits default to the number of logical CPUs available to the Python process, or one if Python cannot determine the count. Set either limit in the build configuration to override it.
 
-`division_workers` limits active parent processes at a hierarchy level. With one parent, the same budget applies to independent rules. A single rule can use it for polygon tiles.
+- `physical_controls.max_parallel_shards` limits concurrent water shards, source indexing and polygon tile work. Each shard worker acquires and verifies its file before rasterizing it, so one process can download while another rasterizes.
+- `division_workers` limits concurrent work at each hierarchy level. With one worker, the main process runs parents sequentially. With more workers, a lone parent can run independent rules or tiles in parallel, without nesting thread pools. Multiple parents run in separate processes, each handling its own rules in order. Waiting parents start as processes finish. If the level has fewer parents than workers, the parents split the budget evenly for tile work at the start of the level. For example, with 18 workers and 10 parents, the first eight parents in ID order can each process two tiles at once and the other two process one each.
 
 #### Geographic assignments
 

@@ -873,7 +873,8 @@ b.run(sys.argv[1], sys.argv[2])
         self.cfg.pop('max_parallel_shards')
         self.config.write_text(json.dumps(self.cfg))
         defaulted = self.root / 'default-parallel'
-        b.run(self.config, defaulted)
+        with mock.patch.object(b.control, 'DEFAULT_WORKERS', 3):
+            b.run(self.config, defaulted)
         self.assertEqual(
             sha256_file(serial / 'physical/physical-dry.tif'),
             sha256_file(defaulted / 'physical/physical-dry.tif'),
@@ -888,7 +889,7 @@ b.run(sys.argv[1], sys.argv[2])
             sha256_file(serial / 'union/water-union.tif'), sha256_file(defaulted / 'union/water-union.tif')
         )
         self.assertEqual(
-            json.loads((defaulted / 'report.json').read_text())['max_parallel_shards'], 2
+            json.loads((defaulted / 'report.json').read_text())['max_parallel_shards'], 3
         )
         # No arbitrary worker ceiling: the actual pool is naturally limited by
         # the number of independent shards, even when configuration is larger.

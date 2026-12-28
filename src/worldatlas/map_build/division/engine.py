@@ -288,7 +288,7 @@ def execute_rule(
                     land_sources=context.land_sources(dry_land=False)
                     if uses_landmass_cut(rule)
                     else None,
-                    workers=context.division_workers,
+                    workers=context.tile_workers,
                 )
             case "nearest_land":
                 result = nearest_land(context, scope, directory)
@@ -324,7 +324,8 @@ class ParentDivision:
         full_physical_grid_directory: Path | str,
         calculation_directory: Path | str,
         *,
-        division_workers: int,
+        rule_workers: int,
+        tile_workers: int,
         compiled: CompiledDivision,
         shared_reuse_inputs: DivisionReuseInputs,
         saved_rule_group_receipts: Mapping[str, RuleGroupReceipt],
@@ -344,7 +345,8 @@ class ParentDivision:
             full_physical_grid_directory: Land and water row files for the whole map.
             calculation_directory: Where this parent saves rule claims and group grids, such
                 as ``division/parent-2/calculation`` within a build.
-            division_workers: Maximum concurrent rules or tiles in this parent.
+            rule_workers: Maximum concurrent rules in this parent.
+            tile_workers: Maximum threads for tiles within a single rule.
             compiled: Direct children by ID and the rules that assign cells to them.
             shared_reuse_inputs: Physical grid, membership and child information
                 that every group must match to reuse saved work.
@@ -377,7 +379,8 @@ class ParentDivision:
                 for child_id, child in self.children_by_id.items()
             }
         )
-        self.division_workers = division_workers
+        self.rule_workers = rule_workers
+        self.tile_workers = tile_workers
         self.calculation_directory = Path(calculation_directory)
         self.calculation_directory.mkdir(exist_ok=True)
         self.full_physical_grid_directory = Path(full_physical_grid_directory)
@@ -650,7 +653,7 @@ class ParentDivision:
                         self.land_sources(dry_land=physical_class == "land"),
                         self.membership_grid,
                         directory,
-                        workers=self.division_workers,
+                        workers=self.tile_workers,
                     )
 
                 operation = clip_land
@@ -811,7 +814,7 @@ class ParentDivision:
                 reused=False,
             )
 
-        return dict(run_threaded(run, rules, self.division_workers))
+        return dict(run_threaded(run, rules, self.rule_workers))
 
     def merge_group_claims(
         self,

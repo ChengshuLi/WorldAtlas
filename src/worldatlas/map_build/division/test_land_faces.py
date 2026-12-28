@@ -88,7 +88,8 @@ class LandFacesTests(TestCase):
             grid,
             root / 'physical',
             work,
-            division_workers=1,
+            rule_workers=1,
+            tile_workers=1,
             compiled=CompiledDivision(
                 {i: dict(physical_class='land') for i in (11, 12)}, []
             ),

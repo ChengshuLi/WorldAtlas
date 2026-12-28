@@ -392,7 +392,8 @@ def divide_parent(
     *,
     checkpoints: Checkpoints,
     timing: TaskTiming,
-    division_workers: int,
+    rule_workers: int,
+    tile_workers: int,
     empty_ownership: Callable[[], Path],
     physical_shores: Callable[[], ShoreGeometry],
 ) -> ParentDivisionReceipt:
@@ -402,7 +403,8 @@ def divide_parent(
         job: Inputs and output paths for one parent.
         checkpoints: Checkpoint store for this build attempt.
         timing: Recorder for checkpoint events.
-        division_workers: Maximum concurrent rules or tiles inside this parent.
+        rule_workers: Maximum concurrent rules inside this parent.
+        tile_workers: Maximum threads for tiles within one rule.
         empty_ownership: Supplies the empty starting ownership grid.
         physical_shores: Supplies the physical shore geometry on first use.
 
@@ -475,7 +477,8 @@ def divide_parent(
             job.grid,
             job.physical,
             job.directory / "calculation",
-            division_workers=division_workers,
+            rule_workers=rule_workers,
+            tile_workers=tile_workers,
             compiled=job.compiled,
             shared_reuse_inputs=shared_reuse_inputs,
             saved_rule_group_receipts=saved_rule_group_receipts,
@@ -509,11 +512,29 @@ def divide_parent(
     return parent_receipt
 
 
+def _tile_workers(workers: int, parents: int, index: int) -> int:
+    """Split a level's worker budget evenly, giving earlier parents the remainder.
+
+    Args:
+        workers: Worker limit for the level.
+        parents: Number of parent jobs at this level.
+        index: Zero-based position in the job list.
+
+    Returns:
+        Concurrent tile workers for this parent, including the calling thread
+        when it works alone.
+    """
+    # When parents outnumber CPUs, the process queue limits active parents.
+    share, extra = divmod(workers, parents)
+    return max(1, share + (index < extra))
+
+
 def divide_parent_in_process(
     job: ParentJob,
     checkpoint_root: Path,
     attempt_id: str,
     empty_ownership: Path,
+    tile_workers: int,
     timing: TaskTiming,
 ) -> ParentDivisionReceipt:
     """Reopen the build inputs and divide one parent in a worker.
@@ -523,6 +544,7 @@ def divide_parent_in_process(
         checkpoint_root: Active build's checkpoint directory.
         attempt_id: Active build attempt used by all checkpoints.
         empty_ownership: Shared starting grid prepared by the coordinator.
+        tile_workers: This parent's share of the level's CPU budget.
         timing: Connection to the build's journal.
 
     Returns:
@@ -532,7 +554,8 @@ def divide_parent_in_process(
         job,
         checkpoints=Checkpoints(checkpoint_root, attempt_id),
         timing=timing,
-        division_workers=1,
+        rule_workers=1,
+        tile_workers=tile_workers,
         empty_ownership=lambda: empty_ownership,
         physical_shores=cache(partial(read_physical_shores, job.physical, job.grid)),
     )
@@ -746,15 +769,16 @@ class HierarchyDivision:
                         job,
                         checkpoints=self.checkpoints,
                         timing=self.timing,
-                        division_workers=self.division_workers,
+                        rule_workers=self.division_workers,
+                        tile_workers=self.division_workers,
                         empty_ownership=lambda: self.empty_ownership_directory,
                         physical_shores=self.get_physical_shore_geometry,
                     )
                     for job in jobs
                 ]
             else:
-                # Run independent parents in separate processes up to the worker
-                # limit. Each process runs its own parent's rules sequentially.
+                # Each process writes its own rule checkpoints serially. Share
+                # spare CPUs among parents for independent polygon tiles.
                 empty = self.empty_ownership_directory
                 receipts = run_processes(
                     [
@@ -764,8 +788,9 @@ class HierarchyDivision:
                             self.checkpoints.root,
                             self.checkpoints.build_attempt_id,
                             empty,
+                            _tile_workers(self.division_workers, len(jobs), i),
                         )
-                        for job in jobs
+                        for i, job in enumerate(jobs)
                     ],
                     self.division_workers,
                     self.timing,
