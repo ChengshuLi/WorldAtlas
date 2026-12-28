@@ -11,11 +11,14 @@ import numpy as np
 from numba import njit
 
 from worldatlas.geodesy.wgs84 import ecef_points
+from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.tiles import tile_centers_and_radii
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.water import shore_distance
 from worldatlas.map_build.water.shore_distance import ShoreIndexes
+
+_WATER_CELLS_PER_BATCH = 5_000
 
 
 class _RectangleBatch(NamedTuple):
@@ -139,7 +142,7 @@ class _ShoreSearch:
             self.first_row + top,
             self.first_row + bottom,
         )
-        radii += 0.01
+        radii += DISTANCE_BOUND_ROUNDING_METRES
 
         owners = np.zeros(len(top), dtype=np.uint32)
         band = self.band
@@ -176,9 +179,9 @@ class _ShoreSearch:
             output: Owner grid to update in place at those cells.
         """
         grid = self.grid
-        for first in range(0, len(rows), 5000):
+        for first in range(0, len(rows), _WATER_CELLS_PER_BATCH):
             check_cancelled()
-            batch = slice(first, first + 5000)
+            batch = slice(first, first + _WATER_CELLS_PER_BATCH)
             query_rows, query_columns = rows[batch], columns[batch]
             output[query_rows, query_columns] = (
                 shore_distance.assign_points_to_nearest_shore(
