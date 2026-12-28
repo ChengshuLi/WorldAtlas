@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import math
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
-from worldatlas.map_build.division.coastal import coastal_rows
+from worldatlas.map_build.core.layers import LayerReport, write_layer
 from worldatlas.map_build.division.nearest_shore_claims import (
     eligible_land_component_ids,
     write_nearest_land_component_claims,
@@ -140,27 +137,10 @@ def nearest_water(
     if first_eligible_row is None:
         # Skip loading the shore data when there are no claims to write.
         return write_layer(directory, scope.grid, ())
-    shores = context.shore_references_for_water(scope.starting_ownership)
-    if distance_limit is not None and shores.shore_owner_entity_ids:
-        # Compare the cost of expanding each run into nearby rows with the
-        # number of cells in the search window. Use rectangles for small
-        # scopes and bands beyond the short-arc chord bound.
-        step = MIN_RADIUS * math.radians(scope.grid.step)
-        projected = (2 * distance_limit / step + 1) * len(shores.starts)
-        columns = sum(end - start for start, end in scope.assignment_column_windows)
-        if distance_limit < MIN_RADIUS and projected <= columns * len(
-            scope.assignment_row_range
-        ):
-            return write_run_rows(
-                directory,
-                scope.grid,
-                coastal_rows(scope, shores, distance_limit),
-                trim_empty_rows=True,
-            )
     return write_nearest_water_cell_claims(
         scope.grid,
         chain((first_eligible_row,), eligible_rows),
-        shores,
+        context.shore_references_for_water(scope.starting_ownership),
         distance_limit,
         column_windows=scope.assignment_column_windows,
         directory=directory,

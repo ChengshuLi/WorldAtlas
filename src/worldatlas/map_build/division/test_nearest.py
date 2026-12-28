@@ -14,9 +14,10 @@ from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, open_grid
 from worldatlas.map_build.division.nearest_rules import nearest_land, nearest_water
 from worldatlas.map_build.division.nearest_shore_claims import write_nearest_water_cell_claims
 from worldatlas.map_build.division.scope import Scope
-from worldatlas.map_build.division.shores import OwnedShoreRuns
+from worldatlas.map_build.division.shores import OwnedShoreRuns, ShoreGeometry
 from worldatlas.map_build.water import shore_distance as nearest
 from worldatlas.map_build.water.nearest_shore_rectangles import assign_water_cells_to_nearest_shore
+from worldatlas.map_build.water.test_helpers import rle
 
 
 class StrictNearest(unittest.TestCase):
@@ -166,6 +167,27 @@ class StrictNearest(unittest.TestCase):
         self.assertEqual(
             nearest.assign_points_to_nearest_shore(query, query, indexes, band=limit - 1e-6).tolist(), [0]
         )
+
+    def test_coastal_rule_includes_exact_limit_and_breaks_ties_across_the_seam(self):
+        # Column zero is one step from both shores. The lower ID is across 180°.
+        land = np.zeros((1, 360), dtype=np.uint32)
+        land[0, -1], land[0, 1] = 17, 18
+        physical = rle(np.where(land, 17, 1))
+        grid = physical.grid
+        scope = Scope(
+            dict(physical_class="water", unit="cell", unassigned_only=False, features={}),
+            grid, physical, rle(np.ones_like(land)), rle(land), unittest.mock.Mock(),
+        )
+        context = unittest.mock.Mock()
+        context.shore_references_for_water = ShoreGeometry(physical).label_by_land_owner
+        limit = Geod(ellps="WGS84").inv(179.5, 89.5, -179.5, 89.5)[2]
+        with TemporaryDirectory() as temp:
+            path = Path(temp) / "coastal"
+            nearest_water(context, scope, path, distance_limit=limit)
+            with open_grid(path, grid) as saved:
+                ends, codes = saved.row(0)
+                self.assertEqual(ends.tolist(), [1, 2, 3, 358, 359, 360])
+                self.assertEqual(codes.tolist(), [17, 0, 18, 0, 17, 0])
 
     def test_index_builder_requires_a_shore_for_each_requested_owner(self):
         centers, _, _ = self.references([0], [0], [101])
