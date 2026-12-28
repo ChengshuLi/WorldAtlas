@@ -71,6 +71,11 @@ BEGIN
   ) THEN
     RAISE EXCEPTION 'invalid feature role counts for rule %', r.id;
   END IF;
+  IF EXISTS (
+    SELECT feature_id FROM atlas.geographic_rule_features WHERE rule_id=r.id AND role='scope_envelope'
+    EXCEPT
+    SELECT feature_id FROM atlas.geographic_rule_features WHERE rule_id=r.id AND role='boundary_line'
+  ) THEN RAISE EXCEPTION 'scope_envelope requires the same boundary_line on rule %', r.id; END IF;
   SELECT * INTO STRICT requirements FROM atlas.geographic_operation_requirements(r.operation);
   SELECT count(*) INTO targets FROM atlas.geographic_rule_targets WHERE rule_id=r.id;
   IF NOT (targets <@ requirements.target_count) THEN

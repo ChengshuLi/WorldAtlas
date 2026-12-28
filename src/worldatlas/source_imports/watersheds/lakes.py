@@ -9,7 +9,10 @@ from pydantic import Field
 from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.geodesy.geojson import read_geometry
-from worldatlas.geodesy.longitude import align_polygon_to_signed_grid
+from worldatlas.geodesy.longitude import (
+    align_polygon_to_signed_grid,
+    rectangles_from_wgs84_bounds,
+)
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
@@ -17,7 +20,6 @@ from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways,
     rasterize_waterways,
-    rectangles_from_wgs84_bounds,
 )
 
 

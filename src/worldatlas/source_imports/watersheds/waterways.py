@@ -28,7 +28,7 @@ from osmium.osm import Way as OsmWay
 from osmium.osm.types import OSMEntity
 from scipy.cluster.hierarchy import DisjointSet
 from shapely import line_merge, to_wkb
-from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
+from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
@@ -37,6 +37,7 @@ from worldatlas.geodesy.longitude import (
     bounds_rule_out_wrap,
     copies_on_signed_grid,
     path_offsets_on_grid,
+    rectangles_from_wgs84_bounds,
     split_at_dateline,
 )
 from worldatlas.geodesy.ogr import geometry_layer
@@ -214,25 +215,6 @@ def _shared_segment_ends(
             (ends[0], ends[-1]), key=lambda point: math.dist(start, point)
         )
         yield first, last
-
-
-def rectangles_from_wgs84_bounds(
-    bounds: tuple[float, float, float, float],
-) -> tuple[Polygon, ...]:
-    """Split a WGS84 crop into non-wrapping rectangles.
-
-    Args:
-        bounds: (west, south, east, north) in degrees.
-
-    Returns:
-        One rectangle for increasing bounds or two for a wrapped crop.
-    """
-    west, south, east, north = bounds
-    if west <= east:
-        return (box(west, south, east, north),)
-    # A search from 179°E to 179°W needs two narrow strips next to 180°.
-    # One box between those numbers would run through 0° instead.
-    return (box(west, south, 180, north), box(-180, south, east, north))
 
 
 def _split_source_edges(stream: LineString, cuts: SourceCuts) -> LineString:

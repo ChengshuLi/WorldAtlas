@@ -26,6 +26,12 @@ A rule's scope combines its `scope_area` polygons and scope points within the pa
 
 GDAL determines which map cell centres fall inside a `scope_area` polygon. With `unit=cell`, the polygon selects those cells. With `unit=component`, the combined polygons select a whole component only if they cover more than half its cells. For example, covering 51 of 100 cells selects the entire island. A scope point can also select it directly. This test decides which components enter the rule. For `divide_area`, a separate [majority decides ownership](#boundary-cuts-and-assignments).
 
+### Boundary envelopes
+
+A `divide_area` rule can link the same `LineString` as both `boundary_line` and `scope_envelope`. At compilation, each such line contributes one `scope_area` using its own western, eastern, southern and northern limits. A date-line crossing splits the rectangle at 180°. A line with no width or height cannot define an area.
+
+For example, a rule with three boundaries can use the canal alone for its envelope. The other two lines still divide the selected land. Their coordinates do not enlarge the rectangle. Moving a label never changes the scope.
+
 ### Land selectors
 
 Each scope or reference point for land must fall on dry land within the parent. [Choose the land scope](../../../../docs/geography.md#choose-the-land-scope) for the area rule and specify the reference separately in `nearest_land`. For example, selecting an island in `divide_area` lets it receive an owner. Its shores can attract nearby islands only if the reference selection also includes it.

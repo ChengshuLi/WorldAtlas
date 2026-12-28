@@ -9,7 +9,7 @@ import numpy as np
 from numpy.typing import NDArray
 from shapely import get_coordinates, get_rings, set_coordinates
 from shapely.affinity import translate
-from shapely.geometry import LineString, Point, Polygon
+from shapely.geometry import LineString, MultiPolygon, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
 type LongitudeOrigin = Literal[-180, 0]
@@ -197,6 +197,55 @@ class LongitudePath:
         for i in np.flatnonzero(np.abs(np.diff(longitudes)) >= 180):
             offsets[i + 1] = edge_longitude_offset(longitudes[i], longitudes[i + 1])
         self.offsets = offsets.cumsum()
+
+
+def rectangles_from_wgs84_bounds(
+    bounds: tuple[float, float, float, float],
+) -> tuple[Polygon, ...]:
+    """Split a WGS84 crop into non-wrapping rectangles.
+
+    Args:
+        bounds: (west, south, east, north) in degrees.
+
+    Returns:
+        One rectangle for increasing bounds or two for a wrapped crop.
+    """
+    west, south, east, north = bounds
+    if west <= east:
+        return (box(west, south, east, north),)
+    # A search from 179°E to 179°W needs two narrow strips next to 180°.
+    # One box between those numbers would run through 0° instead.
+    return (box(west, south, 180, north), box(-180, south, east, north))
+
+
+def line_envelope(points: Sequence[Sequence[float]]) -> Polygon | MultiPolygon:
+    """Bound one continuous line on the signed longitude grid.
+
+    Args:
+        points: WGS84 longitude and latitude pairs in path order.
+
+    Returns:
+        A rectangle, split at the date line when necessary.
+
+    Raises:
+        ValueError: The line spans no area.
+    """
+    x, y = np.asarray(points, dtype=np.float64).T
+    offsets = LongitudePath(x).offsets
+    # The extreme turns contain the extreme coordinates. Keep the original
+    # values so adding and subtracting 360° cannot move a scope edge.
+    first, last = offsets.min(), offsets.max()
+    west = float(x[offsets == first].min())
+    east = float(x[offsets == last].max())
+    if last - first > 360 or (last > first and west <= east):
+        west, east = -180.0, 180.0
+
+    bounds = west, float(y.min()), east, float(y.max())
+    # A line ending exactly on the date line can leave a zero-width strip.
+    parts = [part for part in rectangles_from_wgs84_bounds(bounds) if part.is_valid]
+    if not parts:
+        raise ValueError("a boundary envelope must span longitude and latitude")
+    return parts[0] if len(parts) == 1 else MultiPolygon(parts)
 
 
 def path_offsets_on_grid(

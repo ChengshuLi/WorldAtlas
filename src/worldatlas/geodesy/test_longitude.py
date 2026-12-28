@@ -9,6 +9,7 @@ from shapely.geometry import Polygon, box
 from worldatlas.geodesy.longitude import (
     align_polygon_to_signed_grid,
     hint_longitudes_for_crop,
+    line_envelope,
     overlapping_grid_shifts,
     split_at_dateline,
     wrap_longitude,
@@ -16,6 +17,28 @@ from worldatlas.geodesy.longitude import (
 
 
 class LongitudeTests(unittest.TestCase):
+    def test_envelope_follows_the_path_in_both_directions(self):
+        west = math.nextafter(180, 0)
+        for points, expected in (
+            (
+                [(west, 0), (-179, 2), (179, 1)],
+                box(179, 0, 180, 2).union(box(-180, 0, -179, 2)),
+            ),
+            ([(west, 0), (-179, 2)], box(west, 0, 180, 2).union(box(-180, 0, -179, 2))),
+            ([(180, 0), (-179, 1)], box(-180, 0, -179, 1)),
+            ([(-180, 0), (179, 1)], box(179, 0, 180, 1)),
+            ([(-170, 0), (0, 1), (170, 2)], box(-170, 0, 170, 2)),
+            ([(0, 0), (120, 1), (-120, 2), (0, 3)], box(-180, 0, 180, 3)),
+        ):
+            for path in (points, points[::-1]):
+                with self.subTest(path=path):
+                    self.assertTrue(line_envelope(path).equals(expected))
+
+    def test_envelope_requires_a_nonempty_area(self):
+        for points in ([(1, 0), (1, 2)], [(0, 2), (1, 2)], [(180, 0), (-180, 1)]):
+            with self.assertRaisesRegex(ValueError, "must span"):
+                line_envelope(points)
+
     def test_longitude_conversion_preserves_points_already_in_range(self):
         self.assertEqual(wrap_longitude(-170, 0), 190)
         self.assertEqual(wrap_longitude(190, -180), -170)

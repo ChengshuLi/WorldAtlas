@@ -23,6 +23,7 @@ type RuleOperation = Literal[
 type RuleFeatureRole = Literal[
     "boundary_line",
     "scope_area",
+    "scope_envelope",
     "scope_component",
     "scope_landmass",
     "reference_component",

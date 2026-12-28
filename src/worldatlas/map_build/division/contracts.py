@@ -1,13 +1,16 @@
 """Compile the six geographic operations and their relational input contracts."""
 
+import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter, ValidationError
+from shapely import to_geojson
 
-from worldatlas.geodesy.geojson import GeoJSONGeometry, Point
+from worldatlas.geodesy.geojson import GeoJSONGeometry, GeoJSONLineString, Point
+from worldatlas.geodesy.longitude import line_envelope
 from worldatlas.map_build.inputs.selection_types import (
     EligibleClass,
     GeographicEntity,
@@ -35,8 +38,7 @@ type CompiledPointFeature = CompiledFeature[Point[list[float]]]
 class CompiledFeatures(TypedDict, total=False):
     """Group validated features by role, with point geometry for point roles.
 
-    A role appears when it has links. Compilation checks which roles each
-    operation requires.
+    Compilation turns each scope_envelope link into a scope_area polygon.
     """
 
     boundary_line: list[CompiledFeature]
@@ -117,6 +119,7 @@ class CompiledDivision:
 RULE_SETTINGS_ADAPTER: TypeAdapter[RuleSettings] = TypeAdapter(RuleSettings)
 ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
     "boundary_line": frozenset(("LineString", "MultiLineString")),
+    "scope_envelope": frozenset(("LineString",)),
     "scope_area": frozenset(("Polygon", "MultiPolygon")),
     "scope_component": frozenset(("Point",)),
     "scope_landmass": frozenset(("Point",)),
@@ -468,6 +471,21 @@ class RuleIndex:
                     )
                 compiled_features.setdefault(role, []).append(
                     {"id": feature_id, "geometry": geometry}
+                )
+
+            # Resolve envelopes after reading all links so their order is immaterial.
+            for line in compiled_features.pop("scope_envelope", []):
+                if ("boundary_line", line["id"]) not in seen_links:
+                    raise ValueError(
+                        f"rule {rule_id!r}: scope_envelope {line['id']!r} "
+                        "must also be a boundary_line on this rule"
+                    )
+                points = cast(GeoJSONLineString, line["geometry"])["coordinates"]
+                compiled_features.setdefault("scope_area", []).append(
+                    {
+                        "id": line["id"],
+                        "geometry": json.loads(to_geojson(line_envelope(points))),
+                    }
                 )
 
             # Resolve any attached point to geometry so the rule can use it
