@@ -31,25 +31,44 @@ def assign_components(
         Sorted uint32 component IDs and their owner IDs. Lower IDs win exact ties.
     """
     ids = np.asarray(sorted(component_ids_to_assign), dtype=np.uint32)
-    left, right, rows, bottom, cols = component_bounds(components, ids)
+    left, right, first_rows, bottom, first_columns = component_bounds(components, ids)
     with shore_index.open_runs(components.grid) as runs:
         search = ShoreSearch(components.grid, shore_index, runs)
         lon, lat, radius = tile_centers_and_radii(
-            components.grid, left, right, rows, bottom
+            components.grid, left, right, first_rows, bottom
         )
-        owners, limits, pending = search.initial_owners(lon, lat, radius, rows, cols)
-        if pending.any():
-            # A large island may approach a shore far from its first cell.
-            # Get a tighter limit from all its runs before listing nearby tiles.
-            remaining = ids[pending]
-            bounds = limits[pending]
-            for y, left, right, i in iter_component_query_runs(components, remaining):
-                np.minimum.at(bounds, i, search.upper_bounds(y, left, right))
-            best = np.full(len(remaining), np.inf)
-            winners = np.zeros(len(remaining), np.uint32)
-            for y, left, right, i in iter_component_query_runs(components, remaining):
-                search.compare_runs(y, left, right, i, bounds, best, winners)
+        owners, upper_bounds, needs_exact_search = search.initial_owners(
+            lon, lat, radius, first_rows, first_columns
+        )
+        if needs_exact_search.any():
+            remaining_ids = ids[needs_exact_search]
+            remaining_bounds = upper_bounds[needs_exact_search]
+            # The last run can give the tightest bound for the whole island.
+            # Scan twice so even the first exact comparison can use that bound.
+            for y, left, right, component_positions in iter_component_query_runs(
+                components, remaining_ids
+            ):
+                np.minimum.at(
+                    remaining_bounds,
+                    component_positions,
+                    search.upper_bounds(y, left, right),
+                )
+
+            best_distances = np.full(len(remaining_ids), np.inf)
+            winners = np.zeros(len(remaining_ids), np.uint32)
+            for y, left, right, component_positions in iter_component_query_runs(
+                components, remaining_ids
+            ):
+                search.compare_runs(
+                    y,
+                    left,
+                    right,
+                    component_positions,
+                    remaining_bounds,
+                    best_distances,
+                    winners,
+                )
             if not winners.all():
                 raise ValueError("no reference shore within measured distance")
-            owners[pending] = winners
+            owners[needs_exact_search] = winners
     return ids, owners
