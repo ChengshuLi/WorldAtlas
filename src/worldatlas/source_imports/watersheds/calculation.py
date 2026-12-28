@@ -8,7 +8,6 @@ from typing import NamedTuple, NotRequired, cast
 
 import numpy as np
 import shapely
-from pyproj import Transformer
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
@@ -44,7 +43,7 @@ from worldatlas.source_imports.watersheds.lakes import (
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     geographic_envelope,
-    native_terrain_coverage,
+    native_terrain_bounds,
     prepare_elevation_grid,
 )
 from worldatlas.source_imports.watersheds.waterways import (
@@ -311,24 +310,17 @@ def _read_terrain_drainage(
     # Drainage also samples basin and river vectors in the signed grid.
     if any(domain['bounds'][0] >= domain['bounds'][2] for domain in domains):
         raise ValueError('a native terrain divide requires increasing bounds')
-    geographic_bounds = [
-        Transformer.from_crs(
-            domain.get('crs', 4326), 4326, always_xy=True
-        ).transform_bounds(*domain['bounds'], densify_pts=21, errcheck=True)
-        for domain in domains
-    ]
+    # A stream in the outer part of an edge cell can seed the divide even
+    # when it lies outside the requested bounds. Check each crop separately.
+    geographic_bounds = native_terrain_bounds(
+        [sources.resolve_raster_path(item) for item in terrain_settings['primary']],
+        ((domain['bounds'], domain.get('crs', 4326)) for domain in domains),
+    )
     bounds = geographic_envelope(geographic_bounds)
     coastal_land = None
     if 'coastal_land' in terrain_settings:
         coastal_land = CoastalLand(
-            sources.resolve_vector_path(terrain_settings['coastal_land']),
-            native_terrain_coverage(
-                [
-                    sources.resolve_raster_path(item)
-                    for item in terrain_settings['primary']
-                ],
-                ((domain['bounds'], domain.get('crs', 4326)) for domain in domains),
-            ),
+            sources.resolve_vector_path(terrain_settings['coastal_land']), bounds
         )
     reversed_ways = [
         str(ident) for ident in drainage_settings.get('reverse_waterways', [])

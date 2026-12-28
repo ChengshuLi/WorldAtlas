@@ -190,19 +190,30 @@ class ConstructionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
             river = Path(directory) / 'rivers.osm'
-            river.write_text('<osm version="0.6"><node id="1" lon=".001" lat=".005"/>'
-                             '<node id="2" lon=".002" lat=".003"/>'
-                             '<node id="3" lon=".001" lat=".001"/>'
-                             '<node id="4" lon=".005" lat=".001"/>'
+            river.write_text('<osm version="0.6"><node id="1" lon=".0001" lat=".005"/>'
+                             '<node id="2" lon=".0002" lat=".003"/>'
+                             '<node id="3" lon=".0001" lat=".001"/>'
+                             '<node id="4" lon=".0003" lat=".001"/>'
                              '<way id="10"><nd ref="1"/><nd ref="2"/><tag k="waterway" v="stream"/></way>'
                              '<way id="20"><nd ref="2"/><nd ref="3"/><tag k="waterway" v="stream"/></way>'
                              '<way id="30"><nd ref="2"/><nd ref="4"/><tag k="waterway" v="stream"/></way></osm>')
             files['rivers'] = river
             recipe['drainage']['local'].update(waterways=['rivers'], waterway_groups={3: ['20']})
-            with patch('worldatlas.source_imports.watersheds.calculation.prepare_elevation_grid') as terrain:
-                with self.assertRaisesRegex(ValueError, 'unresolved downstream route'):
-                    build_fixture(recipe, files)
-                terrain.assert_not_called()
+            bounds = recipe['terrains']['ridge']['domains'][0]['bounds']
+            # Both requests include the same first column of the elevation grid.
+            for west in (0., .0005):
+                bounds[0] = west
+                with self.subTest(west=west), patch(
+                    'worldatlas.source_imports.watersheds.calculation.prepare_elevation_grid'
+                ) as terrain:
+                    with self.assertRaisesRegex(ValueError, 'unresolved downstream route'):
+                        build_fixture(recipe, files)
+                    terrain.assert_not_called()
+
+            # At the next cell edge the entire fork is outside the crop.
+            bounds[0] = .001
+            _, report = build_fixture(recipe, files)
+            self.assertEqual(report['terrain']['ridge']['domains'][0]['seeds']['nearby_ways'], 0)
 
     def test_final_connector_crossing_is_rejected_by_the_pipeline(self):
         with tempfile.TemporaryDirectory() as directory:
