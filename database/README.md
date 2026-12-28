@@ -79,7 +79,7 @@ Required text uses the [shared nonblank check](../src/worldatlas/shared/README.m
 
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
 
-The importer saves `section_breaks` and the geometry in one transaction for every `assembled_boundary`. Other features omit `section_breaks`.
+`section_breaks` is an optional JSONB column. For every `assembled_boundary`, the importer saves it in the same transaction as the geometry. Other features leave it `NULL`.
 
 | Field | Meaning |
 | --- | --- |
