@@ -8,13 +8,14 @@ import numpy as np
 from pyproj import CRS, Transformer
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
-from shapely import linestrings
 from shapely.geometry import LineString
 
 from worldatlas.geodesy.wgs84 import (
     geodesic,
     geodesic_distance,
     geodesic_distances,
+    longitude_key,
+    on_native_meridian,
 )
 from worldatlas.source_imports.boundaries.assembly import Join
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
@@ -175,20 +176,6 @@ class Divide:
                 )
                 self.edges.add(tuple(sorted(edge)))
 
-    def edge_ids_and_lines(
-        self,
-    ) -> tuple[list[tuple[tuple[int, int], tuple[int, int]]], np.ndarray]:
-        """Create line geometries in the same order as their grid-edge identifiers.
-
-        Returns:
-            The ordered edge identifiers and a parallel array of Shapely lines.
-        """
-        edges = sorted(self.edges)
-        coordinates = np.asarray(
-            [(self.coordinates[a], self.coordinates[b]) for a, b in edges]
-        )
-        return edges, cast(np.ndarray, linestrings(coordinates.reshape(-1, 2, 2)))
-
     def join_at_nearest_corner(self, point: Sequence[float]) -> Join:
         """Select the closest native divide corner to a geographic reference.
 
@@ -226,7 +213,7 @@ class Divide:
         Raises:
             ValueError: The joins are invalid, coincide, or lie on disconnected pieces.
         """
-        if start.point == end.point:
+        if longitude_key(start.point) == longitude_key(end.point):
             raise ValueError('divide joins coincide')
         coordinates = dict(self.coordinates)
         split = {edge: [(0.0, edge[0]), (1.0, edge[1])] for edge in self.edges}
@@ -236,9 +223,10 @@ class Divide:
             if edge is None or edge not in split:
                 raise ValueError('join does not identify a divide edge')
             a, b = edge
-            if join.point == coordinates[a]:
+            point = on_native_meridian(join.point, coordinates[a][0])
+            if point == coordinates[a]:
                 terminal = a
-            elif join.point == coordinates[b]:
+            elif point == coordinates[b]:
                 terminal = b
             else:
                 # If the join lies halfway along A–B, make two edges,
@@ -246,10 +234,10 @@ class Divide:
                 terminal = ('join', index)
                 first, last = coordinates[a], coordinates[b]
                 axis = 0 if abs(last[0] - first[0]) >= abs(last[1] - first[1]) else 1
-                fraction = (join.point[axis] - first[axis]) / (last[axis] - first[axis])
+                fraction = (point[axis] - first[axis]) / (last[axis] - first[axis])
                 if not 0 <= fraction <= 1:
                     raise ValueError('join lies outside its divide edge')
-                coordinates[terminal] = join.point
+                coordinates[terminal] = point
                 split[edge].append((fraction, terminal))
             terminals.append(terminal)
         nodes = list(coordinates)
@@ -305,7 +293,7 @@ def cell_containing_point(
     Raises:
         ValueError: A required point is outside the crop.
     """
-    longitude, latitude = point
+    longitude, latitude = longitude_key(point)
     x, y = Transformer.from_crs(4326, grid.crs, always_xy=True).transform(
         longitude, latitude, errcheck=True
     )

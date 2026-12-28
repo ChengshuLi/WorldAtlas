@@ -12,6 +12,7 @@ from pyproj import Transformer
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
+from worldatlas.geodesy.wgs84 import longitude_key
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
@@ -414,7 +415,8 @@ def _selected_shared_forks(
             if (
                 len(groups) == 2
                 and any(groups == set(map(int, pair)) for pair in interfaces)
-                and network.nodes[node] == sources.resolve_recipe_point(waypoint, lines)
+                and longitude_key(network.nodes[node])
+                == longitude_key(sources.resolve_recipe_point(waypoint, lines))
             ):
                 shared_forks[node] = destinations
     return shared_forks

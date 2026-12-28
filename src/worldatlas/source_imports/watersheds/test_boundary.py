@@ -22,6 +22,18 @@ from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 class BoundaryTests(unittest.TestCase):
     """Check that joins and routes preserve the selected source geometry."""
 
+    def test_date_line_has_one_containing_cell_on_a_half_open_grid(self):
+        west = TerrainGrid(np.zeros((2, 3)), (-180., 1., 0., 1., 0., -1.), 'EPSG:4326')
+        east = TerrainGrid(np.zeros((2, 3)), (177., 1., 0., 1., 0., -1.), 'EPSG:4326')
+        projected = TerrainGrid(np.zeros((2, 3)), (-20038000., 1000., 0., 500., 0., -1000.), 'EPSG:3857')
+        for longitude in (-180., 180.):
+            self.assertEqual(cell_containing_point(west, (longitude, .5)), (0, 0))
+            self.assertEqual(cell_containing_point(projected, (longitude, 0.)), (0, 0))
+            self.assertIsNone(cell_containing_point(east, (longitude, .5), required=False))
+        adjacent = (float(np.nextafter(180., 0.)), .5)
+        self.assertEqual(cell_containing_point(east, adjacent), (0, 2))
+        self.assertIsNone(cell_containing_point(west, adjacent, required=False))
+
     def test_a_shared_catchment_has_no_invented_divide_inside_it(self):
         grid = TerrainGrid(np.zeros((3, 3)), (0., .01, 0., .03, 0., -.01), 'EPSG:4326')
         graph = Divide()

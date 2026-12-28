@@ -1150,6 +1150,29 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(self.build()['after_edges'], [1])
         self.assertEqual(self.row()[0]['coordinates'], [[179,0], [180,1], [-179,2], [-178,3]])
 
+    def test_discarded_date_line_crossing_cannot_change_a_cut_beside_a_bend(self):
+        grid = Grid(131072, 54613, 360 / 131072)
+        x, h = 180 - 512 * grid.step, 128 * grid.step
+        head, bend, end = [x - h, h], [x, 0.], [x + .5, .25]
+        bank = [head, bend, [x + .5, -.25]]
+        self.vector_recipe({
+            'bank': bank,
+            'extended': [*bank, [-179., .25]],
+            'cap': [[x, -1e-14], end],
+        })
+        cuts = []
+        for name in ('bank', 'extended'):
+            self.recipe.update(start={'line': name, 'vertex': 0},
+                               sections=[{'line': name}, {'line': 'cap'}],
+                               joins=[{'near': bend}])
+            self.store()
+            self.assertEqual(self.build()['after_edges'], [2])
+            saved = self.row()[0]
+            self.assertEqual(saved['coordinates'][:2], [head, bend])
+            cut = geographic_cuts([saved], grid)
+            cuts.append((cut.horizontal, cut.vertical, cut.wrap))
+        self.assertEqual(*cuts)
+
     def test_sloping_date_line_edge_meets_a_source_vertex(self):
         contact = [179.5, .5]
         self.vector_recipe({

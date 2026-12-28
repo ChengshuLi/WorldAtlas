@@ -41,16 +41,19 @@ class Topology(NamedTuple):
         )
 
 
-def line_edges(xy: np.ndarray) -> np.ndarray:
+def line_edges(xy: np.ndarray, starts: np.ndarray | slice = slice(None)) -> np.ndarray:
     """Create straight edges in source order.
 
     Args:
         xy: N-by-2 array of continuous planar coordinates.
+        starts: Indices of first vertices, or all consecutive pairs by default.
 
     Returns:
-        One Shapely line per consecutive pair of vertices.
+        One Shapely line per selected edge.
     """
-    return cast(np.ndarray, linestrings(np.stack((xy[:-1], xy[1:]), axis=1)))
+    return cast(
+        np.ndarray, linestrings(np.stack((xy[:-1][starts], xy[1:][starts]), axis=1))
+    )
 
 
 def edge_candidates(

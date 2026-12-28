@@ -205,6 +205,20 @@ def longitude_key(point: Sequence[float]) -> tuple[float, float]:
     return (-180.0 if x == 180 else x), y
 
 
+def on_native_meridian(point: Sequence[float], reference: float) -> tuple[float, float]:
+    """Use the native terrain edge's sign for a point exactly on the date line.
+
+    Args:
+        point: Signed WGS84 longitude and latitude in degrees.
+        reference: Longitude of a nearby vertex on the native grid.
+
+    Returns:
+        The original point with the local spelling of the date line.
+    """
+    x, y = longitude_key(point)
+    return (180.0 if x == -180 and reference > 0 else x), y
+
+
 def grid_edge(x: np.ndarray, turns: np.ndarray, origin: LongitudeOrigin) -> int | None:
     """Locate a path's copy of the meridian at the edge of its grid.
 

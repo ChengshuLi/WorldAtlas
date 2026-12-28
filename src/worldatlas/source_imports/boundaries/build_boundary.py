@@ -27,7 +27,6 @@ from worldatlas.source_imports.boundaries.assembly import (
     Waypoints,
     assemble_boundary_line,
     choose_intersection_join,
-    covers_point,
     section_join,
 )
 from worldatlas.source_imports.boundaries.recipe import (
@@ -322,33 +321,21 @@ def _assemble_sections(
     ]
 
     def endpoint(specification: BoundaryPoint, selected: Section) -> Join:
-        """Require an independently selected endpoint to lie on the path it cuts.
+        """Preserve an explicit endpoint index on the selected source.
 
         Args:
-            specification: Selection for the first or last boundary point.
-            selected: Section being trimmed on its source grid.
+            specification: First or last boundary point.
+            selected: Section being trimmed.
 
         Returns:
-            The original endpoint with any supporting divide edges.
-
-        Raises:
-            ValueError: The point would create a segment outside the selected path.
+            The resolved endpoint with any supporting edge or vertex.
         """
         join = resolve_section_point(specification)
-        path = selected.path
-        # GEOS can round an intersection off its input line. The intersection
-        # itself establishes membership when that line supplied the crossing.
         if 'line' in specification and specification['line'] == selected.source:
             # With an arc hint the first and closing vertices are the same
             # location. The hint chooses which way around the ring to go.
             if selected.arc_through is None:
                 join.vertex = specification['vertex']
-        elif isinstance(path, LineString) and not (
-            'intersection' in specification
-            and selected.source in specification['intersection']
-        ):
-            if not covers_point(selected, join):
-                raise ValueError('boundary endpoint is not on its selected section')
         return join
 
     first_join = endpoint(start, resolved[0])

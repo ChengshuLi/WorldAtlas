@@ -14,13 +14,71 @@ from worldatlas.source_imports.boundaries.assembly import (
     Section,
     assemble_boundary_line,
     choose_intersection_join,
-    section_join,
     route_line_through_waypoints,
+    section_join,
 )
 from worldatlas.source_imports.watersheds.boundary import Divide
 
 
 class AssemblyTests(unittest.TestCase):
+    def test_waypoint_at_either_spelling_of_a_native_corner_adds_no_detour(self):
+        for x in (-180., 180.):
+            line = LineString([(x, 0.), (x, 1.), (x * .99, 1.)])
+            for y in (0., 1.):
+                result, receipts = route_line_through_waypoints(line, [(-x, y)], 10000.)
+                self.assertEqual(list(result.coords), list(line.coords))
+                self.assertEqual(receipts[0]['length_m'], 0.)
+
+    def test_contact_keeps_its_edge_when_rounding_places_it_beside_a_vertex(self):
+        # The crossing is just past the bend. Its longitude rounds back to
+        # the bend, so the rounded point is closer to the preceding edge.
+        for sign in (-1, 1):
+            x = sign * 178.59375
+            head = (x - sign * .3515625, .3515625)
+            bend = (x, 0.)
+            end = (x + sign * .5, .25)
+            cap = LineString([(x, -1e-14), end])
+            for suffix in ([], [(-sign * 179., .25)], [(-sign * 180., .25)]):
+                vertices = [head, bend, (end[0], -.25), *suffix]
+                for order in (1, -1):
+                    bank = LineString(vertices[::order])
+                    join = choose_intersection_join(bank, cap, bend)
+                    self.assertEqual(join.point[0], x)
+                    self.assertLess(join.point[1], 0)
+                    # The same selection can end the route or join two sections.
+                    parts = [Section(bank), Section(cap)]
+                    cut = assemble_boundary_line(parts[:1], [], Join(head), join)
+                    expected = [list(head), list(bend), list(join.point)]
+                    self.assertEqual(cut.geometry['coordinates'], expected)
+                    for step in (1, -1):
+                        a, b = [Join(head), Join(end)][::step]
+                        line = assemble_boundary_line(parts[::step], [join], a, b)
+                        self.assertEqual(line.geometry['coordinates'], (expected + [list(end)])[::step])
+                        self.assertEqual(line.after_edges, [2 if step == 1 else 1])
+
+    def test_divides_meet_in_the_middle_of_opposite_date_line_edges(self):
+        first, second = Divide(), Divide()
+        first.coordinates = {(0, 0): (180., 0.), (1, 0): (180., 2.)}
+        second.coordinates = {(0, 0): (-180., 1.), (1, 0): (-180., 3.)}
+        first.edges = second.edges = {((0, 0), (1, 0))}
+        for step in (1, -1):
+            sections = [Section(first), Section(second)][::step]
+            start, end = [first.join_at_nearest_corner((180., 0.)),
+                          second.join_at_nearest_corner((-180., 3.))][::step]
+            for y in (1., 2.):
+                join = section_join(*sections, (180., y))
+                line = assemble_boundary_line(sections, [join], start, end, signed_only=True)
+                self.assertEqual(line.geometry['coordinates'], [[-180., 0.], [-180., y], [-180., 3.]][::step])
+                self.assertEqual(line.after_edges, [1])
+
+    def test_empty_divide_has_no_contact_in_either_order(self):
+        graph = Divide()
+        graph.coordinates = {(0, 0): (0., 0.), (1, 0): (0., 1.)}
+        graph.edges = {((0, 0), (1, 0))}
+        for order in (1, -1):
+            with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
+                choose_intersection_join(*[Divide(), graph][::order], (0., 0.))
+
     def test_waypoint_connections_keep_endpoints_and_declared_points(self):
         line = LineString([(i * .001, 0.) for i in range(10)])
         points = [(.002, .0002), (.006, -.0002)]
