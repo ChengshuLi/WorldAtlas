@@ -5,6 +5,7 @@ gdal_array.OpenArray shares the existing NumPy tile with the rasterizer.
 """
 
 import hashlib
+import struct
 import time
 from collections.abc import Iterable
 from enum import IntEnum
@@ -21,37 +22,16 @@ import worldatlas.geodesy.ogr as geometry_io
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.tiles import group_tile_indices
 
-
-def finite_points(
-    data: np.ndarray, starts: np.ndarray, lengths: np.ndarray, selected: np.ndarray
-) -> np.ndarray:
-    """Identify finite two-dimensional points without decoding every geometry.
-
-    Args:
-        data: Flat uint8 array of WKB bytes.
-        starts: Byte offset of each record.
-        lengths: Byte length of each record.
-        selected: Bool mask of records to inspect.
-
-    Returns:
-        Bool array marking standard finite Point records in either byte order.
-    """
-    result = np.zeros(len(starts), dtype=np.bool_)
-    indices = np.flatnonzero(selected & (lengths == 21))
-    if not len(indices):
-        return result
-    offsets = starts[indices]
-    headers = data[offsets[:, None] + np.arange(5)]
-    little = np.all(headers == [1, 1, 0, 0, 0], axis=1)
-    big = np.all(headers == [0, 0, 0, 0, 1], axis=1)
-    for mask, dtype in ((little, '<f8'), (big, '>f8')):
-        slots = np.flatnonzero(mask)
-        if len(slots):
-            coordinates = (
-                data[offsets[slots, None] + np.arange(5, 21)].view(dtype).reshape(-1, 2)
-            )
-            result[indices[slots]] = np.all(np.isfinite(coordinates), axis=1)
-    return result
+_POLYGON_TYPES = (ogr.wkbPolygon, ogr.wkbMultiPolygon)
+# Shapely accepts some encodings that GDAL rejects. Batch only standard 2D
+# WKB headers in either byte order and let GDAL interpret everything else.
+_BATCH_HEADERS = pa.array(
+    [
+        struct.pack(order + 'BI', endian, kind)
+        for order, endian in (('<', 1), ('>', 0))
+        for kind in (ogr.wkbPoint, ogr.wkbLineString, *_POLYGON_TYPES)
+    ]
+)
 
 
 class GeometryStatus(IntEnum):
@@ -82,57 +62,36 @@ def _read_polygons(
         Bounds (west, south, east, north) for each valid polygon in source
         order, status per input row, and the first fatal error row or None.
     """
-    valid_bits, byte_offsets, geometry_bytes = geometry.buffers()
-    count = len(geometry)
-    status = np.zeros(count, dtype=np.uint8)
-    offsets = np.frombuffer(
-        byte_offsets,
-        dtype=np.int64 if pa.types.is_large_binary(geometry.type) else np.int32,
-    )
-    # An Arrow slice shares its buffers with the original array.
-    start, end = geometry.offset, geometry.offset + count
-    starts = offsets[start:end]
-    lengths = offsets[start + 1 : end + 1] - starts
-    data = (
-        np.frombuffer(geometry_bytes, dtype=np.uint8)
-        if geometry_bytes is not None
-        else np.empty(0, dtype=np.uint8)
-    )
     selected = np.asarray(selected, dtype=np.bool_)
-    has_geometry = np.ones(count, dtype=np.bool_)
-    if valid_bits is not None:
-        bits = np.frombuffer(valid_bits, dtype=np.uint8)
-        positions = np.arange(start, end)
-        has_geometry = (bits[positions // 8] & (1 << (positions % 8))) != 0
-
-    # A finite point needs no GDAL object because it cannot fill an area.
-    points = finite_points(data, starts, lengths, selected & has_geometry)
-    status[points] = GeometryStatus.NON_POLYGON
-    # GEOS validates ordinary polygon records in a single batch. Leave other
-    # encodings to GDAL, which also decides how to classify malformed records.
-    remaining = selected & ~points
-    lengths_ok = (lengths >= 5) & (lengths <= np.iinfo(np.int32).max)
-    candidates = np.flatnonzero(remaining & has_geometry & lengths_ok)
-    headers = data[starts[candidates, None] + np.arange(5)]
-    little = (headers[:, 0] == 1) & np.all(headers[:, 2:] == 0, axis=1)
-    big = np.all(headers[:, :4] == 0, axis=1)
-    kinds = (ogr.wkbPolygon, ogr.wkbMultiPolygon)
-    standard = (little & np.isin(headers[:, 1], kinds)) | (
-        big & np.isin(headers[:, 4], kinds)
-    )
-    candidates = candidates[standard]
+    status = np.zeros(len(geometry), dtype=np.uint8)
+    bounds = np.empty((len(geometry), 4), dtype=np.float64)
+    # Arrow registers these compute kernels dynamically. The WKB header is
+    # one byte for byte order and four for type. GDAL takes a signed int size.
+    lengths = pc.binary_length(geometry)  # pyright: ignore[reportAttributeAccessIssue]
+    sizes = lengths.fill_null(0).to_numpy()
+    lengths_ok = (sizes >= 5) & (sizes <= np.iinfo(np.int32).max)
+    headers = pc.binary_slice(geometry, 0, 5)  # pyright: ignore[reportAttributeAccessIssue]
+    standard = pc.is_in(  # pyright: ignore[reportAttributeAccessIssue]
+        headers, value_set=_BATCH_HEADERS
+    ).to_numpy(zero_copy_only=False)
+    candidates = np.flatnonzero(selected & lengths_ok & standard)
     shapes = shp.from_wkb(
-        geometry.take(pa.array(candidates)).to_numpy(zero_copy_only=False),
-        on_invalid='ignore',
+        geometry.take(candidates).to_numpy(zero_copy_only=False), on_invalid='ignore'
     )
+    # Points and lines cannot fill a cell. Only polygons need a validity check.
     decoded = ~shp.is_missing(shapes) & ~shp.is_empty(shapes)
-    valid = decoded & shp.is_valid(shapes)
-    status[candidates[decoded]] = GeometryStatus.INVALID_POLYGON
-    status[candidates[valid]] = GeometryStatus.POLYGON
-    bounds = np.empty((count, 4), dtype=np.float64)
-    bounds[candidates[valid]] = shp.bounds(shapes[valid])
-    for index in np.flatnonzero(remaining & (status == GeometryStatus.SKIPPED)):
-        if not has_geometry[index]:
+    areas = decoded & (shp.get_dimensions(shapes) == 2)
+    status[candidates[decoded & ~areas]] = GeometryStatus.NON_POLYGON
+    polygon_rows = candidates[areas]
+    polygons = shapes[areas]
+    valid = shp.is_valid(polygons)
+    status[polygon_rows] = GeometryStatus.INVALID_POLYGON
+    status[polygon_rows[valid]] = GeometryStatus.POLYGON
+    bounds[polygon_rows[valid]] = shp.bounds(polygons[valid])
+
+    # GDAL decides the status of nonstandard, empty and undecodable records.
+    for index in np.flatnonzero(selected & (status == GeometryStatus.SKIPPED)):
+        if not geometry[index].is_valid:
             status[index] = GeometryStatus.MISSING
             break
         if not lengths_ok[index]:
@@ -145,7 +104,7 @@ def _read_polygons(
         if shape is None or shape.IsEmpty():
             status[index] = GeometryStatus.MALFORMED
             break
-        if ogr.GT_Flatten(shape.GetGeometryType()) not in kinds:
+        if ogr.GT_Flatten(shape.GetGeometryType()) not in _POLYGON_TYPES:
             status[index] = GeometryStatus.NON_POLYGON
         elif shape.IsValid():
             status[index] = GeometryStatus.POLYGON

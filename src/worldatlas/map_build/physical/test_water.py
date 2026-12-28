@@ -318,7 +318,7 @@ class WaterShardTests(unittest.TestCase):
             gdal.Open(str(out / 'water.tif')).ReadAsArray(), expected
         )
 
-    def test_point_shortcut_matches_ogr_for_endianness_dimensions_and_nonfinite_values(
+    def test_point_status_matches_ogr_for_endianness_dimensions_and_nonfinite_values(
         self,
     ):
         out = self.path / 'point-kernel'
@@ -357,19 +357,47 @@ class WaterShardTests(unittest.TestCase):
                 self.assertEqual(failed, 0 if expected == 2 else None)
                 self.assertEqual(int(raster.ReadAsArray().sum()), 0)
 
-    def test_finite_points_bypass_ogr_and_failed_batches_release_parsed_geometry(self):
+    def test_standard_points_and_lines_use_batch_decoding(self):
         kernel = WaterBatch()
         raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         raster.SetGeoTransform((-180, 45, 0, 90, 0, -45))
-        points = [struct.pack('<BIdd', 1, 1, 1.0, 2.0), struct.pack('>BIdd', 0, 1, -3.0, 4.0)]
+        line = ogr.CreateGeometryFromWkt('LINESTRING (0 0, 1 2)')
+        point = ogr.CreateGeometryFromWkt('POINT (1 2)')
+        records = [
+            bytes(shape.ExportToWkb(order))
+            for order in (ogr.wkbXDR, ogr.wkbNDR)
+            for shape in (line, point)
+        ]
         with mock.patch.object(
-            ogr, 'CreateGeometryFromWkb', side_effect=AssertionError('finite point was parsed')
+            ogr, 'CreateGeometryFromWkb', side_effect=AssertionError('per-row decode')
         ):
             status, failed = kernel.burn(
-                raster, pa.array(points), [1, 1], Grid(8, 4, 45), 4
+                raster, pa.array(records), [1] * 4, Grid(8, 4, 45), 4
             )
-        self.assertEqual(status.tolist(), [3, 3])
+        self.assertEqual(status.tolist(), [3] * 4)
         self.assertIsNone(failed)
+        self.assertFalse(raster.ReadAsArray().any())
+
+    def test_line_status_preserves_gdal_interpretation_and_first_failure(self):
+        # GDAL can read a one-vertex line even though GEOS cannot. A truncated
+        # line is malformed, and records after it must remain skipped.
+        single = struct.pack('<BIIdd', 1, ogr.wkbLineString, 1, 1.0, 2.0)
+        line = bytes(ogr.CreateGeometryFromWkt('LINESTRING (0 0, 1 2)').ExportToWkb())
+        empty = struct.pack('>BII', 0, ogr.wkbLineString, 0)
+        for bad in (line[:-1], empty, b'\x02' + line[1:]):
+            with self.subTest(bad=bad):
+                geometry = pa.array([None, single, line, bad, line], type=pa.large_binary())
+                raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
+                status, failed = WaterBatch().burn(
+                    raster, geometry.slice(1), [1] * 4, Grid(8, 4, 45), 4
+                )
+                self.assertEqual(status.tolist(), [3, 3, 2, 0])
+                self.assertEqual(failed, 2)
+                self.assertFalse(raster.ReadAsArray().any())
+
+    def test_failed_batches_release_parsed_geometry(self):
+        kernel = WaterBatch()
+        raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         polygon = bytes(
             ogr.CreateGeometryFromWkt(
                 'POLYGON ((-180 90,-135 90,-135 45,-180 45,-180 90))'
