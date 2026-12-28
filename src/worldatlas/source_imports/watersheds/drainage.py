@@ -18,6 +18,7 @@ from worldatlas.geodesy.wgs84 import geodesic_distances
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
 UNKNOWN = -1
+ROWS_PER_BATCH = 128
 
 
 def _check_cell_coordinates(lon: ArrayLike, lat: ArrayLike) -> None:
@@ -103,11 +104,10 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
         Args:
             first: First terrain row in the batch.
         """
-        last = min(height, first + 128)
-        # A block ending at row 127 needs row 128 to measure the distances
-        # from the last row to its neighbors below.
+        last = min(height, first + ROWS_PER_BATCH)
+        # Include the next row to measure distances across the batch boundary.
         stop = min(height, last + 1)
-        columns, rows = np.meshgrid(np.arange(width), np.arange(first, stop))
+        rows, columns = np.ogrid[first:stop, :width]
         lon, lat = to_geo.transform(
             *grid.cell_coordinates(rows, columns), errcheck=True
         )
@@ -125,7 +125,7 @@ def neighbor_distances_metres(grid: TerrainGrid) -> np.ndarray:
 
     with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as executor:
         # Consume every result so errors in a worker reach the caller.
-        list(executor.map(calculate_rows, range(0, height, 128)))
+        list(executor.map(calculate_rows, range(0, height, ROWS_PER_BATCH)))
     return distances
 
 
