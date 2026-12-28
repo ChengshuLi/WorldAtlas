@@ -81,6 +81,8 @@ class LandFacesTests(TestCase):
         self.sources = write_test_coastline(root, grid, land, timing, self.lock)
         work = root / 'work'
         work.mkdir()
+        checkpoints = Checkpoints(root / 'checkpoints', 'test')
+        checkpoints.source_checks.mkdir(parents=True)
         self.context = ParentDivision(
             0,
             grid,
@@ -92,7 +94,7 @@ class LandFacesTests(TestCase):
             ),
             shared_reuse_inputs={'land_owner_order': [11, 12]},
             saved_rule_group_receipts={},
-            checkpoints=Checkpoints(root / 'checkpoints', 'test'),
+            checkpoints=checkpoints,
             timing=timing,
             get_physical_shore_geometry=lambda: ShoreGeometry(
                 self.context.full_physical_grid

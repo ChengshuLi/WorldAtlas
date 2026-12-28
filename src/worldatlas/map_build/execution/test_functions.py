@@ -50,6 +50,15 @@ class RepositoryIdentityTests(unittest.TestCase):
 
 
 class FilePinsTests(unittest.TestCase):
+    def test_missing_configured_source_directory_raises(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.write_bytes(b'input')
+            pins = RunFilePins(root / 'missing')
+            with self.assertRaises(FileNotFoundError):
+                pins.source_digest(source)
+
     def test_workers_only_share_checks_for_unchanged_sources_in_one_attempt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

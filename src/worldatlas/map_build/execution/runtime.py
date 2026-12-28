@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import shutil
 import subprocess
@@ -102,7 +103,8 @@ class RunFilePins:
         """Start a checksum cache for one build attempt.
 
         Args:
-            source_checks: Directory shared by workers checking large input files.
+            source_checks: Existing directory shared by workers checking large
+                input files. Omit it to cache checksums in this process only.
         """
         self._source_checks = source_checks
         self._checksums: dict[Path, tuple[FileStamp, str]] = {}
@@ -119,7 +121,7 @@ class RunFilePins:
         Raises:
             ValueError: The file changed during verification.
         """
-        if self._source_checks is None or not self._source_checks.is_dir():
+        if self._source_checks is None:
             return self.pin(path)["sha256"]
         stamp = file_stamp(path.stat())
         record = self._source_checks / "-".join(map(str, stamp))
@@ -129,7 +131,7 @@ class RunFilePins:
             fcntl.flock(stream, fcntl.LOCK_EX)
             stream.seek(0)
             digest = stream.read()
-            missing = len(digest) != 32
+            missing = len(digest) != hashlib.sha256().digest_size
             if missing:
                 digest = bytes.fromhex(self.pin(path)["sha256"])
             if file_stamp(path.stat()) != stamp:

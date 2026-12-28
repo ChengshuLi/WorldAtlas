@@ -111,10 +111,9 @@ class HierarchyTests(unittest.TestCase):
         directory.mkdir()
         timing = Timing(directory / "timing-events.jsonl")
         self.addCleanup(timing.close)
-        return dict(
-            checkpoints=Checkpoints(directory / "checkpoints", "test"),
-            timing=timing,
-        )
+        checkpoints = Checkpoints(directory / "checkpoints", "test")
+        checkpoints.source_checks.mkdir(parents=True)
+        return dict(checkpoints=checkpoints, timing=timing)
 
     def hierarchy_arguments(self, directory):
         arguments = self.checkpoint_arguments(directory)
