@@ -130,7 +130,9 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 4. **Preview difficult boundaries.** Before the first full build, overlay proposed lines, labels and ownership on relief and mapped water. Check both sides at junctions, outlets and islands. Include adjoining lines when checking continuity across 180°.
 
-5. **Build when the map can settle the question.** Group related corrections into one [parent build](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Name it `<division>-pass-<N>`. If the decision depends on how boundaries, anchors and water rules interact, run them together before spending more time on isolated trials. Reuse the completed build for review.
+5. **Build when the map can settle the question.** Group related corrections into one [parent build](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Name it `<division>-pass-<N>`. Reuse the completed build for review.
+
+   When boundaries, anchors and water rules interact, test them together locally before running more isolated trials. For example, a candidate build can show which islands would change hands while a proposed source exception is still under review. If an explicit build hold prevents that test, flag the conflict immediately with the preview, the decision at stake and the smallest test that would settle it.
 
 ## Review the map and the cells
 
@@ -154,13 +156,13 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Narrow channels.** Check who owns each bank and any intervening islands. The nearest [eligible shore cell centre](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) can lie across the channel from the nearest point on the shoreline. If that explains a `nearest_water` result and land ownership is correct, keep the land boundary.
    - **Calculated routes.** For contours, vary the level and smoothing separately and check unstable routes against independent evidence. Keep a well-supported line when changing it would only improve connectivity statistics.
 
-6. **Check for regressions.** Use the build and viewer results to verify exact parent coverage, unchanged ownership outside the parent and an unchanged physical grid. Compare with the previous verified pass when available. After several refinements or a migration, also compare with the last accepted build before the changes using `--compare-to EARLIER_BUILD`. Check the baseline shown in the viewer.
+6. **Check for regressions.** Use the build and viewer results to verify exact parent coverage, unchanged ownership outside the parent and an unchanged physical grid. Compare with the previous verified pass when available. Before a migration or a series of refinements, keep the last accepted build and its [reused files](../src/worldatlas/map_build/README.md#reuse-and-cleanup) available through review. Use `--compare-to EARLIER_BUILD` to check the cumulative effect. Confirm the baseline shown in the viewer.
 
    - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the sets of names differ, it shows the maps without change totals. Compare the maps visually and establish which children correspond before counting changes.
    - **Changed cells.** Use **Compare** to review each change group. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. For an equivalent rewrite, verify identical assignments. For a geographic correction, judge both maps against the intended feature.
    - **Changed methods.** Compare the changed rules and source decisions with the baseline even when no cells moved. Check which exceptions, connectors, scopes and exclusions from the distance search appeared or disappeared. An unchanged total can hide a new exception.
 
-7. **Decide when to stop.** Before another trial, identify which result would change the decision. If trials repeat the same failure, reconsider the defining feature or try a different source. Where two routes differ only within the uncertainty of the sources, prefer the simpler supported route. Fix confirmed errors before recommending finalization. Reopen a choice only when new evidence, a changed input or an unresolved error could change the decision.
+7. **Decide when to stop.** Before another trial, check the alternatives already tested and identify which result would change the decision. Reuse the earlier comparison unless the inputs or evidence have changed. If trials repeat the same failure, reconsider the defining feature or try a different source. Where two routes differ only within the uncertainty of the sources, prefer the simpler supported route. Fix confirmed errors before recommending finalization.
 
 ## Report and hand off the division
 
@@ -169,7 +171,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 1. **Visual.** In the final reply, give each updated parent a clickable link labeled with its name and pass number. Append `#<parent_id>` to the viewer’s absolute file path.
    - **Granularity exploration.** Link to `granularity-review.html` and include one representative comparison map inline.
    - **Initial division and refinement.** Link to `division-review.html`. Add a close-up when it helps explain a decision.
-2. **Changes.** Name the physical feature, the reason for the choice and any important tradeoff. Explain any new departure from the recipe, source exception or calculated connector. Distinguish rules, boundaries, segments and distinct source files. Keep the same unit and geographic scope across passes.
+2. **Changes.** Name the physical feature and any important tradeoff. For a disputed choice, point to the comparison and say why the preferred route won over the strongest alternative. Explain any new departure from the recipe, source exception or calculated connector. Distinguish rules, boundaries, segments and distinct source files. Keep the same unit and geographic scope across passes.
 3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, name the comparison pass and give changed land and water cell counts separately. If [child names differ](#review-the-map-and-the-cells) and exact counts are unavailable, report what the visual comparison showed. Explain any changes to child definitions.
 4. **Next step.** Distinguish a preview, a reviewed build and a verified handoff. Recommend a correction or finalization and state who owns any remaining work. Group related decisions that need the user and show the competing maps. Describe the best result tested without claiming it is the only possible solution.
 
