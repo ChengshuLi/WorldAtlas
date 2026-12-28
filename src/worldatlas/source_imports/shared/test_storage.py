@@ -183,6 +183,18 @@ class StorageTests(unittest.TestCase):
             self.save([dict(feature_id="point-a", geometry={"type": "Point", "coordinates": [3, 4]})])
         self.assertEqual(self.rows(), before)
 
+    def test_reimport_without_section_breaks_clears_saved_joins(self):
+        geometry = {"type": "LineString", "coordinates": [[0, 0], [1, 1], [2, 0]]}
+        line = dict(feature_id="line", geometry=geometry)
+        breaks = dict(after_edges=[1], sha256="a" * 64)
+        query = "SELECT geometry, section_breaks FROM atlas.source_features WHERE id='line'"
+
+        self.save([dict(line, section_breaks=breaks)])
+        self.assertEqual(self.database.execute(query).fetchone(), (geometry, breaks))
+
+        self.save([line])
+        self.assertEqual(self.database.execute(query).fetchone(), (geometry, None))
+
     def test_save_preserves_small_coordinates_and_unselected_features(self):
         self.build()
         geometry = {"type": "Point", "coordinates": [-0.0, 1e-24]}
