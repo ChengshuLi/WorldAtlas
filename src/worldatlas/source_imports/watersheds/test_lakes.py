@@ -76,6 +76,39 @@ class LakeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'expected outlet'):
                     self.read([exit_way], {'8': [1]}, reverse=[1], bounds=bounds)
 
+    def test_opposite_shore_sign_preserves_outlet_direction_and_water_cells(self):
+        for sign in (-1, 1):
+            with self.subTest(sign=sign):
+                self.lake = box(sign * 179.5, 0, -sign * 180, 1)
+                left = 179. if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((2, 4)), (left, .25, 0, 1, 0, -.5), 'EPSG:4326')
+                shore = (sign * 179.5, .5)
+                bounds = grid.geographic_bounds()
+                lakes = self.read([[shore, (sign * 178, .5)]], {'8': [1]}, bounds=bounds)
+                seeds = {8: np.zeros((2, 4), bool)}
+                seed_lake_outlets(grid, lakes, seeds, None)
+                expected = [False, False, True, True][::sign]
+                np.testing.assert_array_equal(seeds[8], [expected, expected])
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([[shore, (sign * 179.75, .5)]], {'8': [1]}, bounds=bounds)
+
+    def test_crossing_lake_aligns_island_before_validation_and_crop_selection(self):
+        # On the raw plane the island appears outside the enclosing shoreline.
+        self.lake = Polygon(box(-179, 0, 179, 1).exterior,
+                            [box(-179.8, .1, -179.2, .9).exterior])
+        grid = TerrainGrid(np.zeros((1, 5)), (-180., .2, 0, .6, 0, -.2), 'EPSG:4326')
+        lakes = self.read([[(179, .5), (178, .5)]], {'8': [1]}, bounds=grid.geographic_bounds())
+        seeds = {8: np.zeros((1, 5), bool)}
+        seed_lake_outlets(grid, lakes, seeds, None)
+        self.assertTrue(seeds[8][0, 0])
+        self.assertFalse(seeds[8][0, 2])
+        self.assertTrue(seeds[8][0, 4])
+
+    def test_an_invalid_lake_still_fails_after_alignment(self):
+        self.lake = Polygon([(179, 0), (-180, 1), (179, 1), (-180, 0)])
+        with self.assertRaisesRegex(ValueError, 'valid geometry'):
+            self.read([self.outflow], {'8': [1]}, bounds=(179, 0, 180, 1))
+
     def test_date_line_contact_does_not_paint_lake_area_across_the_edge(self):
         grid = TerrainGrid(np.zeros((2, 2)), (-180., .5, 0., 1., 0., -.5), 'EPSG:4326')
         lakes = {8: [box(179.5, 0, 180, 1)], 9: [box(-180, 0, -179.5, 1)]}

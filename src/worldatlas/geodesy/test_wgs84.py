@@ -5,8 +5,10 @@ import unittest
 
 import numpy as np
 from pyproj import Geod
+from shapely.geometry import box
 
 from worldatlas.geodesy.wgs84 import (
+    continuous_polygon,
     geodesic,
     geodesic_distance,
     geodesic_distances,
@@ -50,6 +52,11 @@ class GeodesicTests(unittest.TestCase):
             self.assertEqual(longitudes_near_crop((x, 1.), 178, -178), [180.])
             self.assertEqual(longitudes_near_crop((x, 1.), -191, -174), [-180.])
         self.assertEqual(longitudes_near_crop((-170, 0), 184, 200), [190.])
+
+    def test_full_width_outlines_keep_both_edges_with_or_without_extra_vertices(self):
+        band = box(-180, 80, 180, 90)
+        for polygon in (band, band.segmentize(100)):
+            self.assertTrue(continuous_polygon(polygon).equals_exact(polygon, 0))
 
     def test_signed_date_line_crossings_preserve_original_vertices(self):
         west = -179.12345678901234

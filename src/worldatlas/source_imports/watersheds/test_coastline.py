@@ -27,6 +27,17 @@ class CoastalLandTests(TestCase):
             coast = CoastalLand(path, (0., 0., 1., 1.))
             np.testing.assert_array_equal(coast.ocean_cells(grid), np.zeros((2, 2), dtype=bool))
 
+    def test_coast_uses_the_near_side_of_the_date_line(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / 'land.geojson'
+            for sign in (1, -1):
+                path.write_text(json.dumps(mapping(box(sign * 179.5, 0, -sign * 180, 1))))
+                left = 179. if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((1, 4)), (left, .25, 0, 1, 0, -1), 'EPSG:4326')
+                coast = CoastalLand(path, grid.geographic_bounds())
+                expected = [True, True, False, False][::sign]
+                np.testing.assert_array_equal(coast.ocean_cells(grid), [expected])
+
     def test_coastline_source_must_cover_land_with_polygons(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / 'line.geojson'

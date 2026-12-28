@@ -8,8 +8,8 @@ import numpy as np
 from pydantic import Field
 from shapely.geometry import LineString, Point, Polygon
 
-from worldatlas.geodesy.geojson import validate_geometry
-from worldatlas.geodesy.wgs84 import signed_grid_copies
+from worldatlas.geodesy.geojson import read_geometry
+from worldatlas.geodesy.wgs84 import continuous_polygon, signed_grid_copies
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
@@ -85,22 +85,6 @@ def _outlet_group(
     return groups.pop()
 
 
-def _lake_queries(bounds: tuple[float, float, float, float]) -> list[Polygon]:
-    """Use the same closed crop for lake selection and rasterization.
-
-    Args:
-        bounds: West, south, east and north in WGS84 degrees.
-
-    Returns:
-        Rectangles covering the crop on both sides of the date line.
-    """
-    return [
-        query
-        for area in rectangles_from_wgs84_bounds(bounds)
-        for query in signed_grid_copies(area)
-    ]
-
-
 def read_lake_destinations(
     sources: Sources,
     layers: Sequence[LakeLayer],
@@ -125,7 +109,7 @@ def read_lake_destinations(
     """
     if not layers:
         return {}
-    crops = [area for crop in bounds for area in _lake_queries(crop)]
+    crops = [area for crop in bounds for area in rectangles_from_wgs84_bounds(crop)]
     lakes = defaultdict(list)
     for layer in layers:
         geometries = read_provider_geometries(
@@ -137,13 +121,21 @@ def read_lake_destinations(
             horizontal_only=True,
         )
         for key, way in layer['outlets'].items():
-            lake = validate_geometry(geometries[key])
-            if not isinstance(lake, Polygon) or not any(
-                lake.intersects(crop) for crop in crops
-            ):
+            shape = read_geometry(geometries[key])
+            if not isinstance(shape, Polygon):
+                raise ValueError(f'lake {key} must be one polygon in the terrain')
+            lake = continuous_polygon(shape)
+            if not lake.is_valid:
+                raise ValueError('expected valid geometry')
+            local = [
+                part
+                for part in signed_grid_copies(lake)
+                if any(part.intersects(crop) for crop in crops)
+            ]
+            if not local:
                 raise ValueError(f'lake {key} must be one polygon in the terrain')
             group = _outlet_group(lake, str(way), network, assigned)
-            lakes[group].append(lake)
+            lakes[group].extend(local)
     return dict(lakes)
 
 
@@ -170,7 +162,7 @@ def seed_lake_outlets(
     if not lakes:
         return coast
     # A divide can span many crops. Allocate masks only where a lake meets the crop.
-    areas = _lake_queries(grid.geographic_bounds())
+    areas = rectangles_from_wgs84_bounds(grid.geographic_bounds())
     stops = coast
     for group, polygons in lakes.items():
         local = [p for p in polygons if any(p.intersects(area) for area in areas)]

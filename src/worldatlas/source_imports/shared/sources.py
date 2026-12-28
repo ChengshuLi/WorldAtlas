@@ -7,17 +7,68 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZipFile, is_zipfile
 
-from osgeo import gdal
+from osgeo import gdal, ogr
 from pyproj import CRS, Transformer
 from shapely import from_wkb, transform
+from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import signed_grid_copies, signed_grid_shifts
+from worldatlas.geodesy.wgs84 import (
+    continuous_polygon,
+    signed_grid_copies,
+    signed_grid_shifts,
+)
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.catalog import catalog_sources
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
+
+
+def _filter_layer(
+    layer: ogr.Layer, bounds: Sequence[float], to_source: Transformer, project: bool
+) -> None:
+    """Select candidate shapes before aligning their longitudes.
+
+    Args:
+        layer: Provider layer whose spatial filter is replaced.
+        bounds: West, south, east and north in WGS84 degrees.
+        to_source: Conversion from WGS84 to the layer's coordinates.
+        project: Whether the source uses a different coordinate system.
+    """
+    west, south, east, north = bounds
+    queries = [
+        to_source.transform_bounds(
+            max(-180, west + shift),
+            south,
+            min(180, east + shift),
+            north,
+            densify_pts=21,
+            errcheck=True,
+        )
+        for shift in signed_grid_shifts(west, east)
+    ]
+    # A source edge from 179° to −180° crosses Greenwich in the file.
+    # GDAL can miss it entirely for a crop inside 179°…180°. Also query
+    # that meridian and filter the candidates after placing their rings.
+    extent = layer.GetExtent(can_return_null=True)
+    if extent is not None:
+        left, right, bottom, top = extent
+        meridian, _ = to_source.transform(0, (south + north) / 2)
+        if left < meridian < right and (project or right - left >= 180):
+            queries.append((meridian, bottom, meridian, top))
+    if len(queries) == 1:
+        layer.SetSpatialFilterRect(*queries[0])
+        return
+    # One filter scans the file once and returns each feature once, even
+    # when it meets both sides of the date line.
+    search = GeometryCollection(
+        [
+            LineString([(x, y), (r, b)]) if x == r else box(x, y, r, b)
+            for x, y, r, b in queries
+        ]
+    )
+    layer.SetSpatialFilter(ogr.CreateGeometryFromWkb(search.wkb))
 
 
 def read_vector_features(
@@ -31,7 +82,7 @@ def read_vector_features(
         fields: Names of string or integer attributes to read with each shape.
 
     Yields:
-        Whole features in the query's longitude frame and their attributes.
+        Whole polygon parts in the query's longitude frame and their attributes.
         At 180°, include features touching the opposite copy of the edge.
 
     Raises:
@@ -53,37 +104,32 @@ def read_vector_features(
             source_crs, wgs84, always_xy=True, force_over=True
         )
         project = not source_crs.equals(wgs84, ignore_axis_order=True)
+        _filter_layer(layer, bounds, to_source, project)
         west, south, east, north = bounds
-        shifts = tuple(signed_grid_shifts(west, east))
-        seen = set()
-        for shift in shifts:
-            # Only the edge of a shifted envelope can meet signed source data.
-            left = max(-180, west + shift)
-            right = min(180, east + shift)
-            layer.SetSpatialFilterRect(
-                *to_source.transform_bounds(
-                    left, south, right, north, densify_pts=21, errcheck=True
+        for feature in layer:
+            geometry = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
+            if project:
+                geometry = transform(  # pyright: ignore[reportCallIssue]
+                    geometry,
+                    to_wgs84.transform,  # pyright: ignore[reportArgumentType]
+                    interleaved=False,
                 )
+            values = tuple(feature[field] for field in fields)
+            parts = (
+                geometry.geoms if isinstance(geometry, MultiPolygon) else (geometry,)
             )
-            for feature in layer:
-                # Different longitude windows may hit the same native feature.
-                if len(shifts) > 1:
-                    fid = feature.GetFID()
-                    if fid in seen:
-                        continue
-                    seen.add(fid)
-                geometry = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
-                if project:
-                    geometry = transform(  # pyright: ignore[reportCallIssue]
-                        geometry,
-                        to_wgs84.transform,  # pyright: ignore[reportArgumentType]
-                        interleaved=False,
-                    )
-                values = tuple(feature[field] for field in fields)
-                for part in signed_grid_copies(geometry):
-                    left, _, right, _ = part.bounds
-                    if left <= east and right >= west:
-                        yield part, values
+            for part in parts:
+                if isinstance(part, Polygon):
+                    part = continuous_polygon(part)
+                for placed in signed_grid_copies(part):
+                    left, bottom, right, top = placed.bounds
+                    if (
+                        left <= east
+                        and right >= west
+                        and bottom <= north
+                        and top >= south
+                    ):
+                        yield placed, values
 
 
 def gdal_dataset_path(path: Path | str, member: str | None = None) -> str:

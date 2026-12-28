@@ -8,8 +8,9 @@ from typing import Literal, cast
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
+from shapely import get_coordinates, get_rings, set_coordinates
 from shapely.affinity import translate
-from shapely.geometry import LineString, Point
+from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 _GEOD = Geod(ellps="WGS84")
@@ -255,6 +256,37 @@ def align_longitudes(
         if shifts is not None:
             return origin, shifts
     raise ValueError('a date-line boundary cannot also cross Greenwich')
+
+
+def continuous_polygon(polygon: Polygon) -> Polygon:
+    """Place a drainage polygon and its holes on one longitude grid.
+
+    Args:
+        polygon: One provider polygon in WGS84 degrees.
+
+    Returns:
+        The polygon in geographic degrees for stream contacts and terrain
+        lookups. A ring enclosing a pole keeps its published closure.
+
+    Raises:
+        ValueError: The rings cannot be placed on a common grid.
+    """
+    if fits_signed_grid(polygon):
+        return polygon
+    rings = [get_coordinates(ring) for ring in get_rings(polygon)]
+    paths = [LongitudePath(ring[:, 0]) for ring in rings]
+    # An already continuous outline can span the entire published grid.
+    if not any(path.offsets.any() for path in paths):
+        return polygon
+    shell = paths[0]
+    # A complete turn around a pole cannot close on an unwrapped plane.
+    # A full-width rectangle also needs both sides of its published grid.
+    if shell.offsets[-1] or np.all(np.abs(shell.x) == 180):
+        return polygon
+    _, shifts = align_longitudes(paths)
+    xy = np.concatenate(rings)
+    xy[:, 0] += np.concatenate(shifts)
+    return set_coordinates(polygon, xy)
 
 
 def longitude_key(point: Sequence[float]) -> tuple[float, float]:
