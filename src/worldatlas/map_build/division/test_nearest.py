@@ -215,10 +215,13 @@ class StrictNearest(unittest.TestCase):
         spans.flags.writeable = False
         with TemporaryDirectory() as temp:
             claims = Path(temp) / "claims"
-            write_nearest_water_cell_claims(
-                grid, iter([(3, spans)]), references,
-                column_windows=((0, grid.width),), directory=claims,
-            )
+            with unittest.mock.patch.object(references, "shore_cell_centers") as centers:
+                write_nearest_water_cell_claims(
+                    grid, iter([(3, spans)]), references,
+                    column_windows=((0, grid.width),), directory=claims,
+                    eligible_shore_owner_entity_ids=(807,),
+                )
+                centers.assert_not_called()
             with open_grid(claims, grid) as saved:
                 ends, codes = saved.row(3)
                 self.assertEqual(ends.tolist(), [2, 5, 8, grid.width])
@@ -233,16 +236,19 @@ class StrictNearest(unittest.TestCase):
             np.array([2], dtype=np.uint32),
             np.array([17], dtype=np.uint32),
         )
-        with TemporaryDirectory() as temp:
-            with self.assertRaisesRegex(ValueError, "missing participant shore for entity 18"):
-                write_nearest_water_cell_claims(
-                    grid,
-                    iter([(1, np.array([[3, 4, 1]], dtype=np.uint32))]),
-                    references,
-                    column_windows=((0, grid.width),),
-                    directory=Path(temp) / "claims",
-                    eligible_shore_owner_entity_ids=(17, 18),
-                )
+        for owners in ((18,), (17, 18)):
+            with self.subTest(owners=owners), TemporaryDirectory() as temp:
+                claims = Path(temp) / "claims"
+                with self.assertRaisesRegex(ValueError, "missing participant shore for entity 18"):
+                    write_nearest_water_cell_claims(
+                        grid,
+                        iter([(1, np.array([[3, 4, 1]], dtype=np.uint32))]),
+                        references,
+                        column_windows=((0, grid.width),),
+                        directory=claims,
+                        eligible_shore_owner_entity_ids=owners,
+                    )
+                self.assertFalse(claims.exists())
 
     def test_rectangle_acceleration_preserves_point_results(self):
         _, _, indexes = self.references(

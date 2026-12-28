@@ -207,11 +207,13 @@ def write_nearest_water_cell_claims(
     Raises:
         ValueError: The prepared cells cannot be assigned.
     """
-    shore_owner_entity_ids = (
-        reference_cells.shore_owner_entity_ids
-        if eligible_shore_owner_entity_ids is None
-        else tuple(sorted(eligible_shore_owner_entity_ids))
-    )
+    shore_owner_entity_ids = reference_cells.shore_owner_entity_ids
+    if eligible_shore_owner_entity_ids is not None:
+        requested = set(eligible_shore_owner_entity_ids)
+        missing = requested.difference(shore_owner_entity_ids)
+        if missing:
+            raise ValueError(f"missing participant shore for entity {min(missing)}")
+        shore_owner_entity_ids = tuple(sorted(requested))
     if not shore_owner_entity_ids:
         if distance_limit is None:
             raise ValueError("selected cells have no eligible reference shores")
@@ -225,15 +227,9 @@ def write_nearest_water_cell_claims(
             _single_owner_rows(eligible_rows, shore_owner_entity_ids[0]),
         )
     reference_indexes = reference_cells.indexes
-    try:
-        shore_indexes = {
-            entity_id: reference_indexes[entity_id]
-            for entity_id in shore_owner_entity_ids
-        }
-    except KeyError as error:
-        raise ValueError(
-            f"missing participant shore for entity {error.args[0]}"
-        ) from error
+    shore_indexes = {
+        entity_id: reference_indexes[entity_id] for entity_id in shore_owner_entity_ids
+    }
 
     def iter_claim_rows() -> Iterator[tuple[int, np.ndarray]]:
         """Process the eligible windows and merge their assigned spans in row order.
