@@ -39,6 +39,21 @@ class WaterShardResult(NamedTuple):
     downloaded: bool
 
 
+def acquire_water_shard(cache: SourceCache, source: R2ObjectPin) -> tuple[Path, bool]:
+    """Return the verified shard path and whether this call downloaded it.
+
+    Args:
+        cache: Local source cache for this process.
+        source: Pinned inland-water file.
+
+    Returns:
+        Local path and whether the cache fetched the file from R2.
+    """
+    before = len(cache.downloads)
+    path = cache.acquire(source)
+    return path, len(cache.downloads) > before
+
+
 def rasterize_water_shard(
     job: WaterShardJob,
     *,
@@ -59,7 +74,7 @@ def rasterize_water_shard(
     """
     check_cancelled()
     name = f'shard-{job.index:05d}'
-    downloads_before = len(cache.downloads)
+    downloaded = False
 
     def rasterize() -> tuple[ShardMask, tuple[str, ...]]:
         """Verify the downloaded source and write its mask.
@@ -67,7 +82,8 @@ def rasterize_water_shard(
         Returns:
             File pins for the completed mask and its rasterizer identity.
         """
-        source_path = cache.acquire(job.source)
+        nonlocal downloaded
+        source_path, downloaded = acquire_water_shard(cache, job.source)
         check_cancelled()
         with timing.measure('physical', f'rasterize-{name}'):
             return water.run(
@@ -90,11 +106,7 @@ def rasterize_water_shard(
         outputs=[job.directory],
         timing_kind='wall',
     )
-    return WaterShardResult(
-        mask,
-        tuple(rasterizer),
-        any(item.completed for item in cache.downloads[downloads_before:]),
-    )
+    return WaterShardResult(mask, tuple(rasterizer), downloaded)
 
 
 def rasterize_water_shard_in_process(

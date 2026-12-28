@@ -630,6 +630,49 @@ b.run(sys.argv[1], sys.argv[2])
             sha256_file(out / 'physical/runs.u32le'),
         )
 
+    def test_resume_counts_water_downloaded_only_for_connectivity(self):
+        out = self.root / 'resume-connectivity'
+        self.interrupt_before_union(out)
+        sources = (self.cached_coastline, self.cached_water)
+        payloads = {path.name: path.read_bytes() for path in sources}
+        for path in sources:
+            path.unlink()
+
+        client = mock.Mock()
+        client.get_object.side_effect = lambda **kw: {
+            'Body': io.BytesIO(payloads[kw['Key']])
+        }
+        with (
+            mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)),
+            mock.patch.object(water, 'run', side_effect=AssertionError('rerasterized')),
+        ):
+            report = b.run(self.config, out, resume=True)
+
+        self.assertCountEqual(
+            [call.kwargs['Key'] for call in client.get_object.call_args_list], payloads
+        )
+        self.assertEqual(report['downloaded_shard_count'], 1)
+
+    def test_same_shard_downloaded_for_both_stages_counts_once(self):
+        payload = self.cached_water.read_bytes()
+        self.cached_water.unlink()
+        client = mock.Mock()
+        client.get_object.side_effect = lambda **kw: {'Body': io.BytesIO(payload)}
+
+        def evict_after_rasterization(stage, *args, **kwargs):
+            result = stage(*args, **kwargs)
+            if stage == WATER:
+                self.cached_water.unlink()
+            return result
+
+        with (
+            mock.patch.object(r2, 'make_r2_client', return_value=R2Client(client)),
+            intercept_stages(evict_after_rasterization),
+        ):
+            report = b.run(self.config, self.root / 'evicted-shard')
+        self.assertEqual(client.get_object.call_count, 2)
+        self.assertEqual(report['downloaded_shard_count'], 1)
+
     def test_cold_cache_allows_parallel_downloads_and_rasterization(self):
         first = self.raw / 'water.parquet'
         second = self.raw / 'other' / first.name

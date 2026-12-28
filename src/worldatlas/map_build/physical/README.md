@@ -79,7 +79,7 @@ The two reports below describe the overall build and the finished grid. The coas
 
 The row streams use code 17 for land and code 1 for water. Entity assignments are calculated later using registry bindings.
 
-The physical stage reads coastline files and water shards through the [shared input cache](../../source_assets/README.md#how-it-works). The physical report’s `downloaded_shard_count` counts water files downloaded during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
+The physical stage reads coastline files and water shards through the [shared input cache](../../source_assets/README.md#how-it-works). The physical report’s `downloaded_shard_count` counts each water shard once if rasterization or connectivity downloaded it during the attempt that saved the report. The [timing report](../execution/README.md#stopping-and-measuring-work) includes coastline and water downloads and counts overlapping rasterization as processing. Reusing the physical grid skips rasterization and its downloads.
 
 ## Code and tests
 
