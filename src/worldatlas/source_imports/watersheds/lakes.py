@@ -9,7 +9,7 @@ from pydantic import Field
 from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.geodesy.geojson import read_geometry
-from worldatlas.geodesy.wgs84 import continuous_polygon, signed_grid_copies
+from worldatlas.geodesy.wgs84 import source_polygon_copies
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
@@ -28,7 +28,7 @@ class LakeLayer(VectorSelection, closed=True):
 
 
 def _outlet_group(
-    lake: Polygon,
+    copies: Sequence[Polygon],
     outlet: str,
     network: Waterways,
     assigned: Mapping[tuple[str, str], tuple[int, ...]],
@@ -36,7 +36,7 @@ def _outlet_group(
     """Check the flow direction and destination at every mapped lake contact.
 
     Args:
-        lake: Published water polygon in WGS84 degrees, including island holes.
+        copies: All longitude copies of the lake, including its island holes.
         outlet: Expected outgoing OSM way ID.
         network: Directed rivers and streams, after any reviewed reversals.
         assigned: Downstream groups by directed edge in the network.
@@ -50,7 +50,7 @@ def _outlet_group(
     exits = set()
     groups = set()
     contacts = (
-        (query, way) for query, ways in network.stream_contacts(lake) for way in ways
+        (query, way) for query, ways in network.stream_contacts(copies) for way in ways
     )
     for water, way in contacts:
         line = network.way_line(way)
@@ -124,17 +124,16 @@ def read_lake_destinations(
             shape = read_geometry(geometries[key])
             if not isinstance(shape, Polygon):
                 raise ValueError(f'lake {key} must be one polygon in the terrain')
-            lake = continuous_polygon(shape)
-            if not lake.is_valid:
+            copies = list(source_polygon_copies(shape))
+            if not all(part.is_valid for part in copies):
                 raise ValueError('expected valid geometry')
             local = [
-                part
-                for part in signed_grid_copies(lake)
-                if any(part.intersects(crop) for crop in crops)
+                part for part in copies if any(part.intersects(crop) for crop in crops)
             ]
             if not local:
                 raise ValueError(f'lake {key} must be one polygon in the terrain')
-            group = _outlet_group(lake, str(way), network, assigned)
+            # The outlet may be on the opposite side of 180° from the terrain.
+            group = _outlet_group(copies, str(way), network, assigned)
             lakes[group].extend(local)
     return dict(lakes)
 

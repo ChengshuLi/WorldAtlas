@@ -761,19 +761,19 @@ class Waterways:
         )
 
     def stream_contacts[T: BaseGeometry](
-        self, shape: T
+        self, queries: Iterable[T]
     ) -> Iterator[tuple[T, list[str]]]:
         """Keep a spatial query in the same frame as its stream contacts.
 
         Args:
-            shape: Continuous WGS84 geometry on the signed grid.
+            queries: Continuous copies of a WGS84 shape on the signed grid.
 
         Yields:
             Each equivalent query and the complete stream IDs it intersects.
             Use that query for further geometry checks against the same ways.
         """
         way_ids, tree = self._waterway_index
-        for query in signed_grid_copies(shape):
+        for query in queries:
             matches = sorted(
                 way_ids[i] for i in tree.query(query, predicate='intersects')
             )
@@ -794,7 +794,7 @@ class Waterways:
             {
                 way
                 for shape in shapes
-                for _, ways in self.stream_contacts(shape)
+                for _, ways in self.stream_contacts(signed_grid_copies(shape))
                 for way in ways
             }
         )
@@ -817,7 +817,7 @@ class Waterways:
         relevant = set()
         for rectangle in bounds:
             for area in rectangles_from_wgs84_bounds(rectangle):
-                for query, ways in self.stream_contacts(area):
+                for query, ways in self.stream_contacts(signed_grid_copies(area)):
                     areas.append(query)
                     relevant.update(ways)
         relevant_nodes = {node for ident in relevant for node in self.ways[ident].nodes}
@@ -913,7 +913,7 @@ class Waterways:
         shared_forks = shared_forks or {}
         junctions, river_ends, shared = set(), set(), {}
         crossings = defaultdict(set)
-        for boundary, ways in self.stream_contacts(geometry):
+        for boundary, ways in self.stream_contacts(signed_grid_copies(geometry)):
             coordinates = np.asarray(boundary.coords)
             point_hits, overlaps = self._boundary_intersections(
                 boundary, coordinates, ways

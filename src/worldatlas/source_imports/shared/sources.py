@@ -14,9 +14,9 @@ from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polyg
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.wgs84 import (
-    continuous_polygon,
     signed_grid_copies,
     signed_grid_shifts,
+    source_polygon_copies,
 )
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.cache import SourceCache
@@ -119,9 +119,12 @@ def read_vector_features(
                 geometry.geoms if isinstance(geometry, MultiPolygon) else (geometry,)
             )
             for part in parts:
-                if isinstance(part, Polygon):
-                    part = continuous_polygon(part)
-                for placed in signed_grid_copies(part):
+                copies = (
+                    source_polygon_copies(part)
+                    if isinstance(part, Polygon)
+                    else signed_grid_copies(part)
+                )
+                for placed in copies:
                     left, bottom, right, top = placed.bounds
                     if (
                         left <= east

@@ -90,6 +90,16 @@ class BasinTests(unittest.TestCase):
                     distant = Basins([path], 'DEST', {3: [100]}, (-1, 0, 1, 1))
                     self.assertEqual(distant.group_at_point((0, .5)), -1)
 
+    def test_wide_basin_keeps_points_on_and_beside_its_original_bank(self):
+        # Moving these banks one turn and back rounds in opposite directions.
+        for x in (-100.1, -100.2):
+            with self.subTest(x=x):
+                write_basin_shapefile(self.path, 'DEST', [(100, box(x, 0, 179, 1))])
+                basin = Basins([self.path], 'DEST', {3: [100]}, (x - .5, 0, x + .5, 1))
+                self.assertEqual(basin.group_at_point((np.nextafter(x, -180), .5)), 3)
+                self.assertEqual(basin.group_at_point((x, .5)), 3)
+                self.assertEqual(basin.group_at_point((np.nextafter(x, 0), .5)), -1)
+
     def test_polar_closure_and_multipart_basins_preserve_each_part(self):
         cap = Polygon([(-180, 90), (-180, 80), (-60, 81), (60, 81),
                        (180, 80), (180, 90)])

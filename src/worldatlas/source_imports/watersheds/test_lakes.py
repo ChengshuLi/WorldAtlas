@@ -104,6 +104,17 @@ class LakeTests(unittest.TestCase):
         self.assertFalse(seeds[8][0, 2])
         self.assertTrue(seeds[8][0, 4])
 
+    def test_wide_lake_keeps_exact_outlet_even_outside_the_selected_crop(self):
+        x = -100.1
+        self.lake = box(x, 0, 179, 1)
+        for shore, bounds in ((x, (-101, 0, -100, 1)), (179, (179, 0, 180, 1))):
+            with self.subTest(shore=shore):
+                lakes = self.read([[(x, .5), (x + .5, .5)]], {'8': [1]}, bounds=bounds)
+                self.assertEqual(len(lakes[8]), 1)
+                self.assertIn((shore, 0), lakes[8][0].exterior.coords)
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([[(x + .01, .5), (x + .5, .5)]], {'8': [1]}, bounds=bounds)
+
     def test_an_invalid_lake_still_fails_after_alignment(self):
         self.lake = Polygon([(179, 0), (-180, 1), (179, 1), (-180, 0)])
         with self.assertRaisesRegex(ValueError, 'valid geometry'):

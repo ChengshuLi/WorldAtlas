@@ -258,35 +258,43 @@ def align_longitudes(
     raise ValueError('a date-line boundary cannot also cross Greenwich')
 
 
-def continuous_polygon(polygon: Polygon) -> Polygon:
-    """Place a drainage polygon and its holes on one longitude grid.
+def source_polygon_copies(polygon: Polygon) -> Iterator[Polygon]:
+    """Place a provider polygon and its holes on each turn of the signed grid.
 
     Args:
         polygon: One provider polygon in WGS84 degrees.
 
-    Returns:
-        The polygon in geographic degrees for stream contacts and terrain
+    Yields:
+        Continuous copies in WGS84 degrees for stream contacts and terrain
         lookups. A ring enclosing a pole keeps its published closure.
 
     Raises:
         ValueError: The rings cannot be placed on a common grid.
     """
     if fits_signed_grid(polygon):
-        return polygon
+        yield polygon
+        return
     rings = [get_coordinates(ring) for ring in get_rings(polygon)]
     paths = [LongitudePath(ring[:, 0]) for ring in rings]
-    # An already continuous outline can span the entire published grid.
-    if not any(path.offsets.any() for path in paths):
-        return polygon
-    shell = paths[0]
-    # A complete turn around a pole cannot close on an unwrapped plane.
-    # A full-width rectangle also needs both sides of its published grid.
-    if shell.offsets[-1] or np.all(np.abs(shell.x) == 180):
-        return polygon
+    # Preserve continuous outlines, polar closures and full-width rectangles.
+    if (
+        not any(path.offsets.any() for path in paths)
+        or paths[0].offsets[-1]
+        or np.all(np.abs(paths[0].x) == 180)
+    ):
+        yield from signed_grid_copies(polygon)
+        return
+
     _, shifts = align_longitudes(paths)
+    turns = np.concatenate(shifts)
     xy = np.concatenate(rings)
-    xy[:, 0] += np.concatenate(shifts)
-    return set_coordinates(polygon, xy)
+    original = xy[:, 0].copy()
+    aligned = original + turns
+    for shift in signed_grid_shifts(aligned.min(), aligned.max()):
+        # Combine integer offsets first. Adding and subtracting 360° separately
+        # can move a bank away from a stream that starts exactly on it.
+        xy[:, 0] = original + (turns + shift)
+        yield set_coordinates(polygon, xy)
 
 
 def longitude_key(point: Sequence[float]) -> tuple[float, float]:

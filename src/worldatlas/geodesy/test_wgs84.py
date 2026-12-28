@@ -5,16 +5,16 @@ import unittest
 
 import numpy as np
 from pyproj import Geod
-from shapely.geometry import box
+from shapely.geometry import Polygon, box
 
 from worldatlas.geodesy.wgs84 import (
-    continuous_polygon,
     geodesic,
     geodesic_distance,
     geodesic_distances,
     geodesic_length,
     longitude_in_range,
     longitudes_near_crop,
+    source_polygon_copies,
     split_dateline,
 )
 
@@ -56,7 +56,17 @@ class GeodesicTests(unittest.TestCase):
     def test_full_width_outlines_keep_both_edges_with_or_without_extra_vertices(self):
         band = box(-180, 80, 180, 90)
         for polygon in (band, band.segmentize(100)):
-            self.assertTrue(continuous_polygon(polygon).equals_exact(polygon, 0))
+            self.assertTrue(next(source_polygon_copies(polygon)).equals_exact(polygon, 0))
+
+    def test_each_copy_keeps_the_original_vertices_of_its_local_island(self):
+        west = box(-100.2, 0, -100.1, 1)
+        east = box(100.1, 0, 100.2, 1)
+        lake = Polygon(box(-95, -1, 95, 2).exterior, [west.exterior, east.exterior])
+        copies = list(source_polygon_copies(lake))
+        self.assertEqual(len(copies), 2)
+        for index, island in enumerate((west, east)):
+            local, = (p for p in copies if Polygon(p.exterior).covers(island))
+            self.assertTrue(local.interiors[index].equals_exact(island.exterior, 0))
 
     def test_signed_date_line_crossings_preserve_original_vertices(self):
         west = -179.12345678901234
