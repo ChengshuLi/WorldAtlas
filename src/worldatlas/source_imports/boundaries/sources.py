@@ -31,7 +31,7 @@ from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
 )
-from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
+from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes, validate_node_id
 from worldatlas.source_imports.watersheds.terrain import open_elevation_crops
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
@@ -473,6 +473,7 @@ class Sources:
             # The general OSM reader handles standalone files and archives.
             # For a .pbf file, scan for just this node to avoid storing a whole network.
             if path.suffix.lower() != '.pbf':
+                validate_node_id(node)
                 position = self.read_osm_network([source]).nodes.get(node)
                 if position is None:
                     raise ValueError(f'selected OSM node {node} is missing')

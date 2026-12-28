@@ -1,5 +1,6 @@
 """Read raw OpenStreetMap points for vector selections and boundary endpoints."""
 
+import re
 from collections.abc import Set
 from pathlib import Path
 from typing import NamedTuple, cast
@@ -9,12 +10,31 @@ from osmium.filter import IdFilter
 from osmium.io import File
 from osmium.osm import NODE, Node
 
+from worldatlas.source_imports.shared.recipe_types import integer_id_pattern
+
+_NODE_ID = re.compile(integer_id_pattern(signed=False))
+
 
 class OsmNode(NamedTuple):
     """An OSM point in longitude, latitude order and its original tags."""
 
     position: tuple[float, float]
     tags: dict[str, str]
+
+
+def validate_node_id(key: str) -> None:
+    """Check a recipe's OSM node ID before reading its source.
+
+    Args:
+        key: Node ID as supplied or converted from an integer.
+
+    Raises:
+        ValueError: The ID is not a positive integer in canonical decimal form.
+    """
+    if key == "0" or not _NODE_ID.fullmatch(key):
+        raise ValueError(
+            f"Expected a positive OSM node ID without leading zeros, got {key!r}"
+        )
 
 
 def read_osm_nodes(path: Path | str, ids: Set[str]) -> dict[str, OsmNode]:
@@ -30,9 +50,10 @@ def read_osm_nodes(path: Path | str, ids: Set[str]) -> dict[str, OsmNode]:
     Raises:
         ValueError: A requested node is missing, duplicated, deleted or invalid.
     """
-    numbers = [int(key) for key in ids]
-    if any(number <= 0 for number in numbers):
-        raise ValueError("OSM node IDs must be positive")
+    numbers = []
+    for key in ids:
+        validate_node_id(key)
+        numbers.append(int(key))
     nodes = {}
     # Osmium's filename detection is case-sensitive. Use the same format
     # for a provider's .PBF or .OSM as for its lowercase counterpart.

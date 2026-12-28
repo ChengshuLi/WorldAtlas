@@ -633,6 +633,12 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'disconnected or closed'):
             sources.join_river_relation_ways(dict(selection, relation=40))
 
+    def test_invalid_node_id_fails_before_reading_a_boundary_source(self):
+        for name in ('river.osm', 'river.pbf', 'river.zip'):
+            sources = Sources({'river': self.root / name})
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'positive'):
+                sources.resolve_recipe_point({'source': 'river', 'node': '07'}, {})
+
     def test_pbf_point_selection_includes_isolated_nodes_without_loading_ways(self):
         path = self.root / 'provider.osm.pbf'
         with osmium.SimpleWriter(str(path)) as writer:

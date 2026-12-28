@@ -52,15 +52,19 @@ class VectorTests(unittest.TestCase):
             path.write_text('<osm version="0.6">' + contents + '</osm>')
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 read_features(path, **recipe)
-        with self.assertRaisesRegex(ValueError, "positive"):
-            read_features(path, id_field="osm_id",
-                          selections=[dict(selection, source_feature_id=-1)])
         for change in [dict(id_field="@fid"), dict(layer="points"), dict(member="file.osm")]:
             with self.assertRaisesRegex(ValueError, "standalone"):
                 read_features(path, **(recipe | change))
         with self.assertRaisesRegex(ValueError, "expected_tags"):
             read_features(self.path, id_field="provider_id",
                           selections=[dict(selection, source_feature_id="a")])
+
+    def test_invalid_osm_node_ids_fail_before_opening_the_file(self):
+        path = self.path.with_suffix(".osm")
+        for key in (-1, 0, "07", "+7", "7\n", "7_0"):
+            selection = dict(feature_id="town", source_feature_id=key)
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "positive"):
+                read_features(path, id_field="osm_id", selections=[selection])
 
     def write(self, ids=("a", "b")):
         """Write the default GeoJSON selection fixture.
