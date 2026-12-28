@@ -78,6 +78,15 @@ class SourceGeometryTests(unittest.TestCase):
         line = read_line(sources, dict(source='river', relation='30', role='main_stream'))
         self.assertEqual(list(line.coords), [(0., 0.), (1., 1.), (2., 0.)])
 
+    def test_missing_osm_node_and_relation_identify_the_requested_feature(self):
+        path = self.root / 'river.osm'
+        path.write_text('<osm version="0.6"><node id="1" lon="0" lat="0"/></osm>')
+        sources = Sources({'river': path})
+        with self.assertRaisesRegex(ValueError, 'selected OSM node 42 is missing'):
+            sources.resolve_recipe_point(dict(source='river', node=42), {})
+        with self.assertRaisesRegex(ValueError, 'selected OSM relation 30 is missing'):
+            read_line(sources, dict(source='river', relation=30, role='main_stream'))
+
     def test_missing_way_is_identified_directly_and_in_a_river_relation(self):
         path = self.root / 'river.osm'
         path.write_text(

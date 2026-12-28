@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from itertools import chain, pairwise
+from itertools import pairwise
 from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
 
@@ -453,8 +453,8 @@ class Sources:
             The selected longitude and latitude in degrees.
 
         Raises:
-            ValueError: A PBF point is missing, duplicated, or invalid, a vertex
-                reference is invalid, or the selected lines never meet.
+            ValueError: An OSM node is missing or invalid, a PBF node is duplicated,
+                a vertex reference is invalid, or the selected lines never meet.
         """
         if 'vertex' in specification:
             name = specification['line']
@@ -473,7 +473,10 @@ class Sources:
             # The general OSM reader handles standalone files and archives.
             # For a .pbf file, scan for just this node to avoid storing a whole network.
             if path.suffix.lower() != '.pbf':
-                return self.read_osm_network([source]).nodes[node]
+                position = self.read_osm_network([source]).nodes.get(node)
+                if position is None:
+                    raise ValueError(f'selected OSM node {node} is missing')
+                return position
             key = source, node
             if key not in self.points:
                 self.points[key] = read_osm_nodes(path, {node})[node].position
@@ -529,15 +532,13 @@ class Sources:
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset
-            feature_ids = (
-                key
-                for selection in named_vectors.values()
-                for key in (
-                    chain.from_iterable(selection['basin_groups'])
-                    if 'basin_groups' in selection
-                    else [selection['source_feature_id']]
-                )
-            )
+            feature_ids: list[str | int] = []
+            for selection in named_vectors.values():
+                if 'basin_groups' in selection:
+                    for group in selection['basin_groups']:
+                        feature_ids.extend(group)
+                else:
+                    feature_ids.append(selection['source_feature_id'])
             geometries = read_provider_geometries(
                 path,
                 id_field=id_field,
@@ -610,11 +611,15 @@ class Sources:
             boundary recipe supplies the locations where its own line stops.
 
         Raises:
-            ValueError: A selected way is incomplete or the selected members
-                do not form one open, connected chain.
+            ValueError: The relation is missing, a selected way is incomplete,
+                or the selected members do not form one open, connected chain.
         """
         network = self.read_osm_network([specification['source']])
-        _, members = network.relations[str(specification['relation'])]
+        relation_id = str(specification['relation'])
+        relation = network.relations.get(relation_id)
+        if relation is None:
+            raise ValueError(f'selected OSM relation {relation_id} is missing')
+        _, members = relation
         # If the pieces are 20–30 and 10–20, node 20 has neighbors 10 and 30.
         # Save both directions so we can walk the same line from either end.
         adjacent = {}
