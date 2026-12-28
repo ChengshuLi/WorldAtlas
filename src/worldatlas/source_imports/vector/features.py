@@ -448,19 +448,19 @@ def read_features(
     # A source record can be saved under several IDs. Each output ID is unique.
     if not selections or len(identifiers) != len(selections):
         raise ValueError("output feature selections must be unique")
-    provider_ids = {
-        str(key)
+    source_feature_ids = (
+        key
         for item in selections
         for key in (
             item["enclosed_by"]
             if "enclosed_by" in item
             else [item["source_feature_id"]]
         )
-    }
+    )
     if Path(path).suffix.lower() in {".osm", ".pbf"}:
         if id_field != "osm_id" or member is not None or layer is not None:
             raise ValueError("raw OSM nodes require osm_id and a standalone file")
-        nodes = read_osm_nodes(path, provider_ids)
+        nodes = read_osm_nodes(path, set(map(str, source_feature_ids)))
         geometries = {
             key: {"type": "Point", "coordinates": list(node.position)}
             for key, node in nodes.items()
@@ -470,7 +470,7 @@ def read_features(
         geometries = read_provider_geometries(
             path,
             id_field=id_field,
-            source_feature_ids=provider_ids,
+            source_feature_ids=source_feature_ids,
             member=member,
             layer=layer,
         )

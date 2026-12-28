@@ -31,7 +31,7 @@ Set the record's method to `assembled_boundary`. Put the geographic reasoning an
 | --- | --- |
 | `feature_id` | Output ID in `atlas.source_features`. |
 | `sources` | Local aliases mapped to catalog IDs for files the calculation reads. |
-| `lines` | Named selectors for provider features, grouped basin edges, GeoJSON features by position, OSM ways or relations, or contours. |
+| `lines` | Named selectors for vector features by ID, grouped basin edges, OSM ways or relations, or contours. |
 | `sections` | Ordered lines, terrain divides, flow paths or [approved geodesic connectors](#connectors). All named lines use the same section and join settings, including grouped basin edges and contours. |
 | `joins` | One `{"near": [longitude, latitude]}` hint for each adjacent pair of sections. Use `[]` for one section. |
 | `start`, `end` | Select an [endpoint](#endpoints) from a source vertex, OSM node, intersection or divide corner. |

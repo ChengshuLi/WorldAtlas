@@ -177,7 +177,7 @@ class DatabaseContractTests(unittest.TestCase):
     def test_invalid_nested_watershed_settings_are_rejected_in_neon(self):
         base = ARGUMENTS["assembled_boundary"]
         cases = (
-            {"lines": {"river": {"source": "raw", "geojson_feature": -1}}},
+            {"lines": {"river": {"source": "raw", "geojson_feature": 0}}},
             {"lines": {"river": {"source": "raw", "ways": 42}}},
             {"start": {"point": [0, 0]}},
             {"end": {"nearest_divide": "ridge", "near": {"point": [1, 1]}}},
@@ -315,7 +315,7 @@ class DatabaseContractTests(unittest.TestCase):
         self.check(method, dict(arguments, terrains={'divide': dict(terrain, drainage=' ')}), False)
         self.check(method, dict(arguments, drainage={'local': dict(drainage, basin_attribute=42)}), False)
         self.check(method, dict(arguments, lines={'coast': [line]}), False)
-        self.check(method, dict(arguments, lines={'coast': dict(line, geojson_feature=0)}), False)
+        self.check(method, dict(arguments, lines={'coast': dict(line, relation=30)}), False)
         river = {'source': 'raw', 'relation': 42, 'role': 'main_stream'}
         self.check(method, dict(arguments, lines={'river': river}, end={'source': 'raw', 'node': 20}), True)
         self.check(method, dict(arguments, lines={'river': dict(river, start_node=10)}), False)

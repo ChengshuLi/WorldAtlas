@@ -21,6 +21,17 @@ from worldatlas.source_imports.boundaries.sources import (
 from worldatlas.source_imports.vector.features import read_provider_geometries
 
 
+def line_feature(points):
+    """Create a GeoJSON line with the original coordinates, including malformed ones."""
+    return {'type': 'Feature', 'properties': {},
+            'geometry': {'type': 'LineString', 'coordinates': points}}
+
+
+def line_collection(*lines):
+    """Return a GeoJSON collection with one feature per input line."""
+    return {'type': 'FeatureCollection', 'features': [line_feature(line) for line in lines]}
+
+
 def read_line(sources: Sources, selection: SourceLine) -> LineString:
     """Read one line through the recipe's normal source loader."""
     return sources.read_source_lines({'line': selection})['line']
@@ -34,22 +45,24 @@ class SourceGeometryTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 
-    def test_geojson_selection_has_no_dependency_on_an_earlier_boundary(self):
+    def test_geojson_native_id_is_independent_of_feature_position(self):
         path = self.root / 'source.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [1, 1], [2, 0]]}}]}))
+        first, second = [[0, 0], [1, 1]], [[2, 0], [3, 1]]
+        document = line_collection(first, second)
+        document['features'][0]['id'] = 27
+        document['features'][1]['id'] = 0
+        path.write_text(json.dumps(document))
         sources = Sources({'provider': path})
-        line = read_line(sources, dict(source='provider', geojson_feature=0))
-        self.assertEqual(list(line.coords), [(0., 0.), (1., 1.), (2., 0.)])
-
-    def test_geojson_feature_positions_cannot_wrap_or_exceed_the_file(self):
-        path = self.root / 'source.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}}]}))
-        sources = Sources({'provider': path})
-        for position in (-1, 1):
-            with self.subTest(position=position), self.assertRaisesRegex(ValueError, 'position is outside'):
-                read_line(sources, dict(source='provider', geojson_feature=position))
+        selection = dict(source='provider', id_field='@fid', source_feature_id=0)
+        lines = sources.read_source_lines({
+            'second': selection, 'first': dict(selection, source_feature_id=27),
+            'same': dict(selection, source_feature_id='0'),
+        })
+        self.assertEqual(list(lines['second'].coords), [(2., 0.), (3., 1.)])
+        self.assertEqual(list(lines['first'].coords), [(0., 0.), (1., 1.)])
+        self.assertEqual(lines['same'], lines['second'])
+        with self.assertRaisesRegex(ValueError, 'feature is missing'):
+            read_line(sources, dict(selection, source_feature_id=1))
 
     def test_relation_order_is_reconstructed_from_its_selected_source_members(self):
         path = self.root / 'river.osm'
@@ -96,13 +109,12 @@ class SourceGeometryTests(unittest.TestCase):
 
     def test_selected_geojson_archive_member_is_read_without_extraction(self):
         archive = self.root / 'provider.zip'
-        geometry = {'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}
-        document = json.dumps({'features': [{'geometry': geometry}]})
+        document = json.dumps(line_collection([[0, 0], [1, 1]]))
         with zipfile.ZipFile(archive, 'w') as output:
             output.writestr('nested/source.geojson', document)
             output.writestr('../source.geojson', document)
         sources = Sources({'provider': archive})
-        selection = {'source': 'provider', 'geojson_feature': 0, 'member': 'nested/source.geojson'}
+        selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0, 'member': 'nested/source.geojson'}
         self.assertEqual(list(read_line(sources, selection).coords), [(0., 0.), (1., 1.)])
         with self.assertRaisesRegex(ValueError, 'invalid source archive member'):
             read_line(sources, dict(selection, member='../source.geojson'))
@@ -196,10 +208,7 @@ class SourceGeometryTests(unittest.TestCase):
             for member in self.root.glob('ranges.*'):
                 output.write(member, 'native/' + member.name)
         other = self.root / 'river.geojson'
-        other.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString',
-            'coordinates': [[1.5, -1], [1.5, 1]],
-        }}]}))
+        other.write_text(json.dumps(line_collection([[1.5, -1], [1.5, 1]])))
 
         geometry, report = calculate_boundary(
             {'provider': archive, 'river': other},
@@ -209,7 +218,7 @@ class SourceGeometryTests(unittest.TestCase):
                     'layer': 'ranges', 'id_field': 'Name',
                     'source_feature_id': 'provider ridge',
                 },
-                'river': {'source': 'river', 'geojson_feature': 0},
+                'river': {'source': 'river', 'id_field': '@fid', 'source_feature_id': 0},
             },
             sections=[{'line': 'ridge'}, {'line': 'river'}],
             joins=[{'near': (1.4, 0.1)}],
@@ -581,23 +590,13 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
             read_line(sources, dict(selector, part=0))
 
-    def test_invalid_source_coordinates_are_rejected(self):
+    def test_invalid_line_coordinates_are_rejected(self):
         path = self.root / 'invalid.geojson'
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[0, 0], [0, 100]]}}]}))
-        sources = Sources({'provider': path})
-        with self.assertRaisesRegex(ValueError, 'finite WGS84'):
-            read_line(sources, {'source': 'provider', 'geojson_feature': 0})
-
-    def test_geojson_selection_requires_a_line_with_two_points(self):
-        path = self.root / 'provider.geojson'
-        for geometry, error in (
-            ({'type': 'Point', 'coordinates': [0, 0]}, 'must be a line'),
-            ({'type': 'LineString', 'coordinates': [[0, 0]]}, 'at least two selected points'),
-        ):
-            path.write_text(json.dumps({'features': [{'geometry': geometry}]}))
-            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, error):
-                read_line(Sources({'provider': path}), {'source': 'provider', 'geojson_feature': 0})
+        selection = dict(source='provider', id_field='@fid', source_feature_id=0)
+        for points in ([[0, 0], [0, 100]], [[0, 0]]):
+            path.write_text(json.dumps(line_collection(points)))
+            with self.subTest(points=points), self.assertRaises(ValueError):
+                read_line(Sources({'provider': path}), selection)
 
     def test_standalone_vector_source_alias_resolves_to_the_local_path(self):
         path = self.root / 'basins.shp'

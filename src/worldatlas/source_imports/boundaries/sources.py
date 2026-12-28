@@ -1,12 +1,10 @@
 """Find the files, points, and lines named in a boundary recipe."""
 
-import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from itertools import pairwise
+from itertools import chain, pairwise
 from pathlib import Path
 from typing import Annotated, Any, NotRequired, cast
-from zipfile import ZipFile
 
 import shapely as shp
 from pydantic import Field, FiniteFloat
@@ -16,9 +14,8 @@ from typing_extensions import TypedDict
 from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
 from worldatlas.geodesy.longitude import can_skip_alignment, wrap_longitude
 from worldatlas.geodesy.topology import Topology, line_topology, topology_paths
-from worldatlas.shared.files import JSONValue, read_json
+from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.boundaries.assembly import (
     ResolvedSection,
     select_intersection,
@@ -48,16 +45,6 @@ class FileSelection(TypedDict):
 
     source: NonEmptyText
     member: NotRequired[NonEmptyText]
-
-
-class GeoJSONLine(FileSelection):
-    """Pick a line from a GeoJSON file by its position.
-
-    For example, ``{"source": "author", "geojson_feature": 2}`` picks the
-    third feature in the file. The first feature is at position 0.
-    """
-
-    geojson_feature: Annotated[int, Field(ge=0)]
 
 
 class VectorSelection(FileSelection):
@@ -133,8 +120,7 @@ class OsmRiverLine(TypedDict):
 
 
 SourceLine = (
-    GeoJSONLine
-    | VectorLine
+    VectorLine
     | SharedBasinEdge
     | ElevationContourLine
     | OceanContourLine
@@ -543,13 +529,15 @@ class Sources:
 
         for dataset, named_vectors in vector_selections_by_dataset.items():
             path, member, layer, id_field = dataset
-            feature_ids: set[str | int] = set()
-            for selection in named_vectors.values():
-                if 'basin_groups' in selection:
-                    for group in selection['basin_groups']:
-                        feature_ids.update(group)
-                else:
-                    feature_ids.add(selection['source_feature_id'])
+            feature_ids = (
+                key
+                for selection in named_vectors.values()
+                for key in (
+                    chain.from_iterable(selection['basin_groups'])
+                    if 'basin_groups' in selection
+                    else [selection['source_feature_id']]
+                )
+            )
             geometries = read_provider_geometries(
                 path,
                 id_field=id_field,
@@ -569,9 +557,9 @@ class Sources:
         return {name: lines[name] for name in selections}
 
     def _read_individual_line(
-        self, part: ElevationContourLine | GeoJSONLine | OsmWayLine | OsmRiverLine
+        self, part: ElevationContourLine | OsmWayLine | OsmRiverLine
     ) -> LineString:
-        """Read a contour, positional GeoJSON line, or OSM line.
+        """Read a contour or OSM line.
 
         Args:
             part: Selector for one complete source line.
@@ -600,36 +588,12 @@ class Sources:
             points = [network.nodes[n] for n in network.way_node_ids(part['way'])]
         elif 'relation' in part:  # An OsmRiverLine joins selected relation members.
             points = self.join_river_relation_ways(part)
-        elif 'geojson_feature' in part:  # A GeoJSONLine selects a feature by position.
-            path = self.files[part['source']]
-            if 'member' in part:
-                with (
-                    ZipFile(path) as archive,
-                    archive.open(archive_member(archive, part['member'])) as stream,
-                ):
-                    document = json.load(stream)
-            else:
-                document = read_json(path)
-            index = part['geojson_feature']
-            if not 0 <= index < len(document['features']):
-                raise ValueError('GeoJSON feature position is outside the source')
-            geometry = document['features'][index]['geometry']
-            if geometry['type'] != 'LineString':
-                raise ValueError('selected GeoJSON feature must be a line')
-            points = geometry['coordinates']
         else:
             raise ValueError('unsupported source line selection')
-        if len(points) < 2:
-            raise ValueError('source line needs at least two selected points')
-        # These readers must give us one longitude and one latitude per
-        # point. For example, [10, 95] fails because latitude stops at 90°.
-        try:
-            line = validate_geometry({'type': 'LineString', 'coordinates': points})
-        except ValueError as error:
-            raise ValueError(
-                'source line requires finite WGS84 longitude/latitude pairs'
-            ) from error
-        return cast(LineString, line)
+        return cast(
+            LineString,
+            validate_geometry({'type': 'LineString', 'coordinates': points}),
+        )
 
     def join_river_relation_ways(
         self, specification: OsmRiverLine

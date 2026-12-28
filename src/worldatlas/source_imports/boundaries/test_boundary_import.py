@@ -29,9 +29,16 @@ from worldatlas.shared.files import compact_json_bytes, sha256_file
 from worldatlas.shared.runtime import runtime_identity
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
+from worldatlas.source_imports.boundaries.test_sources import line_collection, line_feature
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.source_imports.watersheds.terrain import ElevationCrop
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
+
+
+def line_selections(source, *names):
+    """Select the GDAL feature IDs assigned to the lines in a fixture."""
+    return {name: dict(source=source, id_field='@fid', source_feature_id=i)
+            for i, name in enumerate(names)}
 
 
 def write_basin_archive(archive, *, north=.02):
@@ -83,18 +90,14 @@ def fixtures(directory):
     archive = directory / 'basins.zip'
     write_basin_archive(archive)
     geometry = directory / 'lines.geojson'
-    geometry.write_text(json.dumps({'type': 'FeatureCollection', 'features': [
-        {'type': 'Feature', 'properties': {}, 'geometry': {'type': 'LineString',
-         'coordinates': [[.001, .005], [.005, .005]]}},
-        {'type': 'Feature', 'properties': {}, 'geometry': {'type': 'LineString',
-         'coordinates': [[.001, .001], [.005, .001]]}},
-    ]}))
+    geometry.write_text(json.dumps(line_collection(
+        [[.001, .005], [.005, .005]], [[.001, .001], [.005, .001]],
+    )))
     files = {'dem': raster, 'basins': archive, 'lines': geometry}
     recipe = {
         'feature_id': 'test-divide',
         'sources': {name: '__watershed_' + name for name in files},
-        'lines': {name: {'source': 'lines', 'geojson_feature': i}
-                  for i, name in enumerate(('before', 'after'))},
+        'lines': line_selections('lines', 'before', 'after'),
         'drainage': {'local': {'basins': [{'source': 'basins', 'member': 'basins.shp'}],
                      'basin_attribute': 'BASIN', 'groups': {'3': [41], '100': [99]}}},
         'terrains': {'ridge': {'primary': ['dem'], 'domains': [{'bounds': [0, 0, .006, .006]}],
@@ -111,8 +114,9 @@ def reference_vertices(files, recipe, points):
     """Expose the requested points as vertices of a fixture source line."""
     path = files['lines']
     data = json.loads(path.read_text())
-    recipe['lines']['reference'] = {'source': 'lines', 'geojson_feature': len(data['features'])}
-    data['features'].append({'geometry': {'type': 'LineString', 'coordinates': points}})
+    recipe['lines']['reference'] = dict(source='lines', id_field='@fid',
+                                       source_feature_id=len(data['features']))
+    data['features'].append(line_feature(points))
     path.write_text(json.dumps(data))
     return [{'line': 'reference', 'vertex': i} for i in range(len(points))]
 
@@ -121,7 +125,7 @@ def build_connector(points, step):
     """Join two reference vertices and optionally trim at a second pair."""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / 'lines.json'
-        path.write_text('{"features":[]}')
+        path.write_text(json.dumps(line_collection()))
         files = {'lines': path}
         recipe = {'lines': {}}
         vertices = reference_vertices(files, recipe, points)
@@ -533,14 +537,12 @@ class ConstructionTests(unittest.TestCase):
             path = Path(directory) / 'coasts.json'
             def write_lines(x):
                 lines = [[[179, 1], [-110.877, 1.5], [x, 2]], [[b, 2], [-100, 3]]]
-                path.write_text(json.dumps({'features': [{'geometry': {
-                    'type': 'LineString', 'coordinates': points}} for points in lines]}))
+                path.write_text(json.dumps(line_collection(*lines)))
             files = {'data': path}
             start = {'line': 'crossing', 'vertex': 0}
             tip = {'line': 'coast', 'vertex': 0}
             contact = {'intersection': ['coast', 'crossing'], 'near': [b, 2]}
-            recipe = dict(lines={key: dict(source='data', geojson_feature=i)
-                                 for i, key in enumerate(('crossing', 'coast'))},
+            recipe = dict(lines=line_selections('data', 'crossing', 'coast'),
                           sections=[{'line': 'crossing'}, {'line': 'coast'}],
                           start=start, end={'line': 'coast', 'vertex': 1}, joins=[{'near': [b, 2]}])
             write_lines(a)
@@ -565,16 +567,10 @@ class ConstructionTests(unittest.TestCase):
         coast = [[179, 0], [a, 1], [b, 1], [-98, 2]]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'lines.json'
-            selections = {
-                'coast': dict(source='data', geojson_feature=0),
-                'bank': dict(source='data', geojson_feature=1),
-            }
+            selections = line_selections('data', 'coast', 'bank')
             for line in (coast, coast[::-1]):
                 for x in (a, b):
-                    path.write_text(json.dumps({'features': [
-                        {'geometry': {'type': 'LineString', 'coordinates': points}}
-                        for points in (line, [[x, 1], [x, 2]])
-                    ]}))
+                    path.write_text(json.dumps(line_collection(line, [[x, 1], [x, 2]])))
                     for start in (coast[0], coast[-1]):
                         recipe = dict(
                             line_selections=selections,
@@ -598,14 +594,9 @@ class ConstructionTests(unittest.TestCase):
                     [[-178, 0], [-179, 0], [-180, 0], *tail],
                     [[-179, 0], [-179.5, 1], [-180, 0], [-179, -1]],
                 ]
-                path.write_text(json.dumps({'features': [
-                    {'geometry': {'type': 'LineString', 'coordinates': line}}
-                    for line in lines
-                ]}))
+                path.write_text(json.dumps(line_collection(*lines)))
                 geometry, report = calculate_boundary(
-                    {'data': path}, line_selections={
-                        name: dict(source='data', geojson_feature=i)
-                        for i, name in enumerate(('a', 'b'))},
+                    {'data': path}, line_selections=line_selections('data', 'a', 'b'),
                     start=dict(line='a', vertex=0), end=dict(line='b', vertex=3),
                     sections=[{'line': 'a'}, {'line': 'b'}], joins=[{'near': [-179.5, 0]}],
                 )
@@ -647,12 +638,9 @@ class ConstructionTests(unittest.TestCase):
                 ([[179, 0], [180, 0], [-179, 0]], [[179.5, 0], [-178.5, 0]], [180, 0]),
                 ([[179, 0], [-179, 0]], [[-180, 0], [-179, 1]], [180, 0]),
             ):
-                path.write_text(json.dumps({'features': [{'geometry': {
-                    'type': 'LineString', 'coordinates': points}} for points in (first, second)]}))
+                path.write_text(json.dumps(line_collection(first, second)))
                 geometry, report = calculate_boundary(
-                    {'data': path}, line_selections={
-                        name: dict(source='data', geojson_feature=i)
-                        for i, name in enumerate(('a', 'b'))},
+                    {'data': path}, line_selections=line_selections('data', 'a', 'b'),
                     start=dict(line='a', vertex=0), end=dict(line='b', vertex=1),
                     sections=[{'line': 'a'}, {'line': 'b'}], joins=[{'near': [180, 0]}],
                 )
@@ -675,14 +663,12 @@ class ConstructionTests(unittest.TestCase):
     def test_clipped_geodesic_length_follows_the_saved_bend(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'lines.json'
-            path.write_text(json.dumps({'features': [{'geometry': {
-                'type': 'LineString', 'coordinates': points}} for points in (
-                    [[-60, 60], [60, 60]], [[-30, 5], [-30, 90]])]}))
+            path.write_text(json.dumps(line_collection(
+                [[-60, 60], [60, 60]], [[-30, 5], [-30, 90]],
+            )))
             end = dict(line='guide', vertex=1)
             geometry, report = calculate_boundary(
-                {'data': path}, line_selections={
-                    name: dict(source='data', geojson_feature=i)
-                    for i, name in enumerate(('guide', 'coast'))},
+                {'data': path}, line_selections=line_selections('data', 'guide', 'coast'),
                 start=dict(line='coast', vertex=0), end=end,
                 sections=[{'line': 'coast'}, {'geodesic': dict(
                     start=dict(line='guide', vertex=0), end=end, max_step_m=4000000)}],
@@ -732,11 +718,8 @@ class ConstructionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'ridges.json'
             ridges = [[[179, 1], [180, 0]], [[-179, -1], [-180, 0]]]
-            path.write_text(json.dumps({'features': [{'geometry': {
-                'type': 'LineString', 'coordinates': coords,
-            }} for coords in ridges]}))
-            lines = {name: {'source': 'ridges', 'geojson_feature': i}
-                     for i, name in enumerate(('east', 'west'))}
+            path.write_text(json.dumps(line_collection(*ridges)))
+            lines = line_selections('ridges', 'east', 'west')
             contact = {'intersection': ['east', 'west'], 'near': [-180, 0]}
             for name, ridge in zip(lines, ridges, strict=True):
                 tip = {'line': name, 'vertex': 0}
@@ -760,15 +743,13 @@ class ConstructionTests(unittest.TestCase):
     def test_mixed_sections_cross_the_date_line_at_a_geodesic(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'coasts.json'
-            path.write_text(json.dumps({'features': [{'geometry': {
-                'type': 'LineString', 'coordinates': coords,
-            }} for coords in ([[179, 1], [179.5, 0]], [[-179.5, 0], [-179, 1]])]}))
+            path.write_text(json.dumps(line_collection(
+                [[179, 1], [179.5, 0]], [[-179.5, 0], [-179, 1]],
+            )))
             start = {'line': 'east', 'vertex': 1}
             end = {'line': 'west', 'vertex': 0}
             geometry, report = calculate_boundary(
-                {'coasts': path},
-                line_selections={name: {'source': 'coasts', 'geojson_feature': n}
-                                 for n, name in enumerate(('east', 'west'))},
+                {'coasts': path}, line_selections=line_selections('coasts', 'east', 'west'),
                 sections=[{'line': 'east'}, {'geodesic': {
                     'start': start, 'end': end, 'max_step_m': 150000.,
                 }}, {'line': 'west'}],
@@ -897,10 +878,9 @@ class ConstructionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
             document = json.loads(files['lines'].read_text())
-            document['features'].append({'type': 'Feature', 'properties': {}, 'geometry': {
-                'type': 'LineString', 'coordinates': [[.001, .004], [.003, .006]]}})
+            document['features'].append(line_feature([[.001, .004], [.003, .006]]))
             files['lines'].write_text(json.dumps(document))
-            recipe['lines']['crossing'] = {'source': 'lines', 'geojson_feature': 2}
+            recipe['lines']['crossing'] = dict(source='lines', id_field='@fid', source_feature_id=2)
             recipe['start'] = {'intersection': ['before', 'crossing'], 'near': [.002, .005]}
             geometry, _ = build_fixture(recipe, files)
             self.assertEqual(geometry['coordinates'][0], [.002, .005])
@@ -1133,11 +1113,7 @@ class StorageTests(unittest.TestCase):
 
     def vector_recipe(self, lines):
         """Pin a fixture file and select its lines in order."""
-        raw = json.dumps({'type': 'FeatureCollection', 'features': [
-            {'type': 'Feature', 'properties': {}, 'geometry': {
-                'type': 'LineString', 'coordinates': points,
-            }} for points in lines.values()
-        ]}).encode()
+        raw = json.dumps(line_collection(*lines.values())).encode()
         self.data['edges.geojson'] = raw
         insert_source(self.db, '__watershed_edges', 'edges.geojson', raw)
         first, *rest = lines
@@ -1145,8 +1121,7 @@ class StorageTests(unittest.TestCase):
         self.recipe = {
             'feature_id': 'test-divide',
             'sources': {'edges': '__watershed_edges'},
-            'lines': {name: {'source': 'edges', 'geojson_feature': i}
-                      for i, name in enumerate(lines)},
+            'lines': line_selections('edges', *lines),
             'sections': [{'line': name} for name in lines],
             'joins': [{'near': lines[name][0]} for name in rest],
             'start': {'line': first, 'vertex': 0},

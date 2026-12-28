@@ -28,7 +28,7 @@ ARGUMENTS = {
     "assembled_boundary": dict(
         feature_id="boundary",
         sources={"terrain": "raw"},
-        lines={"ridge": {"source": "terrain", "geojson_feature": 0}},
+        lines={"ridge": {"source": "terrain", "id_field": "@fid", "source_feature_id": 0}},
         sections=[{"line": "ridge"}],
         joins=[],
         start={"line": "ridge", "vertex": 0},

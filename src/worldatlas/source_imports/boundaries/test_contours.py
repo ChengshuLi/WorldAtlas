@@ -15,6 +15,7 @@ from worldatlas.source_imports.boundaries import contours
 from worldatlas.source_imports.boundaries.assembly import Join, ResolvedSection, trim_and_join
 from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
+from worldatlas.source_imports.boundaries.test_sources import line_collection
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
 HEADER = ('#WOA23 one-degree ANNUAL temperature Climatological mean\n'
@@ -207,12 +208,12 @@ class OceanTests(unittest.TestCase):
         self.write(''.join(f'{lat},{lon},{v}\n' for lat, v in [(-.5, 2), (.5, 8)]
                            for lon in (178.5, 179.5, -179.5, -178.5)))
         path = self.path.with_suffix('.geojson')
-        path.write_text(json.dumps({'features': [{'geometry': {
-            'type': 'LineString', 'coordinates': [[x, -1], [x, 1]],
-        }} for x in [179.25, -179.25]]}))
+        path.write_text(json.dumps(line_collection(
+            [[179.25, -1], [179.25, 1]], [[-179.25, -1], [-179.25, 1]]
+        )))
         lines = {'front': selector(west=0, near=(180., 0.)),
-                 'east': {'source': 'ridges', 'geojson_feature': 0},
-                 'west': {'source': 'ridges', 'geojson_feature': 1}}
+                 'east': {'source': 'ridges', 'id_field': '@fid', 'source_feature_id': 0},
+                 'west': {'source': 'ridges', 'id_field': '@fid', 'source_feature_id': 1}}
         first = {'intersection': ['east', 'front'], 'near': [179., 0.]}
         last = {'intersection': ['front', 'west'], 'near': [-179., 0.]}
         def crossing(start, end):

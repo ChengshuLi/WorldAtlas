@@ -197,8 +197,8 @@ class SelectionTests(unittest.TestCase):
         line = dict(type="LineString", coordinates=[[1, 1], [2, 2], [3, 3]])
         args = dict(
             feature_id="__selection_line", sources={"raw": "__selection_raw"},
-            lines={k: dict(source="raw", geojson_feature=i)
-                   for i, k in enumerate(("first", "last"))},
+            lines={k: dict(source="raw", id_field="name", source_feature_id=k)
+                   for k in ("first", "last")},
             sections=[dict(line="first"), dict(line="last")],
             joins=[dict(near=[2, 2])],
             start=dict(line="first", vertex=0), end=dict(line="last", vertex=1),
