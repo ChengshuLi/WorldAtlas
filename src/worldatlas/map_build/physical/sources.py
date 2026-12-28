@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import closing, nullcontext
+from glob import escape
 from pathlib import Path
 from typing import Literal
 
@@ -77,12 +78,11 @@ def verify_coastline_files(spec: LandLayer[FilePin], pins: RunFilePins) -> None:
     if dataset not in files:
         raise ValueError('dataset must be among hash-pinned files')
     if dataset.suffix.lower() == '.shp':
-        stem = dataset.with_suffix('')
         for ext in ('.shp', '.shx', '.dbf', '.prj'):
             if dataset.with_suffix(ext) not in files:
                 raise ValueError('shapefile needs pinned .shp, .shx, .dbf and .prj')
         # Sidecars may change interpretation; no untracked companion permitted.
-        for p in stem.parent.glob(stem.name + '.*'):
+        for p in dataset.parent.glob(escape(dataset.stem) + '.*'):
             if p.is_file() and p.resolve() not in files:
                 raise ValueError(f'unpinned shapefile companion: {p}')
     for p, expected in files.items():

@@ -187,13 +187,13 @@ class RasterizeLandTests(unittest.TestCase):
                     self.rasterize(self.config, self.d / 'invalid', self.grid)
 
     def test_shapefile_companions_must_all_be_pinned(self):
-        path = self.inputs / 'coast.v2.shp'
+        path = self.inputs / 'coast[1].v2.shp'
         srs = osr.SpatialReference()
         srs.ImportFromEPSG(4326)
         with ogr.GetDriverByName('ESRI Shapefile').CreateDataSource(
             str(path)
         ) as source:
-            layer = source.CreateLayer('coast.v2', srs, ogr.wkbPolygon)
+            layer = source.CreateLayer(path.stem, srs, ogr.wkbPolygon)
             feature = ogr.Feature(layer.GetLayerDefn())
             feature.SetGeometry(
                 ogr.CreateGeometryFromWkt(
@@ -201,7 +201,7 @@ class RasterizeLandTests(unittest.TestCase):
                 )
             )
             self.assertEqual(layer.CreateFeature(feature), 0)
-        files = sorted(self.inputs.glob('coast.v2.*'))
+        files = [path.with_suffix(ext) for ext in ('.shp', '.shx', '.dbf', '.prj')]
         spec = dict(
             dataset=str(path),
             files=[dict(path=str(file), sha256=sha256_file(file)) for file in files],
@@ -225,7 +225,7 @@ class RasterizeLandTests(unittest.TestCase):
             verify_coastline_files(spec, RunFilePins())
         path.with_suffix('.cpg').unlink()
         path.with_suffix('.prj').write_text('changed projection')
-        with self.assertRaisesRegex(ValueError, r'input digest mismatch: .*coast\.v2\.prj'):
+        with self.assertRaisesRegex(ValueError, r'input digest mismatch: .*\.prj$'):
             self.rasterize(self.config, self.d / 'changed', self.grid)
 
     def test_strip_draws_selected_rows_across_batches_without_rereading_features(self):
