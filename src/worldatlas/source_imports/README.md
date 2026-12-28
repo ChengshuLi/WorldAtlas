@@ -63,8 +63,7 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 
 | Method | Package | Purpose | Requires `--cache-dir` |
 | --- | --- | --- | --- |
-| `selected_vector_features` | [`vector/`](vector/README.md) | Select features from a provider’s vector dataset. | Yes |
-| `s130_areas` | [`iho/`](iho/README.md) | Import complete IHO S-130 sea areas. | Yes |
+| `selected_vector_features` | [`vector/`](vector/README.md) | Select vector features, including OpenStreetMap nodes and [IHO S-130 sea areas](vector/README.md#iho-s-130-sea-areas). | Yes |
 | `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
 | `geodesic_trace` | [`traces/`](traces/README.md) | Trace a line through reviewed points from a source figure. | No |
 | `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Import reviewed coordinates stored in the recipe. | No |

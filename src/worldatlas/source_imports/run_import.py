@@ -20,7 +20,6 @@ from worldatlas.source_imports.boundaries.boundary_import import (
     BoundaryResult,
     assembled_boundary,
 )
-from worldatlas.source_imports.iho.areas import s130_areas
 from worldatlas.source_imports.interpreted.geometry import interpreted_geometry
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import FeatureResult, LineResult
@@ -33,7 +32,6 @@ IMPORTERS = {
         geodesic_trace,
         assembled_boundary,
         selected_vector_features,
-        s130_areas,
         interpreted_geometry,
     )
 }

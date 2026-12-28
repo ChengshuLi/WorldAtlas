@@ -1,6 +1,7 @@
 """Read selected vector features from pinned provider files."""
 
 import json
+import time
 from collections.abc import Iterable, Set
 from pathlib import Path
 from typing import Annotated, Any, NotRequired
@@ -18,17 +19,19 @@ from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
+from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.sources import gdal_dataset_path
+from worldatlas.source_imports.shared.sources import acquire_sources, gdal_dataset_path
 from worldatlas.source_imports.shared.storage import (
     Feature,
     FeatureResult,
-    import_features,
+    feature_result,
+    save_features,
     validate_features,
 )
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
 from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
+from worldatlas.source_imports.vector.s130 import read_s130_geometries
 
 
 class PolygonInteriorPoint(TypedDict, closed=True):
@@ -45,9 +48,11 @@ class EnclosedLandPoint(TypedDict, closed=True):
     land_containing: tuple[float, float]
 
 
-class VectorSelection(FeatureIdentity):
+class VectorSelection(TypedDict, closed=True):
     """Select a provider geometry and optionally refine it or derive a point."""
 
+    feature_id: NonEmptyText
+    source_feature_id: NonEmptyText | int
     expected_tags: NotRequired[dict[str, str]]
     polygon_containing: NotRequired[tuple[float, float]]
     fill_holes: NotRequired[bool]
@@ -243,7 +248,7 @@ def read_provider_geometries(
 
     Args:
         path: Verified local vector dataset or archive.
-        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        id_field: Provider attribute, native ``@fid`` or IHO ``@s130_mrn``.
         source_feature_ids: Provider IDs to read.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -256,6 +261,10 @@ def read_provider_geometries(
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
     provider_ids = dict.fromkeys(map(str, source_feature_ids)).keys()
+    if id_field == "@s130_mrn":
+        if member is None or layer is not None:
+            raise ValueError("S-130 requires a GML archive member and no layer")
+        return read_s130_geometries(path, member, provider_ids)
     if Path(path).suffix.lower() == ".parquet":
         if member is not None or layer is not None or id_field == "@fid":
             raise ValueError(
@@ -434,7 +443,7 @@ def read_features(
 
     Args:
         path: Verified local vector dataset or archive.
-        id_field: Provider ID attribute or ``@fid`` for the native feature ID.
+        id_field: Provider attribute, native ``@fid`` or IHO ``@s130_mrn``.
         selections: Output feature IDs paired with provider records and options.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -528,7 +537,7 @@ def selected_vector_features(
     Args:
         runtime: Import resources and saved recipe snapshot.
         source_id: Catalog ID of the vector source.
-        id_field: Provider attribute, ``osm_id`` for OSM nodes or ``@fid`` for GDAL.
+        id_field: Provider attribute, ``osm_id``, ``@fid`` or ``@s130_mrn``.
         selections: Provider features and their output IDs and options.
         member: Optional dataset member inside a ZIP archive.
         layer: Optional dataset layer name.
@@ -536,8 +545,13 @@ def selected_vector_features(
     Returns:
         Saved feature IDs, the local source path, and timings.
     """
-    return import_features(
-        runtime,
-        source_id,
-        lambda path: _select_features(path, id_field, selections, member, layer),
+    started, timing = time.monotonic(), {}
+    (path,) = acquire_sources(runtime, [source_id], timing=timing)
+    features = _select_features(path, id_field, selections, member, layer)
+    feature_ids = save_features(runtime, features)
+    return feature_result(
+        feature_ids,
+        time.monotonic() - started,
+        source=path,
+        download_seconds=timing.get("download_seconds", 0.0),
     )

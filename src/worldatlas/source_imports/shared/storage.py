@@ -1,7 +1,6 @@
 """Validate and save constructed features in Neon."""
 
-import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -11,9 +10,7 @@ from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import is_nonblank
 from worldatlas.source_imports.boundaries.sections import SectionBreaks
-from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.sources import acquire_sources
 
 
 class Feature(TypedDict):
@@ -153,27 +150,3 @@ def feature_result(
     if source is not None:
         result["source"] = str(source)
     return result
-
-
-def import_features(
-    runtime: Runtime, source_id: SourceId, read: Callable[[Path], list[Feature]]
-) -> FeatureResult:
-    """Import a batch from one verified file and report transfer and processing time.
-
-    Args:
-        runtime: Import resources and saved recipe snapshot.
-        source_id: Catalog ID of the file to acquire.
-        read: Construct features from the local file using the recipe's selections.
-
-    Returns:
-        Saved feature IDs, the local source path, and timings.
-    """
-    started, timing = time.monotonic(), {}
-    (path,) = acquire_sources(runtime, [source_id], timing=timing)
-    feature_ids = save_features(runtime, read(path))
-    return feature_result(
-        feature_ids,
-        time.monotonic() - started,
-        source=path,
-        download_seconds=timing.get("download_seconds", 0.0),
-    )

@@ -39,11 +39,6 @@ ARGUMENTS = {
         id_field="id",
         selections=[dict(feature_id="feature", source_feature_id="123")],
     ),
-    "s130_areas": dict(
-        source_id="raw",
-        gml_member="source.gml",
-        selections=[dict(feature_id="feature", source_feature_id="urn:mrn:123")],
-    ),
 }
 
 

@@ -1,10 +1,11 @@
-"""Import complete sea areas from IHO's S-130 XML archive.
+"""Read complete sea areas from IHO's S-130 XML archive.
 
 Recipes select areas by IHO area ID. The XML uses a separate record ID to
 link the records that hold the polygons for one area.
 """
 
 import math
+from collections.abc import Set
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -17,15 +18,7 @@ from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, map
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.longitude import edge_longitude_offset
-from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
-from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.storage import (
-    Feature,
-    FeatureResult,
-    import_features,
-)
 
 NS = {"s130": "http://www.iho.int/S130/2.0", "gml": "http://www.opengis.net/gml/3.2"}
 GML_ID = "{http://www.opengis.net/gml/3.2}id"
@@ -39,23 +32,27 @@ LINKS_TO_AREA_PIECES = "s130:theCollection"
 RING_COORDINATES = "gml:LinearRing/gml:posList"
 
 
-def read_document(path: Path | str, member: str) -> ElementTree.Element:
-    """Parse the selected GML file from a verified archive.
+def read_s130_geometries(
+    path: Path | str, member: str, provider_ids: Set[str]
+) -> dict[str, dict[str, Any]]:
+    """Read complete sea areas from the selected GML file in an S-130 archive.
 
     Args:
         path: Local path of the verified S-130 ZIP archive.
         member: Exact GML member name inside the archive.
+        provider_ids: IHO Maritime Resource Names (MRNs) of the requested areas.
 
     Returns:
-        Root element of the parsed XML document.
+        WGS84 GeoJSON geometries keyed by MRN.
 
     Raises:
-        ValueError: The member is missing or duplicated.
+        ValueError: The member or a requested area is missing, ambiguous or invalid.
         ElementTree.ParseError: The selected member is invalid XML.
     """
     with ZipFile(path) as archive:
         with archive.open(archive_member(archive, member)) as source:
-            return ElementTree.parse(source).getroot()
+            reader = SeaAreas(ElementTree.parse(source).getroot())
+    return {key: reader.geometry(key) for key in provider_ids}
 
 
 def polygon_parts(geometry: BaseGeometry) -> list[Polygon]:
@@ -224,7 +221,7 @@ class SeaAreas:
             if not is_piece:
                 self._whole_record_ids.setdefault(provider_id, []).append(xml_id)
 
-    def geometry(self, provider_id: str | int) -> dict[str, Any]:
+    def geometry(self, provider_id: str) -> dict[str, Any]:
         """Assemble the complete geometry of one sea area.
 
         Args:
@@ -282,52 +279,3 @@ class SeaAreas:
                 )
             polygons.extend(self._read_record_polygons(piece_id, path))
         return polygons
-
-
-def read_areas(
-    path: Path | str, *, gml_member: str, selections: list[FeatureIdentity]
-) -> list[Feature]:
-    """Read complete S-130 areas from a verified archive.
-
-    Args:
-        path: Local path of the verified S-130 archive.
-        gml_member: Exact GML member name inside the archive.
-        selections: Provider MRNs paired with output feature IDs.
-
-    Returns:
-        Features containing the selected areas and their output IDs.
-    """
-    document = read_document(path, gml_member)
-    reader = SeaAreas(document)
-    return [
-        {
-            "feature_id": selection["feature_id"],
-            "geometry": reader.geometry(selection["source_feature_id"]),
-        }
-        for selection in selections
-    ]
-
-
-def s130_areas(
-    runtime: Runtime,
-    *,
-    source_id: SourceId,
-    gml_member: NonEmptyText,
-    selections: list[FeatureIdentity],
-) -> FeatureResult:
-    """Import complete S-130 sea areas with linked surfaces and holes.
-
-    Args:
-        runtime: Import resources and saved recipe snapshot.
-        source_id: Catalog ID of the S-130 archive.
-        gml_member: Exact GML member name inside the archive.
-        selections: Provider MRNs and their output IDs in Neon.
-
-    Returns:
-        Saved feature IDs, the local source path, and timings.
-    """
-    return import_features(
-        runtime,
-        source_id,
-        lambda path: read_areas(path, gml_member=gml_member, selections=selections),
-    )

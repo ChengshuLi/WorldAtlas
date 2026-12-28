@@ -14,7 +14,7 @@ For `divide_area` with `unit=component`, check how the [ownership majority](#bou
 
 ### Example — Pacific Ocean
 
-Two `assign_area` rules divide the Pacific Ocean into the North Pacific Ocean and South Pacific Ocean. Each uses its corresponding [IHO S-130 polygon](../../source_imports/iho/README.md) as `scope_area` and claims the parent’s water cells whose centres fall inside it. Both rules run in the same step with `physical_class=water`, `unit=cell` and `unassigned_only=false`.
+Two `assign_area` rules divide the Pacific Ocean into the North Pacific Ocean and South Pacific Ocean. Each uses its corresponding [IHO S-130 polygon](../../source_imports/vector/README.md#iho-s-130-sea-areas) as `scope_area` and claims the parent’s water cells whose centres fall inside it. Both rules run in the same step with `physical_class=water`, `unit=cell` and `unassigned_only=false`.
 
 Check that the two claims cover the parent without gaps or overlaps. The S-130 boundary departs from the equator near the Galápagos and the northern Gilbert Islands. Near the Gilberts, check that the disconnected South Pacific pocket follows the source polygon.
 

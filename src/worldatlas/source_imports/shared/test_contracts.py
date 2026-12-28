@@ -7,12 +7,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 import unittest
 from unittest.mock import patch
 
 import psycopg
 from psycopg.types.json import Jsonb
+from typing_extensions import TypedDict as ClosedTypedDict
 
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.contracts import (
@@ -39,6 +40,13 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(source_paths(Inputs), ['$."elevation"', '$."rivers"[*]'])
         self.assertEqual(source_paths(dict[str, SourceId]), ["$.*"])
         self.assertEqual(source_paths(Any), [])
+
+    def test_source_paths_include_optional_ids_in_closed_recipe_records(self):
+        class Selection(ClosedTypedDict, closed=True):
+            source_feature_id: str
+            evidence: NotRequired[SourceId]
+
+        self.assertEqual(source_paths(list[Selection]), ['$[*]."evidence"'])
 
     def test_source_ids_must_be_object_values(self):
         with self.assertRaisesRegex(TypeError, 'source IDs must be values'):
@@ -483,20 +491,6 @@ class DatabaseContractTests(unittest.TestCase):
                                       expected_tags={"place": 1})]),
                 False,
             ),
-            (
-                "s130_areas",
-                dict(
-                    selections=[
-                        dict(
-                            feature_id="f",
-                            source_feature_id="urn:mrn:1",
-                            expected_properties={},
-                        )
-                    ]
-                ),
-                False,
-            ),
-            ("s130_areas", dict(gml_sha256="a" * 64), False),
             ("geodesic_trace", dict(points=[[1, True], [0, 0]]), False),
             ("geodesic_trace", dict(points=[[1, 1, 1], [0, 0]]), False),
             ("geodesic_trace", dict(source_feature_id="Figure 1"), False),

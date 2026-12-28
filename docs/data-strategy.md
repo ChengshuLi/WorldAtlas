@@ -85,7 +85,7 @@ For World → continents, coastal and named-basin rules share [one assignment st
 
 **Open coasts.** Set the `nearest_coastal_water` limit to 12 nautical miles (22.224 km) worldwide. An island generates a buffer only if it appears on the land grid. The buffer defines a geographic grouping for this map.
 
-**Remaining water.** After coastal and named-basin assignments, use each ocean’s `connected_to` points to identify connected open water. Within that water, apply the [IHO S-130 polygons](../src/worldatlas/source_imports/iho/README.md) for the Arctic, Atlantic, Indian and Pacific oceans. Use `nearest_water` for the remaining pockets, including those near islands.
+**Remaining water.** After coastal and named-basin assignments, use each ocean’s `connected_to` points to identify connected open water. Within that water, apply the [IHO S-130 polygons](../src/worldatlas/source_imports/vector/README.md#iho-s-130-sea-areas) for the Arctic, Atlantic, Indian and Pacific oceans. Use `nearest_water` for the remaining pockets, including those near islands.
 
 **Review ocean assignments.** Verify ocean labels and check which cells connect by shared edges, across all oceans and within each one. Include connections where the map’s left and right edges meet. Explain expected separations and check unexpected assignments against the source geography.
 
