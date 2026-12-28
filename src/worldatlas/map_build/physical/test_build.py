@@ -26,6 +26,7 @@ from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.execution.test_processes import wait_for_file
 from worldatlas.map_build.physical import build as b
 from worldatlas.map_build.physical import water
+from worldatlas.map_build.physical.sources import open_physical_cache
 from worldatlas.map_build.physical.water_shards import rasterize_water_shard_in_process
 from worldatlas.map_build.test_support import cache_fixture_file, r2_file_pin
 from worldatlas.shared.files import pin_file, sha256_file, write_json
@@ -579,6 +580,38 @@ b.run(sys.argv[1], sys.argv[2])
                 self.assertFalse((output / 'report.json').exists())
                 if content is not None:
                     path.write_bytes(content)
+
+    def test_download_checksum_follows_publication_and_expires_on_replacement(self):
+        content = self.cached_water.read_bytes()
+        source = r2_file_pin(self.raw / "water.parquet")
+        client = mock.Mock()
+        checks = self.root / "checks"
+        checks.mkdir()
+        for shared in (None, checks):
+            self.cached_water.unlink()
+            pins = RunFilePins(shared)
+            client.get_object.return_value = {"Body": io.BytesIO(content)}
+            with (
+                self.subTest(shared=shared),
+                mock.patch.object(r2, "make_r2_client", return_value=R2Client(client)),
+                open_physical_cache(self.cache, pins, None) as cache,
+            ):
+                with mock.patch.object(runtime, "sha256_file", wraps=sha256_file) as read:
+                    path, downloaded = cache.acquire_with_status(source)
+                    self.assertTrue(downloaded)
+                    self.assertEqual(path, self.cached_water)
+                    if shared:
+                        other_worker = RunFilePins(shared)
+                        self.assertEqual(other_worker.source_digest(path), source["sha256"])
+                    self.assertEqual(pins.source_digest(path), source["sha256"])
+                    read.assert_not_called()
+
+                other = self.root / "replacement"
+                other.write_bytes(b"x" * len(content))
+                other.replace(path)
+                self.assertEqual(pins.source_digest(path), sha256_file(path))
+                with self.assertRaisesRegex(ValueError, "size or hash mismatch"):
+                    cache.acquire(source)
 
     def test_r2_download_is_verified_timed_and_reused_by_next_build(self):
         shard = self.raw / 'water.parquet'

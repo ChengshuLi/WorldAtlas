@@ -49,6 +49,7 @@ def open_physical_cache(
         SourceCache(
             directory,
             checksum=pins.source_digest,
+            on_publish=pins.record_published_source,
             check_cancelled=check_cancelled,
             pending_download_directory=pending_download_directory,
             measure_download=lambda key: (

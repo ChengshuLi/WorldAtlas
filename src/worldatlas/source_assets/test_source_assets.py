@@ -215,14 +215,16 @@ class DownloadTest(unittest.TestCase):
             clock[0] += 3.0
             return {'Body': io.BytesIO(self.raw)}
 
+        original = cache.sha256_file
+
         def verify(path):
             clock[0] += 7.0
-            return cache.sha256_file(path)
+            return original(path)
 
         self.storage.get_object.side_effect = retrieve
         with (
             patch.object(cache.time, 'monotonic', side_effect=lambda: clock[0]),
-            patch.object(self.cache, '_checksum', side_effect=verify),
+            patch.object(cache, 'sha256_file', side_effect=verify),
         ):
             self.cache.acquire(self.source)
             self.cache.acquire(self.source)

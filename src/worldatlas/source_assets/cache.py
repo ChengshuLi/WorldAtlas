@@ -111,6 +111,9 @@ class SourceCache:
         directory: Path,
         *,
         checksum: Callable[[Path], str] = sha256_file,
+        on_publish: Callable[[Path, FileStamp, str], None] = (
+            lambda _path, _stamp, _digest: None
+        ),
         check_cancelled: Callable[[], None] = lambda: None,
         pending_download_directory: Path | None = None,
         measure_download: Callable[[str], AbstractContextManager[None]] = (
@@ -121,7 +124,9 @@ class SourceCache:
 
         Args:
             directory: Root directory for cached files.
-            checksum: Compute or reuse a verified local SHA-256.
+            checksum: Compute or reuse the SHA-256 of an existing cache file.
+            on_publish: Receive the final path, stamp and verified SHA-256 when
+                this cache publishes a new file.
             check_cancelled: Callback that raises if a download should stop.
             pending_download_directory: Optional directory on the cache filesystem
                 for incomplete files. It is created only on a cache miss.
@@ -134,6 +139,7 @@ class SourceCache:
         self._measure_download = measure_download
         self.downloads: list[Download] = []
         self._checksum = checksum
+        self._on_publish = on_publish
         self._verified: dict[tuple[Path, str, int], FileStamp] = {}
 
     @property
@@ -252,24 +258,30 @@ class SourceCache:
             # (ctime). Reuse the checksum only for the file we just published.
             stamp = file_stamp(info)
             if published is not None and published[:-1] == stamp[:-1]:
+                self._on_publish(path, stamp, digest)
                 self._verified[identity] = stamp
                 return path, downloaded
 
         if self._verified.get(identity) != file_stamp(info):
             try:
-                stamp = self._check_file(path, digest, size, info)
+                stamp = self._check_file(path, digest, size, info, self._checksum)
             except ValueError:
                 # A concurrent publisher may have removed its temporary link
                 # during hashing. Verify the final file once more in that case.
                 current = path.stat()
                 if current.st_nlink >= info.st_nlink:
                     raise
-                stamp = self._check_file(path, digest, size, current)
+                stamp = self._check_file(path, digest, size, current, self._checksum)
             self._verified[identity] = stamp
         return path, downloaded
 
+    @staticmethod
     def _check_file(
-        self, path: Path, digest: str, size: int, info: os.stat_result
+        path: Path,
+        digest: str,
+        size: int,
+        info: os.stat_result,
+        checksum: Callable[[Path], str],
     ) -> FileStamp:
         """Verify a file against its pin and check that it stayed unchanged.
 
@@ -278,6 +290,7 @@ class SourceCache:
             digest: Expected lowercase SHA-256.
             size: Expected number of bytes.
             info: File metadata from before verification.
+            checksum: Compute or reuse the file's SHA-256.
 
         Returns:
             The verified file's stamp.
@@ -288,7 +301,7 @@ class SourceCache:
         if (
             not S_ISREG(info.st_mode)
             or info.st_size != size
-            or self._checksum(path) != digest
+            or checksum(path) != digest
         ):
             raise ValueError(f"source file size or hash mismatch: {path}")
         stamp = file_stamp(info)
@@ -318,7 +331,8 @@ class SourceCache:
             pending = Path(output.name)
             downloaded = self._write(spec, size, output.file)
             output.flush()
-            stamp = self._check_file(pending, digest, size, pending.stat())
+            # Only the final path and stamp are useful to other workers.
+            stamp = self._check_file(pending, digest, size, pending.stat(), sha256_file)
             try:
                 os.link(pending, path)
             except FileExistsError:

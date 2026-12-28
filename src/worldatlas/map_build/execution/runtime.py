@@ -109,6 +109,24 @@ class RunFilePins:
         self._source_checks = source_checks
         self._checksums: dict[Path, tuple[FileStamp, str]] = {}
 
+    def record_published_source(
+        self, path: Path, stamp: FileStamp, digest: str
+    ) -> None:
+        """Share a verified download or ZIP member under its final file stamp.
+
+        Args:
+            path: Final cache path.
+            stamp: File identity confirmed by the publisher.
+            digest: SHA-256 computed before publication.
+
+        Raises:
+            ValueError: The file changed before the digest could be shared.
+        """
+        self._checksums[path] = (stamp, digest)
+        # Use the same stamp check and worker lock as an ordinary source read.
+        if self.source_digest(path) != digest:
+            raise ValueError(f"source changed during publication: {path}")
+
     def source_digest(self, path: Path) -> str:
         """Read each unchanged source once across workers in this attempt.
 

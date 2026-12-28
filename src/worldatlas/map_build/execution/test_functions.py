@@ -17,7 +17,7 @@ from worldatlas.map_build.execution.runtime import (
     task_scratch,
 )
 from worldatlas.map_build.execution.timing import Timing
-from worldatlas.shared.files import json_bytes, pin_file, read_json
+from worldatlas.shared.files import file_stamp, json_bytes, pin_file, read_json
 
 
 class RepositoryIdentityTests(unittest.TestCase):
@@ -98,6 +98,25 @@ class FilePinsTests(unittest.TestCase):
                 RunFilePins(checks).source_digest(source), pin_file(source)['sha256']
             )
             self.assertEqual(len(list(checks.iterdir())), 2)
+
+    def test_replacement_during_publication_cannot_inherit_the_download_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checks = root / "checks"
+            checks.mkdir()
+            source = root / "source"
+            source.write_bytes(b"first")
+            stamp = file_stamp(source.stat())
+            digest = pin_file(source)["sha256"]
+            replacement = root / "replacement"
+            replacement.write_bytes(b"other")
+            replacement.replace(source)
+            pins = RunFilePins(checks)
+            with self.assertRaisesRegex(ValueError, "source changed during publication"):
+                pins.record_published_source(source, stamp, digest)
+            actual = pin_file(source)["sha256"]
+            self.assertEqual(pins.source_digest(source), actual)
+            self.assertEqual(RunFilePins(checks).source_digest(source), actual)
 
     def test_changed_source_never_publishes_an_incorrect_digest(self):
         with tempfile.TemporaryDirectory() as directory:
