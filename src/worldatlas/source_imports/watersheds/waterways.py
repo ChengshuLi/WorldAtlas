@@ -188,6 +188,28 @@ def _intersection_parts(hit: BaseGeometry) -> Iterator[BaseGeometry]:
             yield from _intersection_parts(part)
 
 
+def _in_flow_order(
+    start: Vertex, end: Vertex, points: Iterable[Vertex]
+) -> list[Vertex]:
+    """Order contacts on one straight stream segment without rounding distances.
+
+    Args:
+        start: Upstream endpoint.
+        end: Downstream endpoint.
+        points: Contacts on the segment.
+
+    Returns:
+        Contacts in downstream order.
+    """
+    # Both coordinates are monotone along a straight segment. When longitudes
+    # round to a tie, latitude still follows its own direction of travel.
+    east = start[0] <= end[0]
+    north = start[1] <= end[1]
+    return sorted(
+        points, key=lambda p: (p[0] if east else -p[0], p[1] if north else -p[1])
+    )
+
+
 def _shared_segment_ends(
     start: tuple[float, float], end: tuple[float, float], shared_line: BaseGeometry
 ) -> Iterator[tuple[tuple[float, ...], tuple[float, ...]]]:
@@ -210,12 +232,8 @@ def _shared_segment_ends(
     # An extra saved point on the boundary can split one shared stretch into
     # two pieces. Join them so we compare the two ends of the whole stretch.
     for stretch in _intersection_parts(line_merge(stretches)):
-        # If the water flows A → D and follows the boundary from B to C,
-        # return (B, C), even if Shapely gave us the points in reverse order.
         ends = stretch.coords
-        first, last = sorted(
-            (ends[0], ends[-1]), key=lambda point: math.dist(start, point)
-        )
+        first, last = _in_flow_order(start, end, (ends[0], ends[-1]))
         yield first, last
 
 
@@ -235,7 +253,7 @@ def _split_source_edges(stream: LineString, cuts: SourceCuts) -> LineString:
         edge = frozenset((a, b))
         joins = cuts.get(edge)
         if joins:
-            result.extend(sorted(joins - edge, key=lambda p: math.dist(a, p)))
+            result.extend(_in_flow_order(a, b, joins - edge))
         result.append(b)
     return LineString(result)
 

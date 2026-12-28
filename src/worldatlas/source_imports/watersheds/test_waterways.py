@@ -19,7 +19,8 @@ from worldatlas.source_imports.watersheds.drainage import (
     count_destinations, unique_destination_labels,
 )
 from worldatlas.source_imports.watersheds.waterways import (
-    Waterways, rasterize_waterway_destinations, rasterize_waterways,
+    Waterways, _shared_segment_ends, _split_source_edges,
+    rasterize_waterway_destinations, rasterize_waterways,
 )
 
 
@@ -126,6 +127,28 @@ class WaterwayTests(unittest.TestCase):
                 grid.elevation, (west, 1.0, 0.0, 5.0, 0.0, -1.0), grid.crs
             )
             self.assertFalse(_fork_exits(fork, network, crop, labels))
+
+    def test_close_joins_follow_flow_even_when_distances_round_to_a_tie(self):
+        lo = .00001
+        hi = float(np.nextafter(lo, np.inf))
+        # The sloping edge's two intersections round to the same longitude.
+        for a, p, q, b in (
+            ((-.001, 0.), (lo, 0.), (hi, 0.), (.001, 0.)),
+            ((0., -.001), (0., lo), (0., hi), (0., .001)),
+            ((59.999, .001), (59.99999, hi), (59.99999, lo), (60.001, -.001)),
+        ):
+            cuts = {frozenset((a, b)): {p, q}}
+            for start, first, last, end in ((a, p, q, b), (b, q, p, a)):
+                with self.subTest(start=start, end=end):
+                    split = _split_source_edges(LineString([start, end]), cuts)
+                    self.assertEqual(list(split.coords), [start, first, last, end])
+
+    def test_short_shared_stretch_follows_flow_in_both_directions(self):
+        a, b = (-.001, 0.), (.001, 0.)
+        p, q = (.00001, 0.), (float(np.nextafter(.00001, np.inf)), 0.)
+        shared = LineString([p, q])
+        self.assertEqual(list(_shared_segment_ends(a, b, shared)), [(p, q)])
+        self.assertEqual(list(_shared_segment_ends(b, a, shared)), [(q, p)])
 
     def test_river_join_uses_the_same_vertex_on_both_copies_of_a_cut_edge(self):
         # The intersection is not representable exactly in binary. Using
