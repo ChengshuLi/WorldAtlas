@@ -16,7 +16,7 @@ Number reviewable passes consecutively from 1 across all three phases, including
 
 2. **Initial division.** Once the child count, names and broad extents are settled, follow the [subdivision recipe](#subdivision-recipe) to assign land and water.
 
-   At a new level, Main follows the first parent from a saved worker recipe through the build and combined review page. Check that the expected parents and review checks appear. Fix shared problems while other workers explore options. Compare neighboring divisions for differences in scale and mismatched edges before local refinements.
+   At a new level, Main verifies that the first parent and its expected checks appear in the combined viewer. Main also merges that parent’s exported records into a local copy of the approved base to test the target level and confirm that each rule still points to the intended child after renumbering. Fix shared problems while other workers explore options. Compare neighboring divisions for differences in scale and mismatched edges before local refinements.
 
 3. **Refinement.** [Review the complete division](#review-the-map-and-the-cells), correct geographic errors and simplify the rules. If a better physical explanation changes which children belong together, revisit the proposal before refining more segments. Main checks progress in the worker chats. When successive attempts stall on the same choice, Main independently examines the alternatives and identifies what evidence would settle it.
 
@@ -40,7 +40,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 1. **Match the geography.** Choose a name that describes the area the division actually covers. Check what it includes and leaves out.
 2. **Prefer established usage.** Use the conventional geographic name and directional terms when they fit the extent.
-3. **Make each name clear and unambiguous on its own.** Read it in a worldwide list at the same level with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. When integrating workers’ divisions, Main checks the combined worldwide list at each level for duplicate or ambiguous names.
+3. **Make each name clear and unambiguous on its own.** Read it with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. During exploration, Main checks existing and proposed names together in a worldwide list at the same level. Recheck additions and renames at integration.
 4. **Keep it short.** Choose the shortest name that meets the first three principles.
 
 ### Subdivision recipe
@@ -187,6 +187,6 @@ Confirm suggested defaults, resolve unrated uses and record each source exceptio
 
 ### Hand off the verified pass
 
-1. **Worker.** Incorporate accepted corrections into a numbered build and its viewer. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. Post the parent ID, pass number, official base, run path and [selection and map checksums](../src/worldatlas/map_build/README.md#reading-the-output) in the worker chat.
-2. **Main.** Verify [source records against the shared catalog](../database/README.md#geography-worker-access). Combine worker pages for the same level and base with `--combine` and match the displayed passes to the handoffs. Inspect the combined map independently. Check shared edges, previously reported locations and remaining exceptions against the strongest alternatives.
+1. **Worker.** Incorporate accepted corrections into a numbered build and its viewer. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. Post the parent ID, pass number, official base, run path and [selection and map checksums](../src/worldatlas/map_build/README.md#check-a-handoff) in the worker chat.
+2. **Main.** Verify [source records against the shared catalog](../database/README.md#geography-worker-access). Use `--combine` to review worker pages for the same level and base. Match the expected parents and passes to the handoffs. Independently check shared edges, previously reported locations and remaining exceptions against the strongest alternatives. The combined page shows the worker builds. Review the [integrated candidate](../src/worldatlas/map_releases/README.md#stage-a-preview) itself before seeking approval.
 3. **After an upstream change.** Main identifies affected parents and supplies the updated base. Their workers rebuild and review affected divisions in hierarchy order. Separate inherited changes from changes within each parent. Follow the [map approval policy](data-strategy.md#research-cell-review-publication-and-rivers) before advancing to the next level.
