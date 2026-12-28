@@ -76,10 +76,14 @@ def nonzero_row_spans(run_ends: np.ndarray, run_values: np.ndarray) -> np.ndarra
         run_values: Matching one-dimensional array of codes.
 
     Returns:
-        One (first_column, exclusive_end_column, code) per nonzero run,
-        in column order. For ends [2, 6, 8] and codes [0, 7, 0],
-        return [(2, 6, 7)].
+        An N-by-3 uint32 array of (first column, exclusive end, code) in
+        column order. Ends [2, 6, 8] and codes [0, 7, 0] give [[2, 6, 7]].
+
+    Raises:
+        ValueError: The number of run ends differs from the number of codes.
     """
+    if len(run_ends) != len(run_values):
+        raise ValueError("each run end must have exactly one code")
     spans = np.empty((np.count_nonzero(run_values), 3), dtype=np.uint32)
     start = index = 0
     for end, code in zip(run_ends, run_values):

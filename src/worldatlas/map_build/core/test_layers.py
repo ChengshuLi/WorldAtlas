@@ -46,6 +46,14 @@ class LayersTests(unittest.TestCase):
             nonzero_row_spans(ends, codes).tolist(), [[2, 4, 807], [4, 6, 807], [7, 8, 101]]
         )
 
+    def test_nonzero_row_spans_requires_one_code_per_end(self):
+        ends = np.array([2, 6], dtype=np.uint32)
+        codes = np.array([7, 8], dtype=np.uint32)
+        for end_columns, values in ((ends[:1], codes), (ends, codes[:1])):
+            with self.subTest(ends=end_columns, codes=values):
+                with self.assertRaisesRegex(ValueError, "exactly one code"):
+                    nonzero_row_spans(end_columns, values)
+
     def test_sparse_arrays_preserve_gaps_and_merge_adjacent_equal_values(self):
         records = np.array([[1, 3, 807], [3, 5, 807], [6, 7, 101]], dtype=np.uint32)
         ends, values = complete_row(8, records)
