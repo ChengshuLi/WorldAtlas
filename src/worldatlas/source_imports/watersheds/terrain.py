@@ -97,18 +97,21 @@ class _GridAxis:
             delta = -delta
         return nearest + int(delta > 0) if stop else nearest - int(delta < 0)
 
-    def positions(self, coordinates: np.ndarray) -> np.ndarray:
-        """Locate vertices relative to native edges before applying a crop.
+    def positions(self, coordinates: np.ndarray, offset: int) -> np.ndarray:
+        """Locate vertices relative to the crop's native cell edges.
 
         Args:
             coordinates: Projected positions along this axis.
+            offset: Native index of the crop's first edge.
 
         Returns:
             Fractional cell positions. Exact edges have integer positions.
         """
         nearest = np.rint((coordinates - self.origin) / self.step)
         delta = (coordinates - self.edge(nearest)) / self.step
-        # Preserve the side of an edge even if addition rounds onto it.
+        # Shift the integer edge first. Shifting a fractional position can
+        # round a vertex just below an edge into the next cell.
+        nearest -= offset
         position = nearest + delta
         below = (delta < 0) & (position == nearest)
         position[below] = np.nextafter(nearest[below], -np.inf)
@@ -239,14 +242,14 @@ class TerrainGrid:
         return shp.transform(features, self._pixel_positions)
 
     def _pixel_positions(self, points: np.ndarray) -> np.ndarray:
-        """Project WGS84 vertices onto the native grid before cropping.
+        """Project WGS84 vertices into the crop's pixel coordinates.
 
         Args:
             points: N-by-2 longitude and latitude array in degrees.
 
         Returns:
-            Fractional column and row coordinates for GDAL. Subtracting the
-            origin before scaling keeps a vertex on the first edge at zero.
+            Fractional columns and rows for GDAL, measured from the crop's
+            top-left corner.
         """
         left, dx, _, top, _, dy = self.native_origin or self.transform
         row, column = self.window_offset
@@ -255,8 +258,8 @@ class TerrainGrid:
         ).transform(points[:, 0], points[:, 1], errcheck=True)
         return np.column_stack(
             (
-                _GridAxis(left, dx).positions(x) - column,
-                _GridAxis(top, dy).positions(y) - row,
+                _GridAxis(left, dx).positions(x, column),
+                _GridAxis(top, dy).positions(y, row),
             )
         )
 

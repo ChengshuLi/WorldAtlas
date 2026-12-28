@@ -307,6 +307,23 @@ class TerrainTests(unittest.TestCase):
         grid = read_crop([primary], [2249900, 900096, 2249904, 900100], [secondary], bounds_crs=3413)
         np.testing.assert_array_equal(grid.elevation, [[3, 12], [13, 8]])
 
+    def test_crop_offset_preserves_both_sides_of_native_cell_edges(self):
+        full = self.raster('full.tif', np.arange(16).reshape(4, 4),
+                           (-.2, .1, 0., .2, 0., -.1))
+        corner = self.raster('corner.tif', [[15]], (.1, .1, 0., -.1, 0., -.1))
+        bounds = (-.2, -.2, .2, .2)
+        original = read_crop([full], bounds)
+        # Filling the north and west from secondary terrain shifts both axes.
+        filled = read_crop([corner], bounds, [full])
+        self.assertEqual(filled.window_offset, (-3, -3))
+        np.testing.assert_array_equal(filled.elevation, original.elevation)
+        west = np.nextafter(.1, 0.)
+        north = np.nextafter(-.1, 0.)
+        for grid in (original, filled):
+            self.assertEqual(cell_containing_point(grid, (west, -.1)), (3, 2))
+            self.assertEqual(cell_containing_point(grid, (.1, north)), (2, 3))
+            self.assertEqual(cell_containing_point(grid, (.1, -.1)), (3, 3))
+
     def test_gap_fill_and_height_offset_leave_valid_primary_values_unchanged(self):
         primary = self.raster('primary.tif', [[np.nan, 2], [3, np.nan]])
         secondary = self.raster('secondary.tif', [[11, 12], [13, 14]])
