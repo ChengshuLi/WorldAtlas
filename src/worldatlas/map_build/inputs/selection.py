@@ -1,6 +1,5 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
-import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -134,28 +133,25 @@ def read_selection(
             if set(parents) - ancestors:
                 raise ValueError("requested parent does not exist")
             parents = sorted(ancestors)
-        # The query returns one row with one JSON text column. It includes rules
-        # for the requested parents and their ancestors, or all rules if parents
-        # is None. The object contains lists of levels, entities, map codes, rules
-        # and their links, features (ID and construction ID), and source references.
-        # Feature coordinates are fetched separately below.
+        # Read feature references with the rules, then stream the large
+        # geometries separately within the same snapshot.
         result_row = database.execute(
             cast(LiteralString, QUERY.read_text()), (parents, parents)
         ).fetchone()
         assert result_row is not None
-        data: GeographicSelection[FeatureReference] = json.loads(result_row[0])
+        data: GeographicSelection[FeatureReference] = result_row[0]
         feature_refs = {feature["id"]: feature for feature in data["features"]}
         features: list[GeographicFeature] = []
         with database.cursor(name="selected_features") as cursor:
             cursor.execute(
-                "SELECT id,geometry::text,section_breaks FROM atlas.source_features "
+                "SELECT id,geometry,section_breaks FROM atlas.source_features "
                 "WHERE id=ANY(%s) ORDER BY id",
                 (sorted(feature_refs),),
             )
             for feature_id, geometry, breaks in cursor:
                 feature: GeographicFeature = {
                     **feature_refs[feature_id],
-                    "geometry": json.loads(geometry),
+                    "geometry": geometry,
                 }
                 if breaks is not None:
                     feature["section_breaks"] = breaks

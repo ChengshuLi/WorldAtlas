@@ -30,4 +30,4 @@ SELECT jsonb_build_object(
       FROM atlas.construction_sources s WHERE construction_id IN (SELECT id FROM selected_constructions)),'[]'::jsonb),
   'sources',COALESCE((SELECT jsonb_agg(jsonb_build_object('source_id',source_id) ORDER BY source_id)
       FROM source_refs),'[]'::jsonb)
-)::text;
+);
