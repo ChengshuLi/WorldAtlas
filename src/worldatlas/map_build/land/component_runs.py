@@ -1,10 +1,11 @@
-"""Search component runs in batches for the closest reference shores."""
+"""Find land component bounds and split runs into intervals for shore searches."""
 
 from collections.abc import Iterator
 
 import numpy as np
 
 from worldatlas.map_build.core.component_grid import ComponentGrid, match_component_runs
+from worldatlas.map_build.core.tiles import expand_index_ranges
 from worldatlas.map_build.execution.control import check_cancelled
 
 
@@ -79,33 +80,27 @@ def component_bounds(
 
 
 def iter_component_query_runs(
-    components: ComponentGrid,
-    component_ids: np.ndarray,
-    *,
-    runs_per_batch: int = 100000,
+    components: ComponentGrid, component_ids: np.ndarray
 ) -> Iterator[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]]:
-    """Split the selected runs into batches of search intervals.
+    """Split selected runs into short search intervals, one input block at a time.
 
-    A run can continue into the next batch. Each interval stays on the same
-    map row and belongs to the same component as its original run.
+    Short intervals keep the search radius small along long stretches of land.
 
     Args:
         components: Open component grid checked by `component_bounds`.
         component_ids: Sorted component IDs to search.
-        runs_per_batch: Number of original runs to scan at once.
 
     Yields:
         Four 1-D integer arrays with one row, first column, exclusive end
         column and position in `component_ids` per query.
     """
     columns_per_query = 1024
-    queries_per_batch = 65536
-    for first_run_index, run_block in iter_component_run_blocks(
-        components, runs_per_batch
-    ):
+    for first_run_index, run_block in iter_component_run_blocks(components):
         selected_run_indices, component_positions = match_component_runs(
             run_block[:, 2], component_ids
         )
+        if not len(selected_run_indices):
+            continue
         run_rows = components.row_index.rows_for_runs(
             first_run_index + selected_run_indices
         ).astype(np.int32)
@@ -113,27 +108,9 @@ def iter_component_query_runs(
         run_end_columns = run_block[selected_run_indices, 1].astype(np.int64)
         run_lengths = run_end_columns - run_start_columns
         query_counts_by_run = (run_lengths + columns_per_query - 1) // columns_per_query
-        # With three queries in one run and two in the next, offsets [0, 3, 5]
-        # give queries 0–2 to the first run and 3–4 to the second.
-        run_query_offsets = np.r_[0, np.cumsum(query_counts_by_run)]
-        total_queries = int(run_query_offsets[-1])
-        for first_query_index in range(0, total_queries, queries_per_batch):
-            check_cancelled()
-            end_query_index = min(first_query_index + queries_per_batch, total_queries)
-            query_indices = np.arange(first_query_index, end_query_index)
-            run_positions = np.searchsorted(
-                run_query_offsets[1:], query_indices, side="right"
-            )
-            positions_in_run = query_indices - run_query_offsets[run_positions]
-            query_start_columns = (
-                run_start_columns[run_positions] + positions_in_run * columns_per_query
-            )
-            query_end_columns = np.minimum(
-                run_end_columns[run_positions], query_start_columns + columns_per_query
-            )
-            yield (
-                run_rows[run_positions],
-                query_start_columns,
-                query_end_columns,
-                component_positions[run_positions],
-            )
+        source, offsets = expand_index_ranges(
+            np.arange(len(run_lengths)), np.zeros_like(run_lengths), query_counts_by_run
+        )
+        starts = run_start_columns[source] + offsets * columns_per_query
+        ends = np.minimum(run_end_columns[source], starts + columns_per_query)
+        yield run_rows[source], starts, ends, component_positions[source]

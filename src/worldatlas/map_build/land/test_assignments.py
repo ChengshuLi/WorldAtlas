@@ -17,12 +17,12 @@ from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import open_grid, write_row_index
 from worldatlas.map_build.execution.control import cancellation_context
 from worldatlas.map_build.land.assignments import assign_components
-from worldatlas.map_build.land.reference_index import build_reference_index
-from worldatlas.map_build.land.search_engine import (
+from worldatlas.map_build.land.component_runs import (
     component_bounds,
     iter_component_query_runs,
     iter_component_run_blocks,
 )
+from worldatlas.map_build.land.reference_index import build_reference_index
 
 
 def reference_rows(path, grid):
@@ -190,38 +190,32 @@ class ComponentRunTests(unittest.TestCase):
         self.assertEqual(first_rows.tolist(), [7, 7])
         self.assertEqual(first_columns.tolist(), [limit - 3, width - 2])
 
-    def test_large_components_split_without_gaps(
-        self,
-    ):
-        # A sparse fixture whose first run just exceeds one search batch.
-        long_run_end = 65536 * 1024 + 1
-        width = long_run_end + 10
-        runs = [(0, long_run_end, 0), (long_run_end + 2, width, 1), (2, 6, 2)]
-        component_ids = np.array([0, 1, 2], dtype=np.uint32)
+    def test_queries_cover_selected_runs_across_blocks_without_gaps(self):
+        width = 131072
+        runs = [(5, 18870, 8), (18872, width, 9), (2, 6, 4)]
         with (
             tempfile.TemporaryDirectory() as temp,
             open_component_run_fixture(
                 Path(temp), Grid(width, 6, 360 / width), 3, [0, 2, 2, 3], runs
             ) as components,
+            patch(
+                "worldatlas.map_build.land.component_runs.iter_component_run_blocks",
+                side_effect=lambda grid: iter_component_run_blocks(grid, 1),
+            ),
         ):
-            for ids,expected_counts in ((component_ids,[65537,1,1]),(component_ids[[0,2]],[65537,1])):
-                with self.subTest(ids=ids):
-                    batches=list(iter_component_query_runs(components,ids))
-                    self.assertEqual([len(batch[0]) for batch in batches],[65536,sum(expected_counts)-65536])
-                    rows,starts,ends,positions=map(np.concatenate,zip(*batches))
-                    self.assertEqual(np.bincount(positions).tolist(),expected_counts)
-                    for position,ident in enumerate(ids):
-                        start,end,_=runs[ident]
-                        match=positions==position
-                        expected_starts=np.arange(start,end,1024)
-                        self.assertEqual(set(rows[match]),{5 if ident==2 else 3})
-                        np.testing.assert_array_equal(starts[match],expected_starts)
-                        np.testing.assert_array_equal(ends[match],np.minimum(expected_starts+1024,end))
+            first, last = iter_component_query_runs(components, np.array([4, 8]))
+        rows, starts, ends, positions = first
+        expected = np.arange(5, 18870, 1024)
+        np.testing.assert_array_equal(rows, np.full(len(expected), 3))
+        np.testing.assert_array_equal(starts, expected)
+        np.testing.assert_array_equal(ends, np.minimum(expected + 1024, 18870))
+        np.testing.assert_array_equal(positions, np.full(len(expected), 1))
+        self.assertEqual([a.tolist() for a in last], [[5], [2], [6], [0]])
 
     def test_bounds_include_first_and_last_runs_across_batches(self):
         runs=np.array([[8,9,3],[4,5,1],[19,20,3],[1,3,3],[4,7,1]])
         with tempfile.TemporaryDirectory() as temp,open_component_run_fixture(Path(temp),Grid(36,18,10),2,[0,1,3,3,5],runs) as c:
-            with patch("worldatlas.map_build.land.search_engine.iter_component_run_blocks",side_effect=lambda grid: iter_component_run_blocks(grid,2)):
+            with patch("worldatlas.map_build.land.component_runs.iter_component_run_blocks",side_effect=lambda grid: iter_component_run_blocks(grid,2)):
                 actual=component_bounds(c,np.array([1,3]))
             self.assertEqual([v.tolist() for v in actual],[[4,1],[7,20],[3,2],[6,6],[4,8]])
 

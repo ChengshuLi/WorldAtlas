@@ -22,7 +22,7 @@ The [division engine’s distance and tie rules](../division/README.md#process-c
 | --- | --- |
 | [`reference_index.py`](reference_index.py) | Group reference runs by tile in one temporary file and index their offsets. |
 | [`assignments.py`](assignments.py) | Run the search and return two arrays with matching component and owner IDs. |
-| [`search_engine.py`](search_engine.py) | Read component extents and split long query runs into batches. |
+| [`component_runs.py`](component_runs.py) | Find component bounds and split long runs into search intervals. |
 | [`exact_search.py`](exact_search.py) | Find competing reference tiles and resolve ownership by exact WGS84 distance. |
 
 The division rule turns the returned IDs into a saved claim layer. [Land claim writer](../division/nearest_shore_claims.py)

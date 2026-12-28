@@ -6,12 +6,12 @@ import numpy as np
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.tiles import tile_centers_and_radii
-from worldatlas.map_build.land.exact_search import ShoreSearch
-from worldatlas.map_build.land.reference_index import ShoreReferenceIndex
-from worldatlas.map_build.land.search_engine import (
+from worldatlas.map_build.land.component_runs import (
     component_bounds,
     iter_component_query_runs,
 )
+from worldatlas.map_build.land.exact_search import ShoreSearch
+from worldatlas.map_build.land.reference_index import ShoreReferenceIndex
 
 
 def assign_components(
