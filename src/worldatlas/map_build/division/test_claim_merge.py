@@ -16,7 +16,7 @@ def rle(ends, values):
 
 class ClaimMergeTests(unittest.TestCase):
     def test_division_requires_positive_child_ids(self):
-        for labels in ({}, {0: "mixed"}):
+        for labels in ({}, {0: "mixed"}, {101: "land", -1: "water"}):
             with self.subTest(labels=labels):
                 with self.assertRaisesRegex(ValueError, "positive child IDs"):
                     ChildOwnershipEligibility(labels)
@@ -25,7 +25,7 @@ class ClaimMergeTests(unittest.TestCase):
         self.physical = rle([3, 8], [17, 1])
         self.parent = rle([7, 8], [1, 0])
         self.snapshot = rle([2, 8], [101, 0])
-        self.allowed = ChildOwnershipEligibility({101: "mixed", 807: "water"})
+        self.allowed = ChildOwnershipEligibility({807: "water", 101: "mixed"})
 
     def test_agreement_can_overlap_and_conflicts_identify_both_claims(self):
         claim = rle([3, 7, 8], [101, 807, 0])

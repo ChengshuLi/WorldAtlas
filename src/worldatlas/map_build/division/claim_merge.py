@@ -10,7 +10,7 @@ from worldatlas.map_build.core.rle import overlay
 
 
 class ChildOwnershipEligibility:
-    """Check which physical classes each child can own."""
+    """Store sorted child IDs and their matching physical class codes."""
 
     def __init__(self, physical_class_by_child_id: Mapping[int, str]) -> None:
         """Index the class allowed for each child.
@@ -19,20 +19,19 @@ class ChildOwnershipEligibility:
             physical_class_by_child_id: Child IDs mapped to "land", "water" or "mixed".
 
         Raises:
-            ValueError: No children are supplied or a child ID is zero.
+            ValueError: No children are supplied or a child ID is nonpositive.
         """
-        self.child_ids = np.asarray(sorted(physical_class_by_child_id), dtype=np.uint32)
+        child_ids = sorted(physical_class_by_child_id)
+        if not child_ids or child_ids[0] <= 0:
+            raise ValueError("a division requires positive child IDs")
+
         # A mixed child can own either class. Use 0 to skip its class check.
         allowed_code_by_class = {"mixed": 0, **PHYSICAL_CODE_BY_CLASS}
+        self.child_ids = np.asarray(child_ids, dtype=np.uint32)
         self.allowed_physical_codes = np.asarray(
-            [
-                allowed_code_by_class[physical_class_by_child_id[int(child_id)]]
-                for child_id in self.child_ids
-            ],
+            [allowed_code_by_class[physical_class_by_child_id[i]] for i in child_ids],
             dtype=np.uint32,
         )
-        if not len(self.child_ids) or self.child_ids[0] == 0:
-            raise ValueError("a division requires positive child IDs")
 
 
 @njit(cache=True, boundscheck=True)
