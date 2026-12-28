@@ -7,7 +7,7 @@ from functools import cached_property
 
 import numpy as np
 
-from worldatlas.geodesy.wgs84 import ExactPoint, LongitudeOrigin, exact_point
+from worldatlas.geodesy.longitude import ExactPoint, LongitudeOrigin, exact_point
 
 
 def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fraction:

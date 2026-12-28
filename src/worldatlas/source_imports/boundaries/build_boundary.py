@@ -16,7 +16,7 @@ from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.wgs84 import geodesic
+from worldatlas.geodesy.wgs84 import sample_geodesic
 from worldatlas.shared.files import JSONValue, sha256_file
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
@@ -314,7 +314,7 @@ def _assemble_sections(
             last = resolve_section_point(choice['end']).point
             resolved.append(
                 Section(
-                    LineString(geodesic(first, last, choice['max_step_m'])),
+                    LineString(sample_geodesic(first, last, choice['max_step_m'])),
                     connector_start=0,
                 )
             )

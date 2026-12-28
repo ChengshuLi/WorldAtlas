@@ -18,19 +18,19 @@ For a polygon that may cross the date line, use `read_geometry()` to check the s
 
 ### Work across the date line
 
-`longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°.
+`wrap_longitude(longitude, origin)` converts one longitude to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°.
 
-`longitude_shift()` chooses the shorter span between consecutive longitudes. For example, 179° E to 179° W spans 2°. `LongitudePath` keeps the original longitudes and records whole turns separately. Use `align_longitudes()` to place several paths on one continuous grid.
+Use `edge_longitude_offset()` for one edge. For example, it returns +360° for 179° E to 179° W, so the edge runs from 179° to 181°. `LongitudePath` accumulates these offsets along a path and keeps the original longitudes intact. `choose_longitude_grid()` finds a common grid for several paths. Use `path_offsets_on_grid()` when the grid is fixed.
 
 Use [`line_topology()`](topology.py) to check whether a line, ring or selected arc is simple and whether it is closed. For polygons, use `topology_paths()` to align the outer rings and holes before checking validity or finding shared edges. Use `Topology.source_line()` to recover the original vertices of a shared edge. Measure distances using the original coordinates.
 
-For [arc and contour selection](../source_imports/boundaries/README.md#crossing-the-date-line), `longitude_copies()` places the hint and its neighbors one turn away on the same grid. A hint at 179.9° E can select a line at 179° W even if that line stays entirely west of the date line. For a projected raster, `longitudes_near_crop()` selects the relevant copies in degrees before projection.
+For [arc and contour selection](../source_imports/boundaries/README.md#crossing-the-date-line), `hint_point_copies()` places the hint and its neighbors one turn away on the same grid. A hint at 179.9° E can select a line at 179° W even if that line stays entirely west of the date line. For a projected raster, `hint_longitudes_for_crop()` selects the relevant copies in degrees before projection.
 
-Use `split_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
+Use `split_at_dateline()` to produce display paths at 180°. For map cells, pass the original line to [`geographic_cuts()` or `split_grid_line()`](../map_build/core/partition.py). These use the target grid to preserve the side of each cell centre. Splitting earlier can round a crossing and move an edge off a centre.
 
 ### Measure distances and sample paths
 
-The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic_length(points)` measures the full path through an ordered sequence of vertices. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
+The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic_path_length(points)` measures the full path through an ordered sequence of vertices. `sample_geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
 `ecef_points(longitudes, latitudes)` converts degrees to Earth-centred, Earth-fixed (ECEF) coordinates. Each row gives one point’s X, Y and Z in metres. The straight line between two points is no longer than the path along Earth’s surface. [Land](../map_build/land/README.md#how-it-works) and [water](../map_build/water/README.md#how-one-check-can-assign-many-cells) searches use this lower bound to rule out distant shores. [WGS84 helpers](wgs84.py)
 
@@ -44,7 +44,8 @@ The WGS84 distance functions return metres. `geodesic_distance()` takes two `(lo
 | --- | --- |
 | [`geojson.py`](geojson.py) | Read GeoJSON into Shapely and check coordinates and geometry validity. |
 | [`topology.py`](topology.py) | Check line crossings and align polygon rings for validation and shared-edge detection. |
-| [`wgs84.py`](wgs84.py) | Align longitudes, measure distances, sample paths and prepare coordinates for spatial searches. |
+| [`longitude.py`](longitude.py) | Align paths and polygon rings, match date-line coordinates and split lines for display. |
+| [`wgs84.py`](wgs84.py) | Measure distances, sample geodesics and convert surface points to ECEF coordinates. |
 | [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. `PolygonStrips` selects the polygon edges needed for each strip of map rows. |
 
 Run `python .github/scripts/run_tests.py --suite geodesy` from the repository root. The tests cover geometry validity, distances and coordinate array shapes. The map-building and source-import suites also exercise the GDAL layer helper. [Project test setup](../../../README.md#python-checks)

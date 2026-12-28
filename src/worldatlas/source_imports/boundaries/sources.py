@@ -23,11 +23,8 @@ from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
+from worldatlas.geodesy.longitude import can_skip_alignment, wrap_longitude
 from worldatlas.geodesy.topology import Topology, line_topology, topology_paths
-from worldatlas.geodesy.wgs84 import (
-    fits_signed_grid,
-    longitude_in_range,
-)
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
@@ -193,7 +190,7 @@ def _aligned_polygons(
         ValueError: The shapes cannot share a grid or are invalid.
     """
     topology = Topology([])
-    if not all(map(fits_signed_grid, polygons)):
+    if not all(map(can_skip_alignment, polygons)):
         rings = get_rings(get_parts(polygons))
         topology = topology_paths([get_coordinates(ring) for ring in rings])
         paths = iter(topology.paths)
@@ -262,7 +259,7 @@ def _polygon_ring_arc(
         validate_geometry({'type': 'LineString', 'coordinates': coordinates}),
     )
     aligned = line
-    if not fits_signed_grid(line):
+    if not can_skip_alignment(line):
         aligned = line_topology(get_coordinates(line))
     if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
@@ -530,7 +527,7 @@ class Sources:
             if not 0 <= vertex < len(coordinates):
                 raise ValueError(f'vertex {vertex} is out of range for line {name!r}')
             longitude, latitude = coordinates[vertex]
-            return longitude_in_range(longitude, -180), latitude
+            return wrap_longitude(longitude, -180), latitude
         if 'node' in specification:
             source, node = specification['source'], str(specification['node'])
             path = self.files[source]
@@ -548,7 +545,7 @@ class Sources:
         longitude, latitude = choose_intersection_join(
             lines[first], lines[second], specification['near']
         ).point
-        return longitude_in_range(longitude, -180), latitude
+        return wrap_longitude(longitude, -180), latitude
 
     def read_source_lines(
         self, selections: Mapping[str, SourceLine]

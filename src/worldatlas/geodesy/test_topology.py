@@ -6,7 +6,7 @@ from unittest.mock import patch
 import numpy as np
 from shapely.geometry import LineString, Polygon
 
-from worldatlas.geodesy import wgs84
+from worldatlas.geodesy import longitude
 from worldatlas.geodesy.topology import line_topology, topology_paths
 
 
@@ -15,7 +15,7 @@ class TopologyTests(unittest.TestCase):
         # Both edges cross the date line. They intersect each other
         # on the continuous grid even though the net shift is zero.
         xy = np.array([[179., 0.], [-179., 2.], [-178., 0.], [178., 2.]])
-        with patch.object(wgs84, 'longitude_shift', wraps=wgs84.longitude_shift) as shift:
+        with patch.object(longitude, 'edge_longitude_offset', wraps=longitude.edge_longitude_offset) as shift:
             result = line_topology(xy)
         self.assertEqual(shift.call_count, 2)
         self.assertFalse(result.is_simple)

@@ -8,13 +8,13 @@ import numpy as np
 from shapely import STRtree, linestrings
 from shapely.geometry import LineString
 
-from worldatlas.geodesy.wgs84 import (
+from worldatlas.geodesy.longitude import (
     ExactPoint,
     LongitudeOrigin,
     LongitudePath,
-    align_longitudes,
+    choose_longitude_grid,
     exact_point,
-    grid_edge,
+    grid_edge_longitude,
 )
 
 
@@ -123,26 +123,28 @@ class LineTopology(NamedTuple):
 
 
 def _exact_plane(
-    paths: Sequence[np.ndarray], origin: LongitudeOrigin, shifts: Sequence[np.ndarray]
+    paths: Sequence[np.ndarray],
+    origin: LongitudeOrigin,
+    path_offsets: Sequence[np.ndarray],
 ) -> list[np.ndarray] | None:
     """Place paths together when translation preserves every coordinate.
 
     Args:
         paths: Original longitude and latitude arrays.
         origin: Western edge of the continuous grid in degrees.
-        shifts: Per-vertex whole-turn offsets for each path.
+        path_offsets: Per-vertex whole-turn offsets for each path.
 
     Returns:
         Paths relative to the grid centre, or None when rounding is possible.
     """
     plane = []
-    for xy, turn in zip(paths, shifts, strict=True):
-        offset = turn - (origin + 180)
+    for xy, offsets in zip(paths, path_offsets, strict=True):
+        centred_offsets = offsets - (origin + 180)
         moved = xy.copy()
-        moved[:, 0] += offset
+        moved[:, 0] += centred_offsets
         # Subtracting 180 from [90, 360] is exact. For smaller magnitudes
         # the inverse is exact instead, so a round trip detects any loss.
-        if origin == 0 and not np.array_equal(moved[:, 0] - offset, xy[:, 0]):
+        if origin == 0 and not np.array_equal(moved[:, 0] - centred_offsets, xy[:, 0]):
             return None
         plane.append(moved)
     return plane
@@ -166,44 +168,46 @@ def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:
     path = LongitudePath(xy[:, 0])
     # Keep both copies of a shared endpoint until the incident edges
     # have determined its sign. This also preserves directed half-turns.
-    if path.offsets.any() or np.any(np.abs(path.x) >= 180):
-        origin, shifts = align_longitudes([path])
+    if path.offsets.any() or np.any(np.abs(path.longitudes) >= 180):
+        origin, path_offsets = choose_longitude_grid([path])
         if signed_only and origin == 0:
             raise ValueError('terrain drainage requires a continuous signed WGS84 line')
-        plane = _exact_plane([xy], origin, shifts)
+        plane = _exact_plane([xy], origin, path_offsets)
         stored = xy
-        if origin == 0 and np.any((np.abs(path.x) == 180) | (path.x == 360)):
+        if origin == 0 and np.any(
+            (np.abs(path.longitudes) == 180) | (path.longitudes == 360)
+        ):
             # Preserve all other source digits. A directed half-turn from
             # 180 to 360 must be written as −180 to 0.
             stored = xy.copy()
-            edge = grid_edge(path.x, shifts[0], origin)
-            stored[np.abs(path.x) == 180, 0] = -180 if edge == 360 else 180
-            stored[path.x == 360, 0] = 0
+            edge = grid_edge_longitude(path.longitudes, path_offsets[0], origin)
+            stored[np.abs(path.longitudes) == 180, 0] = -180 if edge == 360 else 180
+            stored[path.longitudes == 360, 0] = 0
         if plane is None:
-            return _indexed_line(xy, shifts[0])._replace(vertices=stored)
+            return _indexed_line(xy, path_offsets[0])._replace(vertices=stored)
         working = plane[0]
         xy = working if origin == -180 else stored
     line = LineString(working)
     return LineTopology(xy, line.is_valid and line.is_simple, line.is_closed)
 
 
-def _indexed_line(xy: np.ndarray, turns: np.ndarray) -> LineTopology:
+def _indexed_line(xy: np.ndarray, offsets: np.ndarray) -> LineTopology:
     """Check exact edge contacts in a wide path crossing the date line.
 
     Args:
         xy: N-by-2 original coordinates.
-        turns: Whole-turn offsets in degrees for the source vertices.
+        offsets: Whole-turn offsets in degrees for the source vertices.
 
     Returns:
         Original vertices and the topology of the continuous path.
     """
     # Keep duplicate vertices in storage, but omit zero-length edges when
     # determining adjacency. Rounded coordinates only prune disjoint boxes.
-    points = [exact_point(p, int(t)) for p, t in zip(xy, turns, strict=True)]
+    points = [exact_point(p, int(t)) for p, t in zip(xy, offsets, strict=True)]
     keep = [i for i, point in enumerate(points) if i == 0 or point != points[i - 1]]
     points = [points[i] for i in keep]
     closed = points[0] == points[-1]
-    edges = line_edges(np.column_stack((xy[:, 0] + turns, xy[:, 1]))[keep])
+    edges = line_edges(np.column_stack((xy[:, 0] + offsets, xy[:, 1]))[keep])
     for i, candidates in edge_candidates(edges, edges):
         a, b = points[i], points[i + 1]
         for j in candidates[candidates > i].tolist():
@@ -228,8 +232,10 @@ def topology_paths(paths: Sequence[np.ndarray]) -> Topology:
         Continuous planar paths and a lookup for the original vertices.
         Distances and positions must use the original coordinates instead.
     """
-    origin, shifts = align_longitudes([LongitudePath(xy[:, 0]) for xy in paths])
-    plane = _exact_plane(paths, origin, shifts)
+    origin, path_offsets = choose_longitude_grid(
+        [LongitudePath(xy[:, 0]) for xy in paths]
+    )
+    plane = _exact_plane(paths, origin, path_offsets)
     if plane is not None:
         if origin == -180:
             return Topology(plane)
@@ -243,8 +249,8 @@ def topology_paths(paths: Sequence[np.ndarray]) -> Topology:
         )
 
     points = [
-        [exact_point(p, int(t)) for p, t in zip(xy, turns, strict=True)]
-        for xy, turns in zip(paths, shifts, strict=True)
+        [exact_point(p, int(t)) for p, t in zip(xy, offsets, strict=True)]
+        for xy, offsets in zip(paths, path_offsets, strict=True)
     ]
     originals = {
         point: (x, y)

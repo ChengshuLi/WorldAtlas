@@ -15,12 +15,12 @@ from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
-from worldatlas.geodesy.wgs84 import (
+from worldatlas.geodesy.longitude import (
     ExactPoint,
     LongitudeOrigin,
     exact_point,
-    longitude_copies,
-    longitudes_near_crop,
+    hint_longitudes_for_crop,
+    hint_point_copies,
 )
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
@@ -105,7 +105,7 @@ def trace_elevation_contour(
     if crs.is_geographic:
         native = from_wgs84.transform(*near, errcheck=True)
         period = math.tau / crs.axis_info[0].unit_conversion_factor
-        hint = longitude_copies(native, period=period)
+        hint = hint_point_copies(native, period=period)
     else:
         # A turn is angular, never a fixed number of metres. Project the
         # copies that can lie within half a turn of the crop. A global
@@ -113,7 +113,7 @@ def trace_elevation_contour(
         west, _, east, _ = grid.geographic_bounds(force_over=True)
         hint = tuple(
             exact_point(from_wgs84.transform(x, near[1], errcheck=True))
-            for x in longitudes_near_crop(near, west, east)
+            for x in hint_longitudes_for_crop(near, west, east)
         )
     contour = _nearest_contour(raster, elevation_m, hint, unit='m')
     x, y = contour.xy
@@ -235,6 +235,6 @@ def trace_ocean_contours(
         band = raster.GetRasterBand(1)
         band.SetNoDataValue(np.nan)
         band.WriteArray(values)
-        hint = longitude_copies(item['near'])
+        hint = hint_point_copies(item['near'])
         lines[name] = _nearest_contour(raster, item['level'], hint)
     return lines

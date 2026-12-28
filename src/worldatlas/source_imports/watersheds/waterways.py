@@ -32,14 +32,14 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
-from worldatlas.geodesy.ogr import geometry_layer
-from worldatlas.geodesy.wgs84 import (
+from worldatlas.geodesy.longitude import (
     LongitudePath,
-    fits_signed_range,
-    shifts_on_grid,
-    signed_grid_copies,
-    split_dateline,
+    bounds_rule_out_wrap,
+    copies_on_signed_grid,
+    path_offsets_on_grid,
+    split_at_dateline,
 )
+from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.watersheds.basins import Basins
 from worldatlas.source_imports.watersheds.terrain import (
@@ -644,7 +644,7 @@ class Waterways:
         if not self.nodes:
             return self.nodes, {}
         west, east = min(self.nodes.values())[0], max(self.nodes.values())[0]
-        if fits_signed_range(west, east):
+        if bounds_rule_out_wrap(west, east):
             return self.nodes, {}
 
         # OSM may split a river at the date line. Every way sharing that
@@ -667,19 +667,19 @@ class Waterways:
         aligned, wrapped = {}, {}
         for group in groups.subsets():
             ways = sorted(group)
-            shifts = shifts_on_grid([paths[way] for way in ways], -180)
-            if shifts is None:
+            way_offsets = path_offsets_on_grid([paths[way] for way in ways], -180)
+            if way_offsets is None:
                 # Keep distant crossings out of local checks. The split parts
                 # locate affected queries but never supply a drainage route.
                 for way in ways:
                     points = [self.nodes[n] for n in self.ways[way].nodes]
-                    wrapped[way] = MultiLineString(split_dateline(points))
+                    wrapped[way] = MultiLineString(split_at_dateline(points))
                 continue
-            for way, turns in zip(ways, shifts, strict=True):
-                for i in np.flatnonzero(turns):
+            for way, offsets in zip(ways, way_offsets, strict=True):
+                for i in np.flatnonzero(offsets):
                     node = self.ways[way].nodes[i]
                     lon, lat = self.nodes[node]
-                    aligned[node] = lon + int(turns[i]), lat
+                    aligned[node] = lon + int(offsets[i]), lat
         return (self.nodes | aligned if aligned else self.nodes), wrapped
 
     def _require_signed_stream(self, way_id: str) -> None:
@@ -794,7 +794,7 @@ class Waterways:
             {
                 way
                 for shape in shapes
-                for _, ways in self.stream_contacts(signed_grid_copies(shape))
+                for _, ways in self.stream_contacts(copies_on_signed_grid(shape))
                 for way in ways
             }
         )
@@ -817,7 +817,7 @@ class Waterways:
         relevant = set()
         for rectangle in bounds:
             for area in rectangles_from_wgs84_bounds(rectangle):
-                for query, ways in self.stream_contacts(signed_grid_copies(area)):
+                for query, ways in self.stream_contacts(copies_on_signed_grid(area)):
                     areas.append(query)
                     relevant.update(ways)
         relevant_nodes = {node for ident in relevant for node in self.ways[ident].nodes}
@@ -913,7 +913,7 @@ class Waterways:
         shared_forks = shared_forks or {}
         junctions, river_ends, shared = set(), set(), {}
         crossings = defaultdict(set)
-        for boundary, ways in self.stream_contacts(signed_grid_copies(geometry)):
+        for boundary, ways in self.stream_contacts(copies_on_signed_grid(geometry)):
             coordinates = np.asarray(boundary.coords)
             point_hits, overlaps = self._boundary_intersections(
                 boundary, coordinates, ways
@@ -1209,7 +1209,7 @@ class Waterways:
             # channel can leave that river, so skip the stretches the recipe
             # chose here. The check for crossings at individual points still runs.
             if followed_source_line is not None:
-                for followed in signed_grid_copies(followed_source_line):
+                for followed in copies_on_signed_grid(followed_source_line):
                     shared_line = shared_line.difference(followed)
                 if shared_line.is_empty:
                     continue

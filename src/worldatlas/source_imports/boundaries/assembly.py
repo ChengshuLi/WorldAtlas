@@ -16,6 +16,20 @@ from shapely.geometry import LineString, Point
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
+from worldatlas.geodesy.longitude import (
+    ExactPoint,
+    LongitudeOrigin,
+    LongitudePath,
+    can_skip_alignment,
+    choose_longitude_grid,
+    dateline_point_key,
+    edge_longitude_offset,
+    grid_edge_longitude,
+    hint_point_copies,
+    match_dateline_sign,
+    preserve_section_direction,
+    wrap_longitude,
+)
 from worldatlas.geodesy.topology import (
     edge_candidates,
     edge_contacts,
@@ -23,22 +37,10 @@ from worldatlas.geodesy.topology import (
     line_topology,
 )
 from worldatlas.geodesy.wgs84 import (
-    ExactPoint,
-    LongitudeOrigin,
-    LongitudePath,
-    align_longitudes,
-    fits_signed_grid,
-    geodesic,
     geodesic_distance,
     geodesic_distances,
-    geodesic_length,
-    grid_edge,
-    longitude_copies,
-    longitude_in_range,
-    longitude_key,
-    longitude_shift,
-    on_native_meridian,
-    section_vertices,
+    geodesic_path_length,
+    sample_geodesic,
 )
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
@@ -114,7 +116,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
         _grid_contacts(first, second),
         key=lambda join: (
             geodesic_distance(join.point, near),
-            longitude_key(join.point),
+            dateline_point_key(join.point),
             tuple(p for _, p in join.positions),
             tuple(join.edges.values()),
         ),
@@ -168,7 +170,7 @@ def _nearest_waypoint_attachments(
             raise ValueError('waypoints must follow the ordered divide')
         previous = index
         # Keep a waypoint on the same copy of the date line as its native corner.
-        point = on_native_meridian(point, coordinates[index, 0])
+        point = match_dateline_sign(point, coordinates[index, 0])
         # A waypoint already on a saved corner can use that corner for
         # both attachments. Otherwise start with the neighboring corners.
         first, last = (
@@ -240,7 +242,7 @@ def route_line_through_waypoints(
         result = [chain[0]]
         for first, last in pairwise(chain):
             if first != last:
-                result.extend(geodesic(first, last, max_step_m)[1:])
+                result.extend(sample_geodesic(first, last, max_step_m)[1:])
         return result
 
     changed = True
@@ -286,7 +288,7 @@ def route_line_through_waypoints(
                 'points': [list(p) for p in group['points']],
                 'start': list(curve[0]),
                 'end': list(curve[-1]),
-                'length_m': geodesic_length(curve),
+                'length_m': geodesic_path_length(curve),
             }
         )
     result.extend(map(tuple, coordinates[position:]))
@@ -345,17 +347,17 @@ class Section:
     connector_start: int | None = None
     origin: LongitudeOrigin = field(init=False, default=-180)
     offsets: np.ndarray | None = field(init=False, default=None)
-    edge: int | None = field(init=False, default=None)
+    edge_longitude: int | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         """Choose a continuous grid using only this source's directed edges."""
-        if isinstance(self.path, LineString) and not fits_signed_grid(self.path):
+        if isinstance(self.path, LineString) and not can_skip_alignment(self.path):
             xy = get_coordinates(self.path)
-            self.origin, (turns,) = align_longitudes([LongitudePath(xy[:, 0])])
-            self.edge = grid_edge(xy[:, 0], turns, self.origin)
+            self.origin, (offsets,) = choose_longitude_grid([LongitudePath(xy[:, 0])])
+            self.edge_longitude = grid_edge_longitude(xy[:, 0], offsets, self.origin)
             # Keep the original line so endpoint selections retain their edge IDs.
-            if turns.any():
-                self.offsets = turns
+            if offsets.any():
+                self.offsets = offsets
 
     def point_on_grid(self, point: tuple[float, float]) -> tuple[float, float]:
         """Use the same longitude copy for a cut as for its source path.
@@ -367,9 +369,9 @@ class Section:
             The coordinates on this section's grid.
         """
         x, y = point
-        if self.edge is not None and x in (self.origin, self.origin + 360):
-            return self.edge, y
-        return longitude_in_range(x, self.origin), y
+        if self.edge_longitude is not None and x in (self.origin, self.origin + 360):
+            return self.edge_longitude, y
+        return wrap_longitude(x, self.origin), y
 
     @cached_property
     def divide_edges(self) -> list[tuple[tuple[int, int], tuple[int, int]]]:
@@ -377,7 +379,7 @@ class Section:
         return sorted(cast('Divide', self.path).edges)
 
     def coordinates(self) -> PlanarPath:
-        """Pair original vertices with their longitude shifts.
+        """Pair original vertices with their longitude offsets.
 
         Returns:
             Consecutive vertices for a line or independent pairs for a divide.
@@ -453,7 +455,7 @@ def _grid_contacts(first: Section, second: Section) -> Iterator[Join]:
                 c, d = second_point(j), second_point(j + 1)
                 for hit in edge_contacts(a, b, c, d):
                     x, y = hit
-                    join = Join((float(longitude_in_range(x, -180)), float(y)))
+                    join = Join((float(wrap_longitude(x, -180)), float(y)))
                     first.record_contact(join, i, a, b, hit)
                     second.record_contact(join, j, c, d, hit)
                     yield join
@@ -496,13 +498,13 @@ def _trim_line(
     start_point = section.point_on_grid(first.point)
     end_point = section.point_on_grid(last.point)
     through = section.arc_through
-    shifts = np.array(
+    cut_offsets = np.array(
         [
-            longitude_shift(start_point[0], first.point[0]),
-            longitude_shift(end_point[0], last.point[0]),
+            edge_longitude_offset(start_point[0], first.point[0]),
+            edge_longitude_offset(end_point[0], last.point[0]),
         ]
     )
-    cuts = PlanarPath(np.asarray([first.point, last.point], dtype=float), shifts)
+    cuts = PlanarPath(np.asarray([first.point, last.point], dtype=float), cut_offsets)
 
     def position(join: Join, point: ExactPoint) -> _LinePosition:
         """Locate a cut on the same plane as the section.
@@ -559,12 +561,12 @@ def _trim_line(
                 if path.offsets is not None
                 else np.zeros(len(interior), dtype=int)
             )
-            return PlanarPath(vertices, np.r_[shifts[a], offsets, shifts[b]])
+            return PlanarPath(vertices, np.r_[cut_offsets[a], offsets, cut_offsets[b]])
 
         direct = arc_path(lo, indices, hi)
         other = arc_path(hi, around, lo)
         arc = nearest_line(
-            (direct, other), longitude_copies(through), 'arc for arc_through'
+            (direct, other), hint_point_copies(through), 'arc for arc_through'
         )
         if arc is other:
             indices = around[::-1]
@@ -579,7 +581,7 @@ def _trim_line(
     raw = path.xy[indices]
     signed = [first.point, *map(tuple, raw), last.point]
     aligned = [start_point, *map(tuple, xy[indices]), end_point]
-    return section_vertices(signed, aligned), start, end
+    return preserve_section_direction(signed, aligned), start, end
 
 
 def _connector_length(
@@ -607,7 +609,7 @@ def _connector_length(
         if min(start, end) < center:
             pivot = connector_start - min(start, end).vertex
             points = points[pivot:] if start < end else points[:-pivot]
-    return geodesic_length(points)
+    return geodesic_path_length(points)
 
 
 def assemble_boundary_line(

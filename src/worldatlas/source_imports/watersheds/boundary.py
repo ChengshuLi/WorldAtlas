@@ -11,13 +11,15 @@ from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 from shapely.geometry import LineString, Point
 
+from worldatlas.geodesy.longitude import (
+    dateline_point_key,
+    edge_longitude_offset,
+    match_dateline_sign,
+)
 from worldatlas.geodesy.wgs84 import (
-    geodesic,
     geodesic_distance,
     geodesic_distances,
-    longitude_key,
-    longitude_shift,
-    on_native_meridian,
+    sample_geodesic,
 )
 from worldatlas.source_imports.boundaries.assembly import Join
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
@@ -179,7 +181,9 @@ class Divide:
                 )
                 # A full projected cell can extend past the requested bounds.
                 # On the signed grid a wrapped edge would intersect Greenwich.
-                if longitude_shift(self.coordinates[a][0], self.coordinates[b][0]):
+                if edge_longitude_offset(
+                    self.coordinates[a][0], self.coordinates[b][0]
+                ):
                     raise ValueError('terrain divide edge crosses the date line')
                 self.edges.add((a, b))
 
@@ -220,7 +224,7 @@ class Divide:
         Raises:
             ValueError: The joins are invalid, coincide, or lie on disconnected pieces.
         """
-        if longitude_key(start.point) == longitude_key(end.point):
+        if dateline_point_key(start.point) == dateline_point_key(end.point):
             raise ValueError('divide joins coincide')
         coordinates = dict(self.coordinates)
         split = {edge: [(0.0, edge[0]), (1.0, edge[1])] for edge in self.edges}
@@ -230,7 +234,7 @@ class Divide:
             if edge is None or edge not in split:
                 raise ValueError('join does not identify a divide edge')
             a, b = edge
-            point = on_native_meridian(join.point, coordinates[a][0])
+            point = match_dateline_sign(join.point, coordinates[a][0])
             if point == coordinates[a]:
                 terminal = a
             elif point == coordinates[b]:
@@ -456,7 +460,9 @@ def connect_divide_to_stream_head(
         cells.append(int(downstream[cells[-1]]))
     centers = [center(value) for value in cells]
     snap = geodesic_distance(centers[-1], point)
-    connector = geodesic(centers[-1], point, max_step_m) if snap else [tuple(point)]
+    connector = (
+        sample_geodesic(centers[-1], point, max_step_m) if snap else [tuple(point)]
+    )
     # Start at the center across the divide so this line meets the divide
     # edge. Boundary assembly trims the line at that meeting point.
     # At zero measured distance the source coordinate can still differ

@@ -13,7 +13,7 @@ from pyproj import CRS, Transformer
 from shapely.affinity import translate
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import signed_grid_shifts
+from worldatlas.geodesy.longitude import overlapping_grid_shifts
 
 gdal.UseExceptions()
 
@@ -223,7 +223,7 @@ class TerrainGrid:
         # A cell centred on 180° extends onto the other longitude turn.
         # Shift the entire feature so its edges and holes stay connected.
         features = np.asarray(shapes, dtype=object)
-        shifts = tuple(signed_grid_shifts(west, east))
+        shifts = tuple(overlapping_grid_shifts(west, east))
         if len(shifts) > 1:
             bounds = shp.bounds(features)
             local = []

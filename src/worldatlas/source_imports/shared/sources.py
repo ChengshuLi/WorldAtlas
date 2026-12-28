@@ -13,10 +13,10 @@ from shapely import from_wkb, transform
 from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon, box
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import (
-    signed_grid_copies,
-    signed_grid_shifts,
-    source_polygon_copies,
+from worldatlas.geodesy.longitude import (
+    align_polygon_to_signed_grid,
+    copies_on_signed_grid,
+    overlapping_grid_shifts,
 )
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.cache import SourceCache
@@ -46,7 +46,7 @@ def _filter_layer(
             densify_pts=21,
             errcheck=True,
         )
-        for shift in signed_grid_shifts(west, east)
+        for shift in overlapping_grid_shifts(west, east)
     ]
     # A source edge from 179° to −180° crosses Greenwich in the file.
     # GDAL can miss it entirely for a crop inside 179°…180°. Also query
@@ -120,9 +120,9 @@ def read_vector_features(
             )
             for part in parts:
                 copies = (
-                    source_polygon_copies(part)
+                    align_polygon_to_signed_grid(part)
                     if isinstance(part, Polygon)
-                    else signed_grid_copies(part)
+                    else copies_on_signed_grid(part)
                 )
                 for placed in copies:
                     left, bottom, right, top = placed.bounds

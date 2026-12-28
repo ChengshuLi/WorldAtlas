@@ -1,0 +1,68 @@
+"""Check longitude conversion, polygon alignment and date-line crossings."""
+
+import unittest
+from fractions import Fraction
+
+from shapely.geometry import Polygon, box
+
+from worldatlas.geodesy.longitude import (
+    align_polygon_to_signed_grid,
+    hint_longitudes_for_crop,
+    split_at_dateline,
+    wrap_longitude,
+)
+
+
+class LongitudeTests(unittest.TestCase):
+    def test_longitude_conversion_preserves_points_already_in_range(self):
+        self.assertEqual(wrap_longitude(-170, 0), 190)
+        self.assertEqual(wrap_longitude(190, -180), -170)
+        for lon in (-180, 1e-15, 180):
+            self.assertEqual(wrap_longitude(lon, -180), lon)
+
+    def test_wrapping_an_exact_join_preserves_its_fraction(self):
+        x = Fraction(1, 3)
+        self.assertEqual(wrap_longitude(180 + x, -180), -180 + x)
+        self.assertEqual(wrap_longitude(-180 + x, 0), 180 + x)
+
+    def test_projected_extent_keeps_the_nearest_longitude_copies(self):
+        for x in (180.0, -180.0):
+            self.assertEqual(
+                hint_longitudes_for_crop((x, 1.0), -180, 180), [-180.0, 180.0]
+            )
+            self.assertEqual(hint_longitudes_for_crop((x, 1.0), 178, -178), [180.0])
+            self.assertEqual(hint_longitudes_for_crop((x, 1.0), -191, -174), [-180.0])
+        self.assertEqual(hint_longitudes_for_crop((-170, 0), 184, 200), [190.0])
+
+    def test_full_width_outlines_keep_both_edges_with_or_without_extra_vertices(self):
+        band = box(-180, 80, 180, 90)
+        for polygon in (band, band.segmentize(100)):
+            self.assertTrue(
+                next(align_polygon_to_signed_grid(polygon)).equals_exact(polygon, 0)
+            )
+
+    def test_each_copy_keeps_the_original_vertices_of_its_local_island(self):
+        west = box(-100.2, 0, -100.1, 1)
+        east = box(100.1, 0, 100.2, 1)
+        lake = Polygon(box(-95, -1, 95, 2).exterior, [west.exterior, east.exterior])
+        copies = list(align_polygon_to_signed_grid(lake))
+        self.assertEqual(len(copies), 2)
+        for index, island in enumerate((west, east)):
+            (local,) = (p for p in copies if Polygon(p.exterior).covers(island))
+            self.assertTrue(local.interiors[index].equals_exact(island.exterior, 0))
+
+    def test_signed_date_line_crossings_preserve_original_vertices(self):
+        west = -179.12345678901234
+        self.assertEqual(
+            split_at_dateline(
+                [(179, 0), (-179, 2), (west, 3), (-180, 4), (180, 5), (179, 6)]
+            ),
+            [
+                [[179, 0], [180, 1]],
+                [[-180, 1], [-179, 2], [west, 3], [-180, 4], [-180, 5]],
+                [[180, 5], [179, 6]],
+            ],
+        )
+        self.assertEqual(
+            split_at_dateline([(180, 1), (-179, 2)]), [[[-180, 1], [-179, 2]]]
+        )

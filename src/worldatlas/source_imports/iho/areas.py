@@ -17,7 +17,7 @@ from shapely.affinity import translate
 from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.wgs84 import longitude_shift
+from worldatlas.geodesy.longitude import edge_longitude_offset
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
@@ -114,7 +114,7 @@ def read_ring_coordinates(
         if abs(latitude) == 90 or abs(previous_lat) == 90:
             offset = 0
         else:
-            offset += longitude_shift(previous_lon, longitude)
+            offset += edge_longitude_offset(previous_lon, longitude)
         unwrapped.append((longitude + offset, latitude))
     # Shapely would close an open ring by adding a straight edge. For a ring
     # that winds around a pole, that edge would cross the whole longitude grid.

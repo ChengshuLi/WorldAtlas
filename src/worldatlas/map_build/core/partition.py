@@ -25,7 +25,7 @@ from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.geojson import Position
-from worldatlas.geodesy.wgs84 import longitude_shift, split_dateline
+from worldatlas.geodesy.longitude import edge_longitude_offset, split_at_dateline
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import RowRunIndex, open_mapped_array
 from worldatlas.map_build.core.run_components import RunComponents
@@ -251,11 +251,11 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
         Ordered line parts within the signed longitude range.
     """
     west, _, east, _ = line.bounds
-    if not longitude_shift(west, east):
+    if not edge_longitude_offset(west, east):
         return [line]
     points = [line.coords[0]]
     for a, b in pairwise(line.coords):
-        shift = longitude_shift(a[0], b[0])
+        shift = edge_longitude_offset(a[0], b[0])
         if shift and a[1] != b[1]:
             first = grid.exact_position(*a)
             last = grid.exact_position(*b, longitude_offset=shift)
@@ -263,7 +263,7 @@ def split_grid_line(line: LineString, grid: Grid) -> list[LineString]:
                 if point != a and point != b:
                     points.append(point)
         points.append(b)
-    return [LineString(part) for part in split_dateline(points)]
+    return [LineString(part) for part in split_at_dateline(points)]
 
 
 def _scan_crossings(
@@ -473,7 +473,7 @@ def geographic_cuts(geometries: Iterable[dict], grid: Grid) -> CutEdges:
         offset = 0
         for lon, lat in coordinates:
             if previous is not None:
-                offset += longitude_shift(previous, lon)
+                offset += edge_longitude_offset(previous, lon)
             path.append(grid.exact_position(lon, lat, longitude_offset=offset))
             previous = lon
         # A path can wrap around the globe more than once. Keep every copy

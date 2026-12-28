@@ -10,7 +10,6 @@ from osgeo import gdal
 from pyproj import CRS
 from shapely.geometry import LineString
 
-from worldatlas.geodesy.wgs84 import longitude_in_range
 from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds import terrain
@@ -126,7 +125,7 @@ class TerrainTests(unittest.TestCase):
             end={'line': 'level', 'vertex': len(line.coords) - 1})
         self.assertEqual(geometry['type'], 'LineString')
         signed = np.array(line.coords)
-        signed[:, 0] = longitude_in_range(signed[:, 0], -180)
+        signed[signed[:, 0] > 180, 0] -= 360
         np.testing.assert_array_equal(geometry['coordinates'], signed)
 
     def test_dateline_hint_selects_between_disconnected_contours(self):

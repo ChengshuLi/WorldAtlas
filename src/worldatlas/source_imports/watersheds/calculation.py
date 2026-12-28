@@ -11,7 +11,7 @@ import shapely
 from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.wgs84 import longitude_key
+from worldatlas.geodesy.longitude import dateline_point_key
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
@@ -409,8 +409,8 @@ def _selected_shared_forks(
             if (
                 len(groups) == 2
                 and any(groups == set(map(int, pair)) for pair in interfaces)
-                and longitude_key(network.drainage_nodes[node])
-                == longitude_key(sources.resolve_recipe_point(waypoint, lines))
+                and dateline_point_key(network.drainage_nodes[node])
+                == dateline_point_key(sources.resolve_recipe_point(waypoint, lines))
             ):
                 shared_forks[node] = destinations
     return shared_forks

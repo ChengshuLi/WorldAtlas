@@ -6,7 +6,7 @@ from itertools import pairwise
 
 import numpy as np
 
-from worldatlas.geodesy.wgs84 import longitude_copies
+from worldatlas.geodesy.longitude import hint_point_copies
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
 
@@ -30,7 +30,7 @@ class ProximityTests(unittest.TestCase):
         for _ in range(32):
             xy = rng.uniform([-180, -90], [180, 90], (12, 2))
             xy[2] = xy[1]
-            for point in longitude_copies(xy[0]) + longitude_copies(xy.mean(axis=0)):
+            for point in hint_point_copies(xy[0]) + hint_point_copies(xy.mean(axis=0)):
                 for shifts in (np.zeros(len(xy)), 360 * (xy[:, 0] < 0)):
                     path = PlanarPath(xy, shifts)
                     self.assertEqual(path.nearest_edge(point), exhaustive(xy, point, shifts))
@@ -40,7 +40,7 @@ class ProximityTests(unittest.TestCase):
             PlanarPath(np.array([(x, -1), (x, 1)], dtype=float)) for x in (-1, 1, 0)
         ]
         for order in ((left, right, middle), (middle, right, left)):
-            self.assertIs(nearest_line(order, longitude_copies((0, 0)), 'line'), middle)
+            self.assertIs(nearest_line(order, hint_point_copies((0, 0)), 'line'), middle)
 
     def test_neighboring_longitudes_survive_a_whole_turn(self):
         # These hints coincide if the turn is added in floating point.
@@ -49,7 +49,7 @@ class ProximityTests(unittest.TestCase):
         self.assertEqual(west + 360, x + 360)
         edge = np.array([[x + 360, -1.], [x + 360, 1.]])
         for lon in (x, west):
-            distance, _ = PlanarPath(edge).nearest_edge(longitude_copies((lon, 0))[-1])
+            distance, _ = PlanarPath(edge).nearest_edge(hint_point_copies((lon, 0))[-1])
             self.assertEqual(distance, (Fraction(lon) + 360 - Fraction(x + 360))**2)
 
     def test_shifted_queries_share_one_alignment_and_keep_exact_vertices(self):
@@ -64,6 +64,6 @@ class ProximityTests(unittest.TestCase):
         np.testing.assert_array_equal(aligned, second.aligned)
         for order in (paths, paths[::-1]):
             for lon, expected in zip((west, x), paths):
-                result = nearest_line(order, longitude_copies((lon, .5)), 'arc')
+                result = nearest_line(order, hint_point_copies((lon, .5)), 'arc')
                 self.assertIs(result, expected)
         self.assertIs(first.aligned, aligned)

@@ -8,7 +8,8 @@ import numpy as np
 from shapely.geometry import LineString
 from shapely.strtree import STRtree
 
-from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, split_dateline
+from worldatlas.geodesy.longitude import split_at_dateline
+from worldatlas.geodesy.wgs84 import geodesic_distance, sample_geodesic
 from worldatlas.source_imports.boundaries.assembly import (
     Join,
     Section,
@@ -220,8 +221,8 @@ class AssemblyTests(unittest.TestCase):
                     self.assertEqual(result['type'], 'LineString')
                     points = result['coordinates']
                     self.assertEqual(len(points), 3 if b == 270 else 2)
-                    self.assertEqual(len(split_dateline(points)), 2 if crosses else 1)
-                    self.assertEqual(split_dateline(points), split_dateline([start, end]))
+                    self.assertEqual(len(split_at_dateline(points)), 2 if crosses else 1)
+                    self.assertEqual(split_at_dateline(points), split_at_dateline([start, end]))
 
     def test_retained_vertices_are_independent_of_the_discarded_side(self):
         # Check both sides of the seam and the nearest representable
@@ -543,7 +544,7 @@ class AssemblyTests(unittest.TestCase):
 
     def test_explicit_geodesic_connector_has_no_old_length_requirement(self):
         for endpoint in [(44.0001, 43.), (44.1, 43.)]:
-            points = geodesic((44., 43.), endpoint, 20.)
+            points = sample_geodesic((44., 43.), endpoint, 20.)
             self.assertEqual(points[0], (44., 43.))
             self.assertEqual(points[-1], endpoint)
             self.assertTrue(all(geodesic_distance(a, b) <= 20.000001 for a, b in zip(points, points[1:])))

@@ -8,7 +8,7 @@ from shapely import line_merge
 from shapely.geometry import MultiLineString
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.wgs84 import longitude_shift
+from worldatlas.geodesy.longitude import edge_longitude_offset
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
@@ -102,7 +102,7 @@ def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
     if not line.is_simple:
         raise ValueError('assembled boundary has a self-intersection')
     coords = list(line.coords)
-    if any(longitude_shift(a[0], b[0]) for a, b in pairwise(coords)):
+    if any(edge_longitude_offset(a[0], b[0]) for a, b in pairwise(coords)):
         raise ValueError('antimeridian-crossing boundaries require a split source line')
     if endpoint_ids[coords[0]] > endpoint_ids[coords[-1]]:
         coords.reverse()
