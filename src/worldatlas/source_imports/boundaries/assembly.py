@@ -27,6 +27,7 @@ from worldatlas.geodesy.topology import (
 from worldatlas.geodesy.wgs84 import (
     ExactPoint,
     LongitudeOrigin,
+    LongitudePath,
     align_longitudes,
     fits_signed_grid,
     geodesic,
@@ -394,7 +395,7 @@ def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
     if all(map(fits_signed_grid, paths)):
         return -180
     coordinates = [get_coordinates(path) for path in paths]
-    origin, shifts = align_longitudes([xy[:, 0] for xy in coordinates])
+    origin, shifts = align_longitudes([LongitudePath(xy[:, 0]) for xy in coordinates])
     if origin == 0 and len(lines) != len(sections):
         raise ValueError('a native terrain divide requires signed longitudes')
     for section, xy, offsets in zip(lines, coordinates, shifts, strict=True):

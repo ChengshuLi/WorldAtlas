@@ -18,7 +18,7 @@ For a polygon that may cross the date line, use `read_geometry()` to check the s
 
 `longitude_in_range(longitude, origin)` converts a longitude or an array of longitudes to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°.
 
-`longitude_shift()` decides the direction of an edge from its original longitudes. `longitude_offsets()` accumulates whole turns along a path. `align_longitudes()` chooses a shared grid and retains those integer offsets. Shifted coordinates can narrow the search for intersections. Use the originals with their offsets to resolve contacts.
+`longitude_shift()` decides the direction of an edge from its original longitudes. `LongitudePath` records the cumulative whole turns once per path. Both the continuity check and `align_longitudes()` use those same offsets to place paths on a shared grid. Shifted coordinates can narrow the search for intersections. Use the originals with their offsets to resolve contacts.
 
 Use [`line_topology()`](topology.py) to check a line, a ring or a selected arc. When a common shift preserves every coordinate exactly, GEOS can check the line directly. For wider date-line crossings and joins on a shifted grid, a spatial index finds candidates one edge at a time. A shared exact intersection calculation distinguishes a shared endpoint from a crossing or an overlap. This keeps storage linear in the number of vertices even when many bounding boxes overlap.
 

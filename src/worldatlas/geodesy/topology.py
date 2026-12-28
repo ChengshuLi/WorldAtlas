@@ -12,9 +12,9 @@ from shapely.geometry import LineString
 from worldatlas.geodesy.wgs84 import (
     ExactPoint,
     LongitudeOrigin,
+    LongitudePath,
     align_longitudes,
     exact_point,
-    longitude_offsets,
 )
 
 
@@ -158,14 +158,14 @@ def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:
         ValueError: The line cannot use the required grid.
     """
     working = xy
-    x = xy[:, 0]
-    shifted = longitude_offsets(x).any()
+    path = LongitudePath(xy[:, 0])
+    shifted = path.offsets.any()
     if signed_only and shifted:
         raise ValueError('assembled boundary is not a continuous WGS84 line')
     # Reuse the grid choice on the retained path. A discarded segment
     # cannot choose the sign of a run that stays on the date line.
-    if shifted or np.any(np.abs(x) == 180):
-        origin, shifts = align_longitudes([x])
+    if shifted or np.any(np.abs(path.x) == 180):
+        origin, shifts = align_longitudes([path])
         plane = _exact_plane([xy], origin, shifts)
         if plane is None:
             return _indexed_line(xy, shifts[0])
@@ -217,7 +217,7 @@ def topology_paths(paths: Sequence[np.ndarray]) -> Topology:
         Continuous planar paths and a lookup for the original vertices.
         Distances and positions must use the original coordinates instead.
     """
-    origin, shifts = align_longitudes([path[:, 0] for path in paths])
+    origin, shifts = align_longitudes([LongitudePath(xy[:, 0]) for xy in paths])
     plane = _exact_plane(paths, origin, shifts)
     if plane is not None:
         if origin == -180:

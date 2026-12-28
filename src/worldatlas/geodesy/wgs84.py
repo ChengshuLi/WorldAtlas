@@ -138,29 +138,30 @@ def fits_signed_grid(geometry: BaseGeometry) -> bool:
     return -180 < west and east < 180 and east - west < 180
 
 
-def longitude_offsets(x: NDArray[np.float64]) -> NDArray[np.int64]:
-    """Follow a path without rounding its longitudes.
+class LongitudePath:
+    """Keep source longitudes paired with the whole turns along their path."""
 
-    Args:
-        x: Source longitudes in degrees, in path order.
+    def __init__(self, x: NDArray[np.float64]) -> None:
+        """Follow the path once without rounding its longitudes.
 
-    Returns:
-        Cumulative whole turns in degrees, starting at zero. Only spans
-        that could reach half a turn need a scalar direction decision.
-    """
-    offsets = np.zeros(len(x), dtype=np.int64)
-    for i in np.flatnonzero(np.abs(np.diff(x)) >= 180):
-        offsets[i + 1] = longitude_shift(x[i], x[i + 1])
-    return offsets.cumsum()
+        Args:
+            x: Source longitudes in degrees, in vertex order.
+        """
+        self.x = x
+        # Only spans that could reach half a turn need a scalar decision.
+        offsets = np.zeros(len(x), dtype=np.int64)
+        for i in np.flatnonzero(np.abs(np.diff(x)) >= 180):
+            offsets[i + 1] = longitude_shift(x[i], x[i + 1])
+        self.offsets = offsets.cumsum()
 
 
 def align_longitudes(
-    paths: Sequence[NDArray[np.float64]],
+    paths: Sequence[LongitudePath],
 ) -> tuple[LongitudeOrigin, list[NDArray[np.int64]]]:
     """Place lines or polygon rings on one continuous longitude grid.
 
     Args:
-        paths: Source longitude arrays in vertex order, one per path.
+        paths: Source longitudes with their cumulative offsets in degrees.
 
     Returns:
         Western grid edge and whole-turn offsets to add to each path.
@@ -169,13 +170,13 @@ def align_longitudes(
     Raises:
         ValueError: Neither supported grid keeps every path continuous.
     """
-    turns = [longitude_offsets(x) for x in paths]
     # Test the two equivalent copies of a grid edge. Use the same copy
     # for all paths so that a shared meridian stays shared.
     for origin in (-180, 0):
         for edge in (origin, origin + 360):
             result = []
-            for x, offsets in zip(paths, turns, strict=True):
+            for path in paths:
+                x = path.x
                 # Decide membership before shifting. A longitude just west
                 # of Greenwich can round to 360 without touching Greenwich.
                 shifts = np.zeros(len(x), dtype=np.int64)
@@ -183,7 +184,7 @@ def align_longitudes(
                 shifts[x > origin + 360] = -360
                 shifts[x == origin] = edge - origin
                 shifts[x == origin + 360] = edge - origin - 360
-                if not np.array_equal(shifts - shifts[0], offsets):
+                if not np.array_equal(shifts - shifts[0], path.offsets):
                     break
                 result.append(shifts)
             else:

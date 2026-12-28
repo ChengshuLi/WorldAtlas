@@ -1,14 +1,26 @@
 """Check source identity and planar incidence independently of longitude storage."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from shapely.geometry import LineString
 
+from worldatlas.geodesy import wgs84
 from worldatlas.geodesy.topology import line_topology, topology_paths
 
 
 class TopologyTests(unittest.TestCase):
+    def test_continuity_and_alignment_share_each_crossing_decision(self):
+        # Both edges cross the date line. They intersect each other
+        # on the continuous grid even though the net shift is zero.
+        xy = np.array([[179., 0.], [-179., 2.], [-178., 0.], [178., 2.]])
+        with patch.object(wgs84, 'longitude_shift', wraps=wgs84.longitude_shift) as shift:
+            result = line_topology(xy)
+        self.assertEqual(shift.call_count, 2)
+        self.assertFalse(result.is_simple)
+        np.testing.assert_array_equal(result.vertices, xy)
+
     def test_topology_preserves_the_source_vertices_in_both_directions(self):
         for xs in ([.1, 179., -179., -.1], [179., -120., -110.4, -115.2], [179., -120., -10.1],
                    [-179., 120., 10.1], [179., -100.10000000000002, -100.1]):
