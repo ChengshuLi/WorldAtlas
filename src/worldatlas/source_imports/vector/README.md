@@ -1,34 +1,40 @@
 # Selected vector features
 
-Use [`selected_vector_features`](../README.md#run-one-construction) to import geometries from Shapefile, GeoJSON, GeoPackage, GeoParquet, raw OpenStreetMap nodes or IHO S-130 archives, or to derive a point inside a source polygon. The importer saves each result as a [source feature](../../../../database/README.md#schema).
+Use [`selected_vector_features`](../README.md#run-one-construction) to import published geometry or derive a label point from polygons. The importer saves each result as a [source feature](../../../../database/README.md#schema).
 
 ## How it works
 
-Beyond [recipe validation](../README.md#argument-validation), the importer checks that selected features exist and rejects invalid geometry, such as self-intersecting polygons.
+After [recipe validation](../README.md#argument-validation), the importer resolves each provider ID to exactly one feature. A read error, missing or ambiguous ID, or invalid geometry stops the import before any results are saved.
 
 ### Vector selections
 
-Supply `source_id`, `id_field` and at least one entry in `selections`. Set `id_field` to the identifying attribute, `@fid` for GDAL’s native feature ID or `@s130_mrn` for a [complete sea area](#iho-s-130-sea-areas). For `@fid`, use an integer or its exact decimal spelling, such as `1` or `"1"`. To select a code with leading zeros, use its text attribute. For GeoJSON, a numeric feature ID can differ from the feature’s position in the file. Follow the [source selection guidance](../../../../docs/geography.md#default-sources) when choosing an identifier. Use `source_feature_id` for the provider ID and `feature_id` for the ID to save. Each output `feature_id` must be unique within the recipe. Several outputs can select the same provider feature. Provider attributes stay in the raw file.
+Supply `source_id`, `id_field` and at least one entry in `selections`. Each selection needs a unique output `feature_id`. For a single feature, put the provider’s ID in `source_feature_id`. Several outputs can select the same feature. Provider attributes stay in the raw file.
 
-- For a ZIP, set `member` to the dataset path inside the archive. You can omit it when the archive contains exactly one `.shp` file. Set `layer` when the selected dataset contains multiple layers.
-- For GeoParquet, use a standalone `.parquet` file and a provider ID column such as `id` in Overture Base Water. The reader rejects `@fid`, `member` and `layer` for this format. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted CRS uses GeoParquet's default OGC:CRS84.
-- For OpenStreetMap nodes, use a standalone `.osm` (XML) or `.pbf` file with `id_field: "osm_id"`. Omit `layer` and `member`. Osmium reads tagged and untagged nodes by ID. A selection can require exact tags, for example `{"feature_id":"kirkenes","source_feature_id":27129690,"expected_tags":{"place":"town"}}`. For polygons use published vector geometry such as Nominatim GeoJSON or OSM land polygons. For ways and river relations see [boundary source lines](../boundaries/README.md#source-lines-and-vertices).
-- GDAL opens formats other than GeoParquet, raw OSM nodes and S-130. A read error stops the import before any features are saved.
-- GDAL converts coordinates from the source's declared coordinate system to WGS84. For GeoJSON already in WGS84, the importer reads the original coordinate values. PostgreSQL normalizes `-0.0` to `0.0` when saving.
-- Each provider ID must identify one feature. A complete S-130 area can span multiple records.
-- Set `polygon_containing: [longitude, latitude]` to select one part using a WGS84 point in longitude, latitude order after coordinate conversion. The point must be strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
+| Source | `id_field` | `member` | `layer` |
+| --- | --- | --- | --- |
+| Standalone Shapefile, GeoJSON or GeoPackage | Provider attribute or `@fid` | Omit | Required for multiple layers |
+| ZIP containing a GDAL dataset | Provider attribute or `@fid` | Dataset path inside the ZIP, optional when selecting the only `.shp` | Required for multiple layers |
+| GeoParquet (`.parquet`) | Provider column, e.g. `id` for Overture Base Water | Omit | Omit |
+| OpenStreetMap nodes (`.osm` or `.pbf`) | `osm_id` | Omit | Omit |
+| [IHO S-130 ZIP](#iho-s-130-sea-areas) | `@s130_mrn` | Exact GML path inside the ZIP | Omit |
 
-Polygons retain holes by default (`fill_holes: false`). Set `fill_holes: true` to keep only the exterior rings. If the selection also uses `polygon_containing`, the importer picks the part first. For a [land scope](../../../../docs/geography.md#choose-the-land-scope) covering a lake and its islands, check that every hole belongs inside the intended extent before filling them. Several imported polygons can form one scope.
-
-For a label point, set `"interior_point": {}` on a Polygon selection. For a MultiPolygon, use `"interior_point": {"part": 2}` to choose the third part in the provider's order. The importer validates the selected part and saves a point inside it using Shapely's `representative_point()`. The calculation respects holes, so leave out `fill_holes` and `polygon_containing` for these selections. Check that the point falls in the intended piece after the division boundaries are applied.
-
-For one point inside the combined area of several polygon records on the same layer, supply `feature_id` and `interior_point_of` with at least two distinct provider IDs. The importer takes the union first, then computes one representative point. For example, the open-water reference for the Atlantic Ocean uses the North and South Atlantic S-130 areas together. Check that the result lies in the intended water component.
+- **GDAL.** Follow the [identifier guidance](../../../../docs/geography.md#default-sources). For the native feature ID (`@fid`), use an integer or its exact decimal spelling, such as `1` or `"1"`. Use a text attribute for codes with leading zeros. A GeoJSON feature’s numeric ID can differ from its position in the file.
+- **Coordinates.** GDAL converts coordinates from the declared coordinate system to WGS84. For GeoJSON already in WGS84, the importer reads the original coordinate values. PostgreSQL normalizes `-0.0` to `0.0` when saving.
+- **GeoParquet.** Use a standalone file. The primary geometry column must contain WKB with planar edges in WGS84 longitude and latitude. An omitted coordinate reference system defaults to OGC:CRS84.
+- **OpenStreetMap.** Osmium reads tagged and untagged nodes from a standalone file. Use `expected_tags` to require specific key-value pairs, for example `{"feature_id":"kirkenes","source_feature_id":27129690,"expected_tags":{"place":"town"}}`. Other tags are allowed. For polygons use published vector geometry such as Nominatim GeoJSON or OSM land polygons. For ways and river relations see [boundary source lines](../boundaries/README.md#source-lines-and-vertices).
 
 ### IHO S-130 sea areas
 
-Set `member` to the exact GML file path inside the ZIP archive and omit `layer`. With `id_field` set to `@s130_mrn`, use the IHO Maritime Resource Name (MRN) as `source_feature_id`.
+Use the IHO Maritime Resource Name (MRN) as the provider ID. A single sea area can span multiple linked records.
 
 For example, the Arctic Ocean has MRN `urn:mrn:iho:00AA:01810:173944174678`. The whole area (`M.0012`) and its two linked pieces (`M.0119` and `M.0120`) share this MRN. The reader assembles both pieces before applying any polygon selection. It converts latitude-first coordinates to longitude-first GeoJSON, splits polygons at the date line and preserves holes and polar caps.
+
+### Polygon options
+
+- **Select one part.** Set `polygon_containing` to a WGS84 `[longitude, latitude]` strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
+- **Fill holes.** Polygons retain holes by default. Set `fill_holes` to `true` to keep only the exterior rings. The importer applies `polygon_containing` first if supplied. For a [land scope](../../../../docs/geography.md#choose-the-land-scope) covering a lake and its islands, check that every hole belongs inside the intended extent before filling them. Several imported polygons can form one scope.
+- **Label one polygon.** Use `"interior_point": {}` for a Polygon or `"interior_point": {"part": 2}` for the third part of a MultiPolygon in provider order. Omit `fill_holes` and `polygon_containing`. Shapely’s `representative_point()` respects holes. Check which piece contains the point after division.
+- **Label a combined area.** Use `interior_point_of` in place of `source_feature_id` with at least two distinct provider IDs from the same layer. The importer takes the union first, then computes one representative point. For example, the open-water reference for the Atlantic Ocean uses the North and South Atlantic S-130 areas together. Check that the result lies in the intended water component.
 
 ### Inland island labels
 
