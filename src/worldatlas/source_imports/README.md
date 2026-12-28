@@ -39,7 +39,30 @@ JOIN atlas.construction_records AS c ON c.id = f.construction_id
 WHERE f.id = 'FEATURE_ID';
 ```
 
-After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
+### Changing an existing construction
+
+Before editing a recipe, check which parents use **any** of its outputs on the branch. A single construction can supply a basin to several divisions or a point used both as a label and as a distance reference.
+
+```sql
+WITH uses AS (
+    SELECT rule_id, feature_id FROM atlas.geographic_rule_features
+    UNION
+    SELECT rule_id, label_point_id FROM atlas.geographic_rule_targets
+    WHERE label_point_id IS NOT NULL
+)
+SELECT r.parent_id, r.id AS rule_id, f.id AS feature_id
+FROM atlas.source_features AS f
+JOIN uses AS u ON u.feature_id = f.id
+JOIN atlas.geographic_rules AS r ON r.id = u.rule_id
+WHERE f.construction_id = 'CONSTRUCTION_ID'
+ORDER BY r.parent_id, r.id, f.id;
+```
+
+For a local alternative, give the new construction and its outputs [distinct IDs](../../../database/README.md#naming-geography-records) and change only the intended links. Coordinate shared corrections with Main across affected branches.
+
+After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. Compare the saved geometry and section measurements with the previous outputs before rebuilding dependent divisions.
+
+The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
 
 ## How it works
 
