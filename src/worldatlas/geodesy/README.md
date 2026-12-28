@@ -14,7 +14,9 @@ Positions contain two numbers in degree units, in longitude then latitude order.
 
 ### Work with distances and paths
 
-The WGS84 distance functions return metres. `geodesic_distance()` measures between two points. `geodesic_distances()` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
+`longitude_in_range(longitude, origin)` converts a longitude to the grid starting at −180° or 0°. It preserves values already in range, including both ends. For example, −170° becomes 190° on the grid starting at 0°. For a connected line crossing the date line, use the [boundary assembler](../source_imports/watersheds/README.md#crossing-the-date-line) to align sections before joining them.
+
+The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
 `unit_sphere()` and `earth_centered_points()` take latitude then longitude arrays in degrees. Both return XYZ positions. The first uses a sphere of radius one. The second gives positions on the WGS84 ellipsoid in metres. A straight line between those positions gives a lower bound on the surface distance for [nearest-shore searches](../map_build/water/README.md#how-one-check-can-assign-many-cells). [WGS84 helpers](wgs84.py)
 
@@ -28,6 +30,6 @@ The WGS84 distance functions return metres. `geodesic_distance()` measures betwe
 | --- | --- |
 | [`geojson.py`](geojson.py) | Check geographic coordinate arrays and return valid Shapely shapes. |
 | [`wgs84.py`](wgs84.py) | Measure distances, sample paths, and prepare coordinates for spatial searches. |
-| [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. |
+| [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. `PolygonStrips` selects the polygon edges needed for each strip of map rows. |
 
 Run `python .github/scripts/run_tests.py --suite geodesy` from the repository root. The tests cover geometry validity, distances and coordinate array shapes. The map-building and source-import suites also exercise the GDAL layer helper. [Project test setup](../../../README.md#python-checks)

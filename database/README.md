@@ -4,15 +4,15 @@ Neon stores editable geography and construction settings, raw-file identities, a
 
 ## Use
 
-Apply [`schema.sql`](schema.sql) with `psql` to a new PostgreSQL database that has `pg_jsonschema` available. Use the editing workflow below for the existing working database.
+Initialize an empty PostgreSQL database with `psql -X "$NEW_DATABASE_URL" -f database/schema.sql` from the repository root. The script creates the `atlas` schema and installs the available `pg_jsonschema` extension. For an existing database, follow the [upgrade instructions](#editing-and-replay).
 
 ### Editing and replay
 
-Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for raw files. Main maintains the dataset registry. Each file references an approved dataset by ID. PostgreSQL generates its R2 key from that ID, the SHA-256 and the filename.
+Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to add or reuse files.
 
 Raw identity, storage location, size, checksum and capture time are immutable; correctable descriptive metadata remains editable. Changed source bytes require a new source ID. Construction settings, geometry and geographic rules are editable. Released input archives retain their exact earlier values and code.
 
-`construction_records.method` selects the importer, `basis` stores the required explanation, and `arguments` stores the method's named inputs as JSONB. Each construction must cite at least one raw source through those arguments. The database maintains `construction_sources` from them. The importer registry and typed Python signatures define the argument and source-reference checks. Regenerate those checks after changing a constructor:
+Each construction must cite at least one raw source. The [import contracts](../src/worldatlas/source_imports/README.md#argument-validation) define how Neon validates the arguments and maintains source links. Regenerate the SQL when the registered methods, recipe argument schemas, source ID paths or shared nonblank check change. Changes to the calculation alone do not require regeneration.
 
 ```bash
 python -m worldatlas.source_imports.shared.contracts database/schema/construction_contracts.sql
@@ -24,7 +24,9 @@ The map compiler's [rule requirements](../src/worldatlas/map_build/division/cont
 python -m worldatlas.map_build.division.database_contracts database/schema/geographic_rule_contracts.sql
 ```
 
-For an existing database, back up its data, rehearse the transition locally, then apply the tested change in one transaction. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
+After a schema or validator change merges, Main applies and verifies the upgrade on Neon `main` and every [active worker branch](#geography-worker-access). Geography workers cannot update the schema with their restricted logins.
+
+Back up each database and rehearse the upgrade locally before applying it in one transaction per branch. Keep one-off transition scripts with the maintenance backup. Keep the authoritative schema in the files above.
 
 ### Geography worker access
 
@@ -35,55 +37,61 @@ Main sets up two restricted logins and assigns each a unique password over a ver
 | `NEON_CATALOG_URL` | Run [`catalog.sql`](schema/catalog.sql) once on Neon `main` for `worldatlas_catalog`. | Read the dataset registry and file catalog. Register new files. |
 | `NEON_DATABASE_URL` | Run [`worker.sql`](schema/worker.sql) on each new isolated branch for `worldatlas_worker`. | Read the branch registry, copy file records and edit geography. |
 
-A new branch starts with a snapshot of both tables. Main keeps the active worker list in `~/.config/worldatlas/worker-endpoints.json`. The worker launcher and dataset command share this list. Add a scope and its direct Neon endpoint ID when activating a worker, remove it when retiring the worker and use `{}` when none are active.
+A new branch inherits a snapshot of the dataset registry (`source_datasets`) and file catalog (`source_assets`). Main keeps the active worker list in `~/.config/worldatlas/worker-endpoints.json`. The worker launcher and dataset command share this list. Add a scope and its direct Neon endpoint ID when activating a worker, remove it when retiring the worker and use `{}` when none are active.
 
 ```json
 {"north": "ep-example-north", "south": "ep-example-south"}
 ```
 
-Only Main runs [`worldatlas-register-dataset`](../src/worldatlas/source_assets/README.md#add-a-dataset) with `NEON_DATABASE_URL` set to the direct owner connection on `main`. The command uses that login and host suffix with each worker endpoint ID to synchronize `source_datasets`. Workers retain read-only access to the registry.
+On the configured workstation, Main stores the restricted catalog URL in `~/.config/worldatlas/catalog-connection` and the working URL for each scope in `~/.config/worldatlas/workers/<scope>`. The launcher also uses the [project R2 profile](../README.md#connections-and-storage).
 
-Workers use [`worldatlas-register-source`](../src/worldatlas/source_assets/README.md#register-a-raw-source) to copy individual `source_assets` records as needed. During integration, compare the selected file records against `main` before combining geography.
+From the repository root, use the project Python environment to list the configured scopes.
+
+```bash
+python ../WorldAtlas-work/analysis/tools/run-worker.py --help
+```
+
+For a worker command, replace `--help` with the scope key from the list (for example, `asia`) followed by the command and its arguments. The launcher checks the endpoint and login, supplies both connections and grants temporary R2 access under `sources/`. It runs the command from the WorldAtlas checkout, so relative paths start there.
+
+Main uses the [dataset command](../src/worldatlas/source_assets/README.md#add-a-dataset) with the direct owner connection on `main`. It connects to each worker endpoint with the same login and host suffix. Workers use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) for individual files. Use the shared catalog on `main` as the reference for [handoff checks](../docs/geography.md#report-and-hand-off-the-division).
 
 ## How it works
 
 ### Schema
 
-[`schema.sql`](schema.sql) creates an empty database in dependency order:
+[`schema.sql`](schema.sql) loads these definitions into the connected database in dependency order.
 
 | File | Tables and responsibilities |
 | --- | --- |
 | [`construction_contracts.sql`](schema/construction_contracts.sql) | Generated nonblank check, construction argument validation, and source-reference extraction. |
 | [`sources.sql`](schema/sources.sql) | `source_datasets`: approved provider and dataset prefixes. `source_assets`: one immutable raw-file capture per SHA-256. `construction_records`: typed editable import settings; `construction_sources`: generated raw-source links. |
+| [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities and entity/physical-class map codes. |
 | [`source_features.sql`](schema/source_features.sql) | Imported geometry and its producing construction. |
-| [`geographic_entities.sql`](schema/geographic_entities.sql) | Hierarchy levels, geographic entities, and entity/physical-class map codes. |
 | [`geographic_rule_contracts.sql`](schema/geographic_rule_contracts.sql) | Generated geometry types by feature role, and settings and link limits by operation. |
 | [`geographic_rules.sql`](schema/geographic_rules.sql) | Parent-division rules and their feature, child-target and supporting-source links. |
 | [`releases.sql`](schema/releases.sql) | Immutable R2 bundle identity and publication-state flags. |
 
 A feature stores geometry; its construction describes how raw sources produce it. A rule explains how geometry assigns parent cells to children. Category bindings encode the resulting owner and physical class; display colors do not determine ownership.
 
-Required nonblank text must contain at least one character outside Unicode's `White_Space` set, which includes tabs, nonbreaking spaces and ideographic spaces. The shared [text validation module](../src/worldatlas/shared/text.py) defines the rule used for build settings, typed construction arguments, and SQL text columns.
+Required text uses the [shared nonblank check](../src/worldatlas/shared/README.md#how-it-works).
 
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
 
-`geographic_levels` describes the hierarchy. `geographic_entities` links each entity to its level and parent and records its physical class. World has ID zero. Deferred constraints validate the final state of a transaction, including edits involving a parent and its children. Independent families do not require a database-wide entity lock.
+`geographic_levels` describes the hierarchy. `geographic_entities` links each entity to its level and parent and records its physical class. Deferred constraints validate the final state of a transaction, including edits involving a parent and its children. Independent families do not require a database-wide entity lock.
 
-`geographic_entities.color_rgb` stores the latest generated land RGB written by a completed map build. Water-only entities leave it blank and use the viewer's shared water blue.
+World is the root entity with ID `0` and has no map code. `map_category_bindings` assigns positive codes to every other entity, one per supported physical class. A mixed child has two codes. Edit the entity to change its supported classes. The database preserves codes for retained classes and removes an entity's codes on deletion. Release bundles keep the mappings used by their grids. See [how builds save land colors](../src/worldatlas/map_build/display/README.md#reuse-colors-from-an-earlier-build) for the separate `geographic_entities.color_rgb` field.
 
-Edit the entity to change the land or water classes it supports. The database maintains one map code for each supported class, preserves the codes for classes that still apply, and removes an entity's codes when it is deleted. Release bundles keep the mappings used by their grids.
-
-`geographic_rules` selects one of six operations. A coastal assignment stores its own distance limit in `coastal_band_metres`. `geographic_rule_features` provides source areas, component-identifying points, boundaries or distance references. Optional `connected_to` links retain cells connected to any of the linked points. `geographic_rule_targets` identifies direct-child owners and, for divisions, their label points. Each rule stores its rationale. `geographic_rule_sources` links supporting raw sources and records the cited section and interpretation for each one. Ordinary foreign keys and deferred checks reject missing/forbidden roles, incorrect geometry types and invalid targets. See the [division guide](../src/worldatlas/map_build/division/README.md).
+`geographic_rules` stores the operation, settings and rationale. `geographic_rule_features` links features to their [roles in a division](../src/worldatlas/map_build/division/README.md#how-it-works). `geographic_rule_targets` identifies direct children and, for `divide_area`, their label points. Foreign keys and deferred checks enforce valid targets, geometry types and permitted or required roles. `geographic_rule_sources` records the cited section and interpretation for each supporting raw source.
 
 Add a rule citation when it helps a reviewer understand a current decision beyond what the feature's construction already documents. Keep the decision in `rationale` and use each citation's `interpretation` to state what that source establishes. Review the citations alongside the rule when changing its scope.
 
-`map_releases` records a bundle's R2 bucket and pins `manifest.json` by SHA-256. The folder path comes from the bundle ID, and the manifest pins each release file. Each version can have one permanent official bundle, and at most one official bundle is current. Publication changes flags and the fixed R2 homepage separately from map calculation. See [release commands](../src/worldatlas/map_releases/README.md).
+`map_releases` allows one permanent official bundle per version and at most one current bundle overall. See [release storage and publication state](../src/worldatlas/map_releases/README.md#release-files-and-input-archive) for the relationship between Neon and R2.
 
 ## Code and tests
 
 ### Tests
 
-Put PostgreSQL 17 or 18 tools on your path. Install `pg_jsonschema` once for that PostgreSQL installation. On macOS, the install command builds the native extension using the Xcode command-line tools and Rust's `cargo`. On Debian and Ubuntu, it extracts the matching upstream package using `dpkg-deb`. You can also pass the path to a different installation's `pg_config`. If that installation already has a different `pg_jsonschema` version, use the project PostgreSQL environment.
+Put the PostgreSQL 17 or 18 installation you intend to test first on `PATH`. Check that `pg_config --bindir` points to the directory containing the `initdb`, `pg_ctl` and `psql` commands you will run. Install `pg_jsonschema` once for that installation. On macOS, the install command builds the native extension using the Xcode command-line tools and Rust's `cargo`. On Debian and Ubuntu, it extracts the matching upstream package using `dpkg-deb`. You can also pass the path to a different installation's `pg_config`. If that installation already has a different `pg_jsonschema` version, use the project PostgreSQL environment.
 
 ```bash
 bash database/tests/install_pg_jsonschema.sh
