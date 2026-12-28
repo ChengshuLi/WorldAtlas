@@ -62,7 +62,7 @@ Each item in a terrain's `domains` is an object with `bounds` in `[west, south, 
 
 ### Routing a terrain divide
 
-The importer constructs the complete interface between selected drainage groups. Shapely finds intersections in batches and retains the original grid-edge IDs. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
+The importer constructs the complete interface between selected drainage groups. [Boundary assembly](../boundaries/README.md#crossing-the-date-line) locates each join on the original grid edges. SciPy finds the shortest connected route between the selected intersections using WGS84 edge lengths. The search includes branches and loops. Disconnected joins fail the construction. For shared drainage, both outer catchment edges remain possible routes. A catchment with identical destinations on both sides contributes no interior divide. The declared joins select the route without forcing the upstream area into one group. Repeated consecutive source coordinates appear once in the final line.
 
 ### River crossings
 

@@ -15,6 +15,7 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     geodesic_distances,
     longitude_key,
+    longitude_shift,
     on_native_meridian,
 )
 from worldatlas.source_imports.boundaries.assembly import Join
@@ -100,7 +101,8 @@ class Divide:
             bounds_crs: Coordinate reference of the output limits.
 
         Raises:
-            ValueError: The crop, group labels, group pairs, or output limits are invalid.
+            ValueError: The crop, group labels, group pairs, or output limits are
+                invalid, or an edge cannot be represented on the signed grid.
         """
         if any(
             np.asarray(cells).shape != grid.elevation.shape
@@ -150,7 +152,7 @@ class Divide:
                 point = to_geo.transform(
                     *grid.cell_coordinates(row, column, center=False), errcheck=True
                 )
-                if not np.isfinite(point).all() or not -90 <= point[1] <= 90:
+                if not (-180 <= point[0] <= 180 and -90 <= point[1] <= 90):
                     raise ValueError('invalid divide coordinates')
                 self.coordinates[key] = tuple(map(float, point))
             return key
@@ -169,12 +171,16 @@ class Divide:
                     west, south, east, north = output_bounds
                     if not (west <= x < east and south <= y < north):
                         continue
-                edge = (
+                a, b = (
                     (node(row, column + 1), node(row + 1, column + 1))
                     if dc
                     else (node(row + 1, column), node(row + 1, column + 1))
                 )
-                self.edges.add(tuple(sorted(edge)))
+                # A full projected cell can extend past the requested bounds.
+                # On the signed grid a wrapped edge would intersect Greenwich.
+                if longitude_shift(self.coordinates[a][0], self.coordinates[b][0]):
+                    raise ValueError('terrain divide edge crosses the date line')
+                self.edges.add((a, b))
 
     def join_at_nearest_corner(self, point: Sequence[float]) -> Join:
         """Select the closest native divide corner to a geographic reference.

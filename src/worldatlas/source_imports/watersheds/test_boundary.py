@@ -130,9 +130,10 @@ class BoundaryTests(unittest.TestCase):
         shifted = TerrainGrid(grid.elevation, (.01, .01, 0., .03, 0., -.01), grid.crs)
         with self.assertRaisesRegex(ValueError, 'share one native grid'):
             divide.add_catchment_edges(shifted, labels, [(3, 7)])
-        outside_wgs84 = TerrainGrid(grid.elevation, (0., .01, 0., 92., 0., -.01), grid.crs)
-        with self.assertRaisesRegex(ValueError, 'invalid divide coordinates'):
-            Divide().add_catchment_edges(outside_wgs84, labels, [(3, 7)])
+        for west, north in ((0., 92.), (180., .03)):
+            outside = TerrainGrid(grid.elevation, (west, .01, 0., north, 0., -.01), grid.crs)
+            with self.assertRaisesRegex(ValueError, 'invalid divide coordinates'):
+                Divide().add_catchment_edges(outside, labels, [(3, 7)])
 
     def test_divide_rejects_unusable_joins_and_anchors(self):
         graph = self.graph()

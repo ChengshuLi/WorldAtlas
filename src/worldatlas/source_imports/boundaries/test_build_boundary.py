@@ -374,6 +374,42 @@ class ConstructionTests(unittest.TestCase):
                 self.assertEqual(report['joins'], bank[:1])
                 self.assertEqual(report['after_edges'], [4])
 
+    def test_projected_divide_cannot_create_a_false_greenwich_join(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            west = 830400
+            with gdal.GetDriverByName('GTiff').Create(
+                str(files['dem']), 6, 6, 1, gdal.GDT_Float32
+            ) as dem:
+                dem.SetProjection(CRS.from_epsg(32660).to_wkt())
+                dem.SetGeoTransform((west, 1000, 0, 3000, 0, -1000))
+                dem.GetRasterBand(1).WriteArray(np.tile([0, 1, 2, 2, 1, 0], (6, 1)).T)
+            files['basins'] = Path(directory) / 'both.shp'
+            write_basin_shapefile(files['basins'], 'BASIN', [
+                (41, box(179, 0, 180, 1)), (99, box(179, -1, 180, 0)),
+                (42, box(-180, 0, -179, 1)), (98, box(-180, -1, -179, 0)),
+            ])
+            recipe['drainage']['local'].update(
+                basins=[{'source': 'basins'}], groups={'3': [41, 42], '100': [99, 98]})
+            # The crop stops just west of 180°, but the last full cell crosses it.
+            domain = {'bounds': [west, -3000, west + 3570, 3000], 'crs': 32660}
+            recipe['terrains']['ridge']['domains'] = [domain]
+            _, end = reference_vertices(files, recipe, [[0, -.01], [0, .01]])
+            recipe.update(
+                sections=[{'divide': 'ridge'}, {'line': 'reference'}],
+                joins=[{'near': [0, 0]}],
+                start={'nearest_divide': 'ridge', 'near': [179.995, 0]}, end=end,
+            )
+            with self.assertRaisesRegex(ValueError, 'divide edge crosses the date line'):
+                build_fixture(recipe, files)
+
+            # Keeping only local edges allows a real intersection in the same crop.
+            domain['output_bounds'] = [west, -3000, west + 3000, 3000]
+            reference_vertices(files, recipe, [[179.99, -.01], [179.99, .01]])
+            recipe['joins'] = [{'near': [179.99, 0]}]
+            _, report = build_fixture(recipe, files)
+            self.assertEqual(report['joins'], [[179.99, 0]])
+
     def test_divide_endpoint_cannot_use_false_greenwich_crossing(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))

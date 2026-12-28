@@ -134,7 +134,9 @@ For every join, a spatial index finds pairs of edges that might meet. The import
 
 The result is one signed `LineString`. For example, the edge from `[178, 0]` to `[-179, 1]` stays intact. Rounding its latitude at 180° to a stored vertex could change which cells it crosses. The map builder handles the crossing on its target grid. The review viewer measures each section before splitting it for display. For example, 180° to 360° becomes −180° to 0° with no extra vertex. Only a half-turn whose direction cannot be expressed by either sign needs a midpoint, as in 90° to 270°.
 
-Touching or following a meridian is fine. If an individual source or the retained route crosses both Greenwich and the date line, use a shorter selection. Drainage checks require the finished route to fit the signed terrain grid. A divide ending at +180° can meet a line recorded at −180° at the same latitude. A disconnected crop at the opposite edge cannot force the choice of sign. A published line can cross the date line beyond the selected join, including when it only locates a divide endpoint.
+Touching or following a meridian is fine. If an individual source or the retained route crosses both Greenwich and the date line, use a shorter selection.
+
+For drainage, both the terrain edges retained by `output_bounds` and the finished route must fit the signed grid (−180° to +180°). The importer checks each edge before finding joins because a full projected grid cell can extend beyond the requested crop. A divide ending at +180° can meet a line recorded at −180° at the same latitude. A disconnected crop at the opposite edge cannot force the choice of sign. A published line can cross the date line beyond the selected join, including when it only locates a divide endpoint.
 
 ## Code and tests
 
