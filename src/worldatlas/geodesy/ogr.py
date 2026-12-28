@@ -102,6 +102,8 @@ class PolygonStrips:
                 if parts
                 else None
             )
+        if not self._rings:
+            return None
         rings = []
         for i, (values, low, high) in enumerate(self._rings):
             # Keep both ends of every visible edge. Any shortcut over skipped

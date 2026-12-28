@@ -456,6 +456,16 @@ class WaterShardTests(unittest.TestCase):
                     kernel.burn(raster, geometry, [1], grid, 4)
                 self.assertFalse(raster.ReadAsArray().any())
 
+    def test_empty_polygon_does_not_create_a_strip(self):
+        source = ogr.CreateGeometryFromWkt(
+            'MULTIPOLYGON (EMPTY, ((-1 0,1 0,1 1,-1 1,-1 0)))'
+        )
+        strips = PolygonStrips(source)
+        self.assertIsNone(strips.wkb(top=3, bottom=2, step=0.25))
+        visible = ogr.CreateGeometryFromWkb(strips.wkb(top=1, bottom=0, step=0.25))
+        self.assertEqual(visible.GetGeometryCount(), 1)
+        self.assertTrue(visible.GetGeometryRef(0).Equals(source.GetGeometryRef(1)))
+
     def test_multipart_water_skips_empty_and_outside_parts(self):
         kernel = WaterBatch()
         grid = Grid(8, 4, 45)
