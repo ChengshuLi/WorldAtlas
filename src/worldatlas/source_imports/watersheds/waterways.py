@@ -647,12 +647,18 @@ class Waterways:
             Node IDs in the stored order.
 
         Raises:
-            ValueError: The way is too short or its archive lacks referenced nodes.
+            ValueError: The way is missing, too short or lacks referenced nodes.
         """
-        ids = self.ways[str(way_id)].nodes
-        if len(ids) < 2 or any(n not in self.nodes for n in ids):
-            raise ValueError('selected OSM way has missing nodes')
-        return ids
+        way_id = str(way_id)
+        way = self.ways.get(way_id)
+        if way is None:
+            raise ValueError(f'selected OSM way {way_id} is missing')
+        # The network already checked every river and stream when it was loaded.
+        if way_id in self.river_and_stream_ids and way_id not in self.incomplete:
+            return way.nodes
+        if len(way.nodes) < 2 or any(n not in self.nodes for n in way.nodes):
+            raise ValueError(f'selected OSM way {way_id} has missing nodes')
+        return way.nodes
 
     def _drainage_geometry(
         self,
@@ -727,16 +733,15 @@ class Waterways:
             A Shapely LineString on the signed drainage grid.
 
         Raises:
-            ValueError: The way is incomplete or crosses the date line.
+            ValueError: The way is missing, incomplete or crosses the date line.
         """
         way_id = str(way_id)
         self._require_signed_stream(way_id)
-        way = self.ways[way_id]
-        end = len(way.nodes) - 1 if end is None else end
+        ids = self.way_node_ids(way_id)
+        end = len(ids) - 1 if end is None else end
         key = way_id, start, end
         if key in self._lines:
             return self._lines[key]
-        ids = self.way_node_ids(way_id)
         self._lines[key] = LineString(
             [self.drainage_nodes[n] for n in ids[start : end + 1]]
         )

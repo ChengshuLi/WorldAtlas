@@ -693,7 +693,9 @@ class WaterwayTests(unittest.TestCase):
             Waterways([invalid])
         incomplete = self.write('incomplete.osm', self.node(1) + self.way(10, [1, 2]))
         network = Waterways([incomplete])
-        with self.assertRaisesRegex(ValueError, 'selected OSM way has missing nodes'):
+        with self.assertRaisesRegex(ValueError, 'selected OSM way 20 is missing'):
+            network.way_line(20)
+        with self.assertRaisesRegex(ValueError, 'selected OSM way 10 has missing nodes'):
             network.way_line(10)
         _, report = network.trace_destinations_from_ways({})
         network.require_known_drainage_in_bounds([[10, 10, 12, 12]], report)
