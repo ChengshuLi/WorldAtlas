@@ -28,10 +28,7 @@ from worldatlas.map_build.division.areas import divide_area
 from worldatlas.shared.files import compact_json_bytes, sha256_file
 from worldatlas.shared.runtime import runtime_identity
 from worldatlas.source_assets.test_support import insert_source
-from worldatlas.source_imports.boundaries.boundary_import import (
-    calculate_boundary,
-    make_section_breaks,
-)
+from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.source_imports.watersheds.terrain import ElevationCrop
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
@@ -154,14 +151,6 @@ def build_fixture(recipe, files):
 
 class ConstructionTests(unittest.TestCase):
     """Calculate small native-grid boundaries from local source files."""
-
-    def test_section_breaks_count_only_real_edges_at_the_date_line(self):
-        geometry = dict(type='LineString', coordinates=[
-            [179, 1], [-180, 2], [-179, 3], [-178, 3], [-177, 4],
-        ])
-        breaks = make_section_breaks(geometry, {'after_edges': [1, 2]}, {}, {})
-        self.assertEqual(breaks['after_edges'], [1, 2])
-        self.assertEqual(set(breaks), {'after_edges', 'sha256'})
 
     def test_numeric_and_text_waterway_reversals_produce_the_same_result(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -565,7 +554,7 @@ class ConstructionTests(unittest.TestCase):
             geometry, report = build_fixture(recipe, files)
             self.assertEqual(geometry['coordinates'][1:], [[-110.877, 1.5], [b, 2], [-100, 3]])
             self.assertEqual(report['joins'], [[b, 2]])
-            self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [2])
+            self.assertEqual(report['after_edges'], [2])
             for end in (tip, contact):
                 g, _ = build_fixture(dict(single, end=end), files)
                 self.assertEqual(g['coordinates'][-1], [b, 2])
@@ -669,7 +658,7 @@ class ConstructionTests(unittest.TestCase):
                 )
                 self.assertEqual(report['joins'], [join])
                 self.assertEqual(geometry['coordinates'][1], join)
-                self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [1])
+                self.assertEqual(report['after_edges'], [1])
 
     def test_unused_vertices_cannot_invalidate_a_date_line_cut(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -788,7 +777,7 @@ class ConstructionTests(unittest.TestCase):
                 end={'line': 'west', 'vertex': 1},
             )
             self.assertEqual(report['joins'], [[179.5, 0], [-179.5, 0]])
-            self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [1, 2])
+            self.assertEqual(report['after_edges'], [1, 2])
             self.assertEqual(geometry, {'type': 'LineString', 'coordinates': [
                 [179, 1], [179.5, 0], [-179.5, 0], [-179, 1],
             ]})
@@ -1272,6 +1261,18 @@ class StorageTests(unittest.TestCase):
             cut = geographic_cuts([saved], grid)
             cuts.append((cut.horizontal, cut.vertical, cut.wrap))
         self.assertEqual(*cuts)
+
+    def test_section_breaks_count_only_real_edges_at_the_date_line(self):
+        self.vector_recipe({
+            'first': [[179, 1], [180, 2]],
+            'second': [[-180, 2], [-179, 3]],
+            'third': [[-179, 3], [-178, 3], [-177, 4]],
+        })
+        self.store()
+        self.build()
+        breaks, = self.db.execute("SELECT section_breaks FROM atlas.source_features").fetchone()
+        self.assertEqual(breaks['after_edges'], [1, 2])
+        self.assertEqual(set(breaks), {'after_edges', 'sha256'})
 
     def test_sloping_date_line_edge_meets_a_source_vertex(self):
         contact = [179.5, .5]

@@ -4,7 +4,7 @@ import hashlib
 import unittest
 
 from worldatlas.shared.files import compact_json_bytes
-from worldatlas.source_imports.boundaries.sections import section_breaks_digest
+from worldatlas.source_imports.boundaries.sections import make_section_breaks
 
 
 class BoundarySectionTests(unittest.TestCase):
@@ -12,15 +12,15 @@ class BoundarySectionTests(unittest.TestCase):
         geometry = {"type": "LineString", "coordinates": [[0, 0], [1, 1], [2, 2]]}
         args = {"joins": [{"near": [1, 1]}]}
         pins = {"front": "a" * 64}
-        original = section_breaks_digest(args, pins, geometry, [1])
+        original = make_section_breaks(args, pins, geometry, [1])
         cited = dict(args, evidence_sources=["study"])
         self.assertEqual(
-            section_breaks_digest(cited, pins, geometry, [1]), original
+            make_section_breaks(cited, pins, geometry, [1]), original
         )
         self.assertEqual(cited["evidence_sources"], ["study"])
         changed = dict(cited, joins=[{"near": [1.1, 1]}])
         self.assertNotEqual(
-            section_breaks_digest(changed, pins, geometry, [1]), original
+            make_section_breaks(changed, pins, geometry, [1]), original
         )
 
     def test_section_digest_normalizes_only_signed_coordinate_zeros(self):
@@ -38,9 +38,10 @@ class BoundarySectionTests(unittest.TestCase):
             ],
         }
         original = compact_json_bytes([args, geometry])
-        expected = hashlib.sha256(
+        digest = hashlib.sha256(
             compact_json_bytes([args, {}, stored, [1]])
         ).hexdigest()
-        self.assertEqual(section_breaks_digest(args, {}, geometry, [1]), expected)
-        self.assertEqual(section_breaks_digest(args, {}, stored, [1]), expected)
+        expected = {"after_edges": [1], "sha256": digest}
+        self.assertEqual(make_section_breaks(args, {}, geometry, [1]), expected)
+        self.assertEqual(make_section_breaks(args, {}, stored, [1]), expected)
         self.assertEqual(compact_json_bytes([args, geometry]), original)

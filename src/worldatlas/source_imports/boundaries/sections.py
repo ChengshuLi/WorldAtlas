@@ -19,22 +19,22 @@ class SectionBreaks(TypedDict):
     sha256: Sha256Digest
 
 
-def section_breaks_digest(
+def make_section_breaks(
     arguments: Mapping[str, JSONValue],
     checksums: Mapping[str, str],
     geometry: GeoJSONLineString,
-    ends: list[int],
-) -> Sha256Digest:
-    """Fingerprint section measurements and their calculation inputs.
+    after_edges: list[int],
+) -> SectionBreaks:
+    """Pair the join indices with a fingerprint of the line and its inputs.
 
     Args:
         arguments: Saved construction arguments, including any review citations.
         checksums: SHA-256 by calculation source ID.
         geometry: Final GeoJSON line as saved by the assembler.
-        ends: Cumulative edge counts at each join.
+        after_edges: Cumulative edge counts at each join.
 
     Returns:
-        The lowercase hexadecimal SHA-256 used by the importer and review viewer.
+        The record saved by the importer and recomputed by the review viewer.
     """
     # Evidence files are cited for review and never enter the calculation.
     inputs = dict(arguments)
@@ -46,5 +46,7 @@ def section_breaks_digest(
         if x == 0 or y == 0:
             points[i] = [abs(x) if x == 0 else x, abs(y) if y == 0 else y]
     line = {**geometry, "coordinates": points}
-    data = compact_json_bytes([inputs, checksums, line, ends])
-    return hashlib.sha256(data).hexdigest()
+    data = compact_json_bytes([inputs, checksums, line, after_edges])
+    return SectionBreaks(
+        after_edges=after_edges, sha256=hashlib.sha256(data).hexdigest()
+    )

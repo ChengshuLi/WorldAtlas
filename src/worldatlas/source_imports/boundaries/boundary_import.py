@@ -11,7 +11,6 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.geodesy.wgs84 import geodesic_path_length, sample_geodesic
-from worldatlas.shared.files import JSONValue
 from worldatlas.shared.runtime import RuntimeIdentity, runtime_identity
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
@@ -26,10 +25,7 @@ from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
     JoinSelection,
 )
-from worldatlas.source_imports.boundaries.sections import (
-    SectionBreaks,
-    section_breaks_digest,
-)
+from worldatlas.source_imports.boundaries.sections import make_section_breaks
 from worldatlas.source_imports.boundaries.sources import SourceLine, Sources
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -269,28 +265,6 @@ def _resolve_sections(
     return paths, cuts
 
 
-def make_section_breaks(
-    geometry: GeoJSONLineString,
-    report: ConstructionReport,
-    arguments: dict[str, JSONValue],
-    checksums: dict[str, str],
-) -> SectionBreaks:
-    """Fingerprint the section indices recorded during assembly.
-
-    Args:
-        geometry: Ordered, unsplit vertices of the assembled line.
-        report: Joins from this construction.
-        arguments: Saved recipe arguments.
-        checksums: Verified SHA-256 by source ID.
-
-    Returns:
-        Cumulative edge counts and their input fingerprint.
-    """
-    ends = report['after_edges']
-    digest = section_breaks_digest(arguments, checksums, geometry, ends)
-    return SectionBreaks(after_edges=ends, sha256=digest)
-
-
 def assembled_boundary(
     runtime: Runtime,
     *,
@@ -356,7 +330,7 @@ def assembled_boundary(
         "feature_id": feature_id,
         "geometry": geometry,
         "section_breaks": make_section_breaks(
-            geometry, report, runtime.arguments, checksums
+            runtime.arguments, checksums, geometry, report["after_edges"]
         ),
     }
     save_features(runtime, [feature])
