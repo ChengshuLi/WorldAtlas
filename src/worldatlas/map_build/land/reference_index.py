@@ -11,7 +11,10 @@ import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import open_mapped_array
-from worldatlas.map_build.core.tiles import split_runs_into_tile_columns
+from worldatlas.map_build.core.tiles import (
+    split_runs_into_tile_columns,
+    tile_order_and_splits,
+)
 from worldatlas.map_build.execution.control import check_cancelled
 
 
@@ -73,7 +76,8 @@ def build_reference_index(
     offsets = [np.array([0], dtype=np.int64)]
     # Sort several tile rows together. End each batch at a tile boundary so
     # every run for a given tile is contiguous, even across sparse map rows.
-    batch_height = tile_side_cells * 32
+    tile_rows_per_batch = 32
+    batch_height = tile_side_cells * tile_rows_per_batch
     with path.open("wb") as stream:
         for _, batch in groupby(rows, key=lambda item: item[0] // batch_height):
             check_cancelled()
@@ -95,12 +99,11 @@ def build_reference_index(
             pieces = split_runs_into_tile_columns(starts, ends, tile_side_cells)
             source = pieces.source_run_indices
             row = y[source]
-            key = (row % batch_height // tile_side_cells) * (
-                1 << 32
-            ) + pieces.tile_columns
-            order = key.argsort(kind="stable")
-            boundaries = np.flatnonzero(np.diff(key[order])) + 1
-            offsets.append(offsets[-1][-1] + np.r_[boundaries, len(key)])
+            # Reserve the low 32 bits for the tile column so rows sort first.
+            tile_rows = (row % batch_height) // tile_side_cells
+            keys = (tile_rows << 32) | pieces.tile_columns
+            order, splits = tile_order_and_splits(keys)
+            offsets.append(offsets[-1][-1] + np.r_[splits, len(order)])
             runs = np.column_stack(
                 (row, pieces.starts, pieces.ends, owners[source])
             ).astype("<u4")[order]

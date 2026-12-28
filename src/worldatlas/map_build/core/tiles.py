@@ -43,6 +43,22 @@ def tile_centers_and_radii(
     return longitudes, latitudes, radii
 
 
+def tile_order_and_splits(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Sort records by tile key and locate the boundaries between groups.
+
+    Args:
+        keys: One integer tile key per record.
+
+    Returns:
+        Original record indices in stable key order and the split positions
+        between consecutive groups, as expected by NumPy's split function.
+    """
+    order = keys.argsort(kind="stable")
+    sorted_keys = keys[order]
+    splits = np.flatnonzero(sorted_keys[1:] != sorted_keys[:-1]) + 1
+    return order, splits
+
+
 def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
     """Group record indices by tile, preserving input order within each tile.
 
@@ -54,9 +70,8 @@ def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
     """
     if not len(keys):
         return
-    order = keys.argsort(kind="stable")
-    breaks = np.flatnonzero(np.diff(keys[order])) + 1
-    for indices in np.split(order, breaks):
+    order, splits = tile_order_and_splits(keys)
+    for indices in np.split(order, splits):
         yield int(keys[indices[0]]), indices
 
 
