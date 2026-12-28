@@ -4,13 +4,15 @@ Source imports and map builds share these helpers for checking shapes, measuring
 
 ## Use
 
+Pass geographic coordinates in degrees, longitude first, in WorldAtlas code and GeoJSON. Follow the source format when reading or writing external data. The map viewer displays and copies latitude first.
+
 Use `validate_geometry()` to read a WGS84 GeoJSON shape. Use the geodesic helpers to measure distances or sample a path on the Earth's surface. Use `geometry_layer()` when GDAL needs a batch of shapes as a layer. [Source imports](../source_imports/README.md) · [Map build](../map_build/README.md)
 
 ## How it works
 
 ### Validate GeoJSON
 
-Positions contain two numbers in degree units, in longitude then latitude order. For example, `[-122.4, 37.8]` is a point near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
+The position `[-122.4, 37.8]` is near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
 
 ### Work with distances and paths
 

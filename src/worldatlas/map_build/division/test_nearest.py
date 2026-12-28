@@ -134,7 +134,7 @@ class StrictNearest(unittest.TestCase):
             rng.uniform(-70, 70, 72), rng.uniform(-180, 180, 72), [101, 807, 99] * 24
         )
         lat, lon = rng.uniform(-75, 75, 160), rng.uniform(-180, 180, 160)
-        actual = nearest.assign_points_to_nearest_shore(lat, lon, indexes)
+        actual = nearest.assign_points_to_nearest_shore(lon, lat, indexes)
         expected = []
         geod = Geod(ellps="WGS84")
         for y, x in zip(lat, lon):
@@ -154,7 +154,7 @@ class StrictNearest(unittest.TestCase):
 
     def test_a_smaller_distance_wins_even_when_difference_is_tiny(self):
         _, _, indexes = self.references([0, 0], [-1, 1], [807, 101])
-        answer = nearest.assign_points_to_nearest_shore(np.array([0.0]), np.array([-1e-11]), indexes)
+        answer = nearest.assign_points_to_nearest_shore(np.array([-1e-11]), np.array([0.0]), indexes)
         self.assertEqual(answer.tolist(), [807])
 
     def test_coastal_limit_includes_exact_threshold(self):
@@ -262,7 +262,7 @@ class StrictNearest(unittest.TestCase):
         )
         y, x = np.nonzero(mask)
         expected = nearest.assign_points_to_nearest_shore(
-            90 - (80 + y + 0.5), -180 + (170 + x + 0.5), indexes
+            -180 + (170 + x + 0.5), 90 - (80 + y + 0.5), indexes
         )
         self.assertEqual(actual[mask].tolist(), expected.tolist())
         self.assertTrue(np.all(actual[~mask] == 0))

@@ -185,8 +185,8 @@ class _ShoreSearch:
             query_rows, query_columns = rows[batch], columns[batch]
             output[query_rows, query_columns] = (
                 shore_distance.assign_points_to_nearest_shore(
-                    np.asarray(grid.latitude(self.first_row + query_rows)),
                     np.asarray(grid.longitude(self.first_column + query_columns)),
+                    np.asarray(grid.latitude(self.first_row + query_rows)),
                     self.indexes,
                     band=self.band,
                 )

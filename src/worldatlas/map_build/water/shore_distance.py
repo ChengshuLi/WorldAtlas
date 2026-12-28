@@ -22,8 +22,6 @@ from worldatlas.geodesy.wgs84 import (
 )
 from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
 
-_SHORE_LOOKUP_ALLOWANCE_METRES = 0.01
-_MEASURED_BOUND_ALLOWANCE_METRES = 0.000001
 _SHORE_SEARCH_BATCH_CELLS = 4096
 
 # Only the amount of pruning depends on tile size. Two degrees keeps the
@@ -166,50 +164,58 @@ def bound_nearest_shore_distances(
     """
     query_count = len(points)
     tiles = _tile_ids(longitudes, latitudes)
-    estimates = np.array(
-        [indexes[owner][0]["tile_chords"][tiles] for owner in owner_entity_ids]
-    )
     if upper_limit is None:
         # The closest occupied tile supplies a bound on the nearest chord.
-        upper_limit = estimates.min(axis=0) + _TILE_ERROR
+        nearest_tile = np.full(query_count, np.inf)
+        for owner in owner_entity_ids:
+            np.minimum(
+                nearest_tile, indexes[owner][0]["tile_chords"][tiles], out=nearest_tile
+            )
+        upper_limit = nearest_tile + _TILE_ERROR
 
-    # The tree accepts one cutoff per batch. A skipped owner or missed
-    # lookup is at least this far from the query even in a straight line.
-    search_limit = float(np.max(upper_limit)) + _SHORE_LOOKUP_ALLOWANCE_METRES
+    # Keep missed lookups beyond every query's cutoff. Search one rounding
+    # margin farther so the recorded distance is a safe lower bound on a miss.
+    search_limit = float(np.max(upper_limit)) + DISTANCE_BOUND_ROUNDING_METRES
     expanded_limit = search_limit + DISTANCE_BOUND_ROUNDING_METRES
     lower_bounds = np.full((query_count, len(owner_entity_ids)), search_limit)
-    target_longitudes = np.empty_like(lower_bounds)
-    target_latitudes = np.empty_like(lower_bounds)
+    best = np.full(query_count, np.inf)
+    candidate_columns = np.zeros(query_count, dtype=np.intp)
+    target_longitudes = np.empty(query_count)
+    target_latitudes = np.empty(query_count)
     for column, owner in enumerate(owner_entity_ids):
-        queries = np.flatnonzero(estimates[column] <= expanded_limit + _TILE_ERROR)
+        coordinates, tree = indexes[owner]
+        estimates = coordinates["tile_chords"][tiles]
+        queries = np.flatnonzero(estimates <= expanded_limit + _TILE_ERROR)
         if not len(queries):
             continue
-        coordinates, tree = indexes[owner]
         chords, cells = tree.query(
             points[queries], k=1, workers=1, distance_upper_bound=expanded_limit
         )
         found = np.isfinite(chords)
-        found_targets = queries[found], column
-        lower_bounds[found_targets] = np.maximum(
-            0, chords[found] - DISTANCE_BOUND_ROUNDING_METRES
-        )
-        target_longitudes[found_targets] = coordinates["longitudes"][cells[found]]
-        target_latitudes[found_targets] = coordinates["latitudes"][cells[found]]
+        queries = queries[found]
+        bounds = np.maximum(0, chords[found] - DISTANCE_BOUND_ROUNDING_METRES)
+        lower_bounds[queries, column] = bounds
 
-    candidate_columns = np.argmin(lower_bounds, axis=1)
-    query_indices = np.arange(query_count)
-    active = lower_bounds[query_indices, candidate_columns] <= upper_limit
+        # Only the leading candidate needs a surface distance for each query.
+        closer = bounds < best[queries]
+        improved = queries[closer]
+        targets = cells[found][closer]
+        best[improved] = bounds[closer]
+        candidate_columns[improved] = column
+        target_longitudes[improved] = coordinates["longitudes"][targets]
+        target_latitudes[improved] = coordinates["latitudes"][targets]
+
+    active = best <= upper_limit
     upper_bounds = np.full(query_count, np.inf)
     if np.any(active):
-        targets = (query_indices[active], candidate_columns[active])
         upper_bounds[active] = (
             geodesic_distances(
                 longitudes[active],
                 latitudes[active],
-                target_longitudes[targets],
-                target_latitudes[targets],
+                target_longitudes[active],
+                target_latitudes[active],
             )
-            + _MEASURED_BOUND_ALLOWANCE_METRES
+            + DISTANCE_BOUND_ROUNDING_METRES
         )
     return ShoreDistanceBounds(lower_bounds, candidate_columns, upper_bounds)
 
@@ -319,8 +325,8 @@ def measure_nearest_shore_distances(
 
 
 def assign_points_to_nearest_shore(
-    latitudes: np.ndarray,
     longitudes: np.ndarray,
+    latitudes: np.ndarray,
     indexes: ShoreIndexes,
     *,
     band: float | None = None,
@@ -328,8 +334,8 @@ def assign_points_to_nearest_shore(
     """Choose the nearest eligible shore owner for each query point.
 
     Args:
-        latitudes: Nonempty one-dimensional array of cell-center latitudes in degrees.
-        longitudes: Matching array of cell-center longitudes in degrees.
+        longitudes: Nonempty one-dimensional array of cell-center longitudes in degrees.
+        latitudes: Matching array of cell-center latitudes in degrees.
         indexes: Complete shore indexes for the competing entity IDs.
         band: Optional maximum distance to shore in metres, validated by the rule.
 
@@ -362,14 +368,10 @@ def assign_points_to_nearest_shore(
     if not len(pending):
         return owners
 
-    # The starting candidate always passes the search limit. Its lower bound
-    # is at most its upper bound, and a pending cell's lowest bound is within
-    # the coastal cutoff when there is one.
-    search_limits = bounds.upper_bounds[pending] + _MEASURED_BOUND_ALLOWANCE_METRES
+    # Both distance bounds already include the rounding margin.
+    search_limits = bounds.upper_bounds[pending]
     if band is not None:
-        search_limits = np.minimum(
-            search_limits, band + _MEASURED_BOUND_ALLOWANCE_METRES
-        )
+        search_limits = np.minimum(search_limits, band)
     exact_distances = np.full((len(pending), len(owner_entity_ids)), np.inf)
     for owner_column, entity_id in enumerate(owner_entity_ids):
         relevant = bounds.lower_bounds[pending, owner_column] <= search_limits

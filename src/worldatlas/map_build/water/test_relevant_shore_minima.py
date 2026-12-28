@@ -101,7 +101,7 @@ class RelevantMinimaTest(unittest.TestCase):
                 reference = expected.copy()
                 if band is not None:
                     reference[minimum > band] = 0
-                result = s.assign_points_to_nearest_shore(query_lat, query_lon, indexes, band=band)
+                result = s.assign_points_to_nearest_shore(query_lon, query_lat, indexes, band=band)
                 np.testing.assert_array_equal(result, reference)
 
 

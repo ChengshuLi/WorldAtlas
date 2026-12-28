@@ -105,18 +105,16 @@ class RectangleNearest(unittest.TestCase):
             owners,
         )
 
-        def point(lat, lon):
-            return s.assign_points_to_nearest_shore(
-                lat, lon, indexes, band=100000.0
-            )
-
         water = np.ones((7, 40), dtype=bool)
         actual = r.assign_water_cells_to_nearest_shore(
             water, 160, 86, GRID, indexes, band=100000.0
         )
         (yy, xx) = np.indices(water.shape)
-        expected = point(
-            (90 - (86 + yy + 0.5)).ravel(), (-180 + (160 + xx + 0.5)).ravel()
+        expected = s.assign_points_to_nearest_shore(
+            (-180 + (160 + xx + 0.5)).ravel(),
+            (90 - (86 + yy + 0.5)).ravel(),
+            indexes,
+            band=100000.0,
         ).reshape(water.shape)
         np.testing.assert_array_equal(actual, expected)
         self.assertTrue(np.any(actual == 0))
@@ -132,9 +130,6 @@ class RectangleNearest(unittest.TestCase):
             {"latitudes": lat, "longitudes": lon, "owner_entity_ids": categories},
             owners,
         )
-        point = lambda lat, lon: s.assign_points_to_nearest_shore(
-            lat, lon, indexes
-        )
         for x0, y0, nr, nc in (
             (0, 0, 5, 30),
             (350, 20, 11, 10),
@@ -146,7 +141,9 @@ class RectangleNearest(unittest.TestCase):
                 water, x0, y0, GRID, indexes, block=8
             )
             (yy, xx) = np.nonzero(water)
-            expected = point(90 - (y0 + yy + 0.5), -180 + (x0 + xx + 0.5))
+            expected = s.assign_points_to_nearest_shore(
+                -180 + (x0 + xx + 0.5), 90 - (y0 + yy + 0.5), indexes
+            )
             np.testing.assert_array_equal(actual[water], expected)
             self.assertTrue(np.all(actual[~water] == 0))
 
@@ -163,8 +160,8 @@ class RectangleNearest(unittest.TestCase):
         )
         yy, xx = np.indices(water.shape)
         expected = s.assign_points_to_nearest_shore(
-            (90 - (87 + yy + 0.5)).ravel(),
             (-180 + (177 + xx + 0.5)).ravel(),
+            (90 - (87 + yy + 0.5)).ravel(),
             indexes, band=100000.0,
         ).reshape(water.shape)
         np.testing.assert_array_equal(actual, expected)
