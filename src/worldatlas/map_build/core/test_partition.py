@@ -217,6 +217,25 @@ class ExactCrossings(unittest.TestCase):
             all(x in (0, 23) for xs in forward.vertical.values() for x in xs)
         )
 
+    def test_dateline_excursion_cannot_bypass_a_branch_on_the_other_side(self):
+        # A boundary crosses the date line twice. A branch at 120°W
+        # separates the north and south parts of the eastern side.
+        boundary = [(75, 90), (75, 45), (-120, 45), (-120, -45), (75, -45), (75, -90)]
+        branch = [(-120, 0), (-30, 0)]
+        cuts = geographic_cuts(
+            [dict(type="LineString", coordinates=line) for line in (boundary, branch)],
+            self.grid,
+        )
+        with tempfile.TemporaryDirectory() as temp:
+            _, owners = divide_regions(
+                lambda _: [(0, 10), (15, 24)],
+                self.grid,
+                cuts,
+                [(1, 8, 4), (2, 8, 8), (3, 2, 6)],
+                Path(temp) / "division",
+            )
+        self.assertCountEqual(owners.values(), [1, 2, 3])
+
     def test_boundary_can_make_more_than_one_turn_around_the_globe(self):
         line = [
             (-170, 85),

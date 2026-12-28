@@ -523,11 +523,13 @@ def _extend_past_corridor(
 
 def _boundary_corridor_faces(
     paths: Iterable[Sequence[tuple[Fraction, Fraction]]],
+    grid: Grid,
 ) -> list[Polygon]:
     """Build the continuous faces near the boundary lines.
 
     Args:
         paths: Lines in grid coordinates, with consecutive duplicates removed.
+        grid: The map whose cells can be reconnected.
 
     Returns:
         Shapely polygons inside the corridor on each side of the source lines.
@@ -557,6 +559,10 @@ def _boundary_corridor_faces(
             points[-1], points[-1] - points[-2], corridor, ray_length
         )
         extended.append(LineString([first, *points, last]))
+    # A translated path can continue beyond the date line without the
+    # branches that meet it on the opposite side. Only reconnect runs
+    # inside the map. The row scan already handles neighbours across it.
+    corridor = corridor.intersection(box(0, 0, grid.width, grid.height))
     network = union_all([corridor.boundary, *extended])
     return [
         face
@@ -603,7 +609,7 @@ def _face_rows(face: Polygon, row_index: RowRunIndex) -> Iterator[tuple[int, int
 def reconnect_runs_within_faces(
     path: Path,
     row_index: RowRunIndex,
-    paths: Iterable[Sequence[tuple[Fraction, Fraction]]],
+    faces: Iterable[Polygon],
     dsu: RunComponents,
     uncut: RunComponents,
 ) -> None:
@@ -616,11 +622,10 @@ def reconnect_runs_within_faces(
     Args:
         path: Binary file of (first_column, end_column, node_id) records.
         row_index: Window of offsets into the run records.
-        paths: Boundary paths in grid coordinates.
+        faces: Connected polygons within the map in grid coordinates.
         dsu: Sets of connected runs to update.
         uncut: Sets of connected scope runs before applying the boundary.
     """
-    faces = _boundary_corridor_faces(paths)
     with open_mapped_array(path, "<u4") as node_values:
         nodes = node_values.reshape(-1, 3)
         for face in faces:
@@ -733,8 +738,9 @@ def divide_regions(
     row_index = RowRunIndex(rows.start, np.asarray(offsets, dtype=np.uint64)).trimmed()
     # Join pieces in the same geometric face before checking its labels.
     if len(distinct) > 1 and uncut is not None:
+        faces = _boundary_corridor_faces(cuts.paths, grid)
         reconnect_runs_within_faces(
-            directory / "nodes.u32le", row_index, cuts.paths, dsu, uncut
+            directory / "nodes.u32le", row_index, faces, dsu, uncut
         )
     roots = np.fromiter((dsu.find(int(root)) for root in distinct), dtype=np.uint32)[
         inverse
