@@ -1,6 +1,7 @@
 """Read selected vector features from pinned provider files."""
 
 import json
+import re
 import time
 from collections.abc import Iterable, Set
 from pathlib import Path
@@ -19,7 +20,7 @@ from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.shared.recipe_types import SourceId
+from worldatlas.source_imports.shared.recipe_types import SourceId, integer_id_pattern
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.sources import acquire_sources, gdal_dataset_path
 from worldatlas.source_imports.shared.storage import (
@@ -32,6 +33,8 @@ from worldatlas.source_imports.shared.storage import (
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
 from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
 from worldatlas.source_imports.vector.s130 import read_s130_geometries
+
+_NATIVE_FID = re.compile(integer_id_pattern(signed=True))
 
 
 class PolygonInteriorPoint(TypedDict, closed=True):
@@ -344,6 +347,8 @@ def _read_gdal_geometries(
     if source_layer is None:
         raise ValueError("selected vector layer is missing")
     if id_field == "@fid":
+        if not all(map(_NATIVE_FID.fullmatch, provider_ids)):
+            raise ValueError("@fid requires an integer in canonical decimal form")
         fids = {key: int(key) for key in provider_ids}
     else:
         if source_layer.GetLayerDefn().GetFieldIndex(id_field) < 0:

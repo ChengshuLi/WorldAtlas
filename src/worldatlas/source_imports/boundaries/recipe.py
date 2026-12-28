@@ -8,7 +8,10 @@ from typing_extensions import TypedDict
 from worldatlas.geodesy.geojson import Position
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import GridReference, SourcePoint
-from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat
+from worldatlas.source_imports.shared.recipe_types import (
+    PositiveFiniteFloat,
+    integer_id_pattern,
+)
 
 
 class DivideCorner(TypedDict, closed=True):
@@ -35,8 +38,7 @@ class DivideSection(TypedDict, closed=True):
     reviewed_forks: NotRequired[list[int | NonEmptyText]]
 
 
-# Require one spelling per group so "03" and "3" cannot overwrite each other.
-GroupKey = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)$")]
+GroupKey = Annotated[str, Field(pattern=integer_id_pattern(signed=False))]
 GroupId = NonNegativeInt | GroupKey
 
 

@@ -384,6 +384,27 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "distinct"):
             read_features(path, id_field="provider_id", selections=[selection])
 
+    def test_native_ids_cannot_alias_one_polygon_but_text_ids_remain_distinct(self):
+        features = [
+            dict(type="Feature", id=i, properties={"code": code},
+                 geometry=box(i, 0, i + 1, 1).__geo_interface__)
+            for i, code in enumerate(("1", "01"), start=1)
+        ]
+        self.path.write_text(json.dumps(dict(type="FeatureCollection", features=features)))
+
+        def label(field, ids):
+            selection = dict(feature_id="combined", interior_point_of=ids)
+            return read_features(self.path, id_field=field, selections=[selection])[0]["geometry"]
+
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            label("@fid", [1, "1"])
+        for alias in ("01", "+1", "0_1", "-0", "-01", "1\n"):
+            with self.subTest(alias=alias), self.assertRaisesRegex(ValueError, "@fid"):
+                label("@fid", [1, alias])
+        expected = {"type": "Point", "coordinates": [2, 0.5]}
+        self.assertEqual(label("@fid", [1, "2"]), expected)
+        self.assertEqual(label("code", ["1", "01"]), expected)
+
     def test_land_between_water_features(self):
         water = box(0, 0, 12, 12).difference(box(2, 2, 10, 10))
         path = self.write_geoparquet(
@@ -567,6 +588,7 @@ class VectorTests(unittest.TestCase):
         layer = source.CreateLayer("points", crs, ogr.wkbPoint)
         layer.CreateField(ogr.FieldDefn("provider_id", ogr.OFTString))
         feature = ogr.Feature(layer.GetLayerDefn())
+        feature.SetFID(-2)
         feature.SetField("provider_id", "a")
         geometry = ogr.Geometry(ogr.wkbPoint)
         geometry.AddPoint_2D(1113194.9079327357, 0)
@@ -579,6 +601,11 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "selected vector layer is missing"):
             read_features(path, layer="absent", **self.recipe)
         result = read_features(path, layer="points", **self.recipe)[0]
+        # GeoPackage allows negative native feature IDs.
+        self.assertEqual(read_features(
+            path, layer="points", id_field="@fid",
+            selections=[dict(feature_id="selected", source_feature_id=-2)],
+        ), [result])
         self.assertAlmostEqual(result["geometry"]["coordinates"][0], 10)
         self.assertAlmostEqual(result["geometry"]["coordinates"][1], 0)
 
