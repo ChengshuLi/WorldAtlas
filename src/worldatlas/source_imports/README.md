@@ -41,7 +41,7 @@ WHERE f.id = 'FEATURE_ID';
 
 ### Changing an existing construction
 
-Before editing a recipe, check which parents use **any** of its outputs on the branch. A single construction can supply a basin to several divisions or a point used both as a label and as a distance reference.
+Before changing an existing recipe’s outputs, check which parents use them on the branch. Reimporting updates those features in place. This query includes both rule features and target labels.
 
 ```sql
 WITH uses AS (
@@ -58,7 +58,7 @@ WHERE f.construction_id = 'CONSTRUCTION_ID'
 ORDER BY r.parent_id, r.id, f.id;
 ```
 
-For a local alternative, give the new construction and its outputs [distinct IDs](../../../database/README.md#naming-geography-records) and change only the intended links. Coordinate shared corrections with Main across affected branches.
+If other parents need to keep the original, give the alternative [distinct IDs](../../../database/README.md#naming-geography-records) and change only the intended links. Coordinate shared corrections with Main.
 
 After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. Compare the saved geometry and section measurements with the previous outputs before rebuilding dependent divisions.
 
