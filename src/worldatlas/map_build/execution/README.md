@@ -14,6 +14,8 @@ Press Ctrl+C to stop a build. Choose the command based on what you want to prese
 
 Keep the original configuration path and contents, output path and input cache. A full build restores its selection and options from `input-selection.json` and `run-identity.json`. When resuming, omit the [options that would override them](../README.md#use). A standalone physical build needs `run-request.json`. If setup stopped before saving these inputs, start in a new output directory. Use the original code for older checkpoint formats.
 
+Resume with the same GDAL release as every attempt that supplied completed tasks. Setup checks each contributing attempt’s `producer.json` before reusing its checkpoints. To switch GDAL releases, start a new run.
+
 If a file selected for [reuse](../README.md#use) is missing or fails verification, the builder stops with an error.
 
 ## How it works

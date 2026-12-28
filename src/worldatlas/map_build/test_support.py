@@ -12,7 +12,6 @@ from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.execution.runtime import (
     RunLock,
     open_run_attempt,
-    save_attempt_code_snapshot,
 )
 from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
@@ -96,10 +95,8 @@ def open_prepared_pipeline(runner):
         ) as attempt:
             runner.attempt = attempt
             with attempt.timing.stage("setup"):
-                save_attempt_code_snapshot(attempt.directory)
+                attempt.prepare()
                 runner._prepare_build_inputs(config_bytes, saved_identity)
-                for receipt in attempt.completed_checkpoints:
-                    attempt.checkpoints.verify_checkpoint_files(receipt)
             yield
 
 

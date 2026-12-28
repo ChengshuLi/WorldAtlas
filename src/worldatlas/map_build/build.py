@@ -29,7 +29,6 @@ from worldatlas.map_build.execution.runtime import (
     RunLock,
     open_run_attempt,
     prepare_run_directory,
-    save_attempt_code_snapshot,
     save_or_verify_settings,
 )
 from worldatlas.map_build.execution.timing import TIMING_LOG
@@ -579,10 +578,8 @@ class Pipeline:
         try:
             with cancellation_context(self.cancelled):
                 with timing.stage("setup"):
-                    save_attempt_code_snapshot(attempt.directory)
+                    attempt.prepare()
                     self._prepare_build_inputs(config_bytes, saved_identity)
-                    for receipt in attempt.completed_checkpoints:
-                        attempt.checkpoints.verify_checkpoint_files(receipt)
                 with timing.stage("physical"):
                     physical = self.physical()
                     physical_inputs = files.layer(physical)

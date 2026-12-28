@@ -376,7 +376,7 @@ b.run(sys.argv[1], sys.argv[2])
         self.assertNotIn('gdal', json.loads((out / 'land/report.json').read_bytes()))
         shard = json.loads((shard_path.parent / 'report.json').read_bytes())
         self.assertNotIn('runtime', shard)
-        self.assertTrue(shard['gdal_kernel']['gdal'])
+        self.assertNotIn('gdal', shard['gdal_kernel'])
         second_attempt, = set((out / 'attempts').iterdir()) - {first_attempt}
         archived = []
         for attempt in (first_attempt, second_attempt):
@@ -414,6 +414,18 @@ b.run(sys.argv[1], sys.argv[2])
                     path.write_bytes(content)
         resumed = b.run(self.config, out, resume=True)
         self.assertEqual(resumed['physical_output_sha256'], original['physical_output_sha256'])
+
+    def test_changed_gdal_stops_resume_even_with_all_water_shards_complete(self):
+        out = self.root / 'changed-gdal'
+        self.interrupt_before_union(out)
+        changed = dict(runtime_identity(), gdal='other-release')
+        with (
+            mock.patch.object(runtime, 'runtime_identity', return_value=changed),
+            self.assertRaisesRegex(ValueError, 'current GDAL is other-release'),
+        ):
+            b.run(self.config, out, resume=True)
+        self.assertFalse((out / 'union').exists())
+        self.assertEqual(b.run(self.config, out, resume=True)['status'], 'candidate-only')
 
     def test_resume_rejects_shards_from_different_rasterizer_versions(self):
         first = self.raw / 'water.parquet'

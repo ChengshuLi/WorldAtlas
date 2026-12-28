@@ -672,6 +672,36 @@ class RunAttempt(NamedTuple):
     run_lock: RunLock
     completed_checkpoints: list[TaskReceipt]
 
+    def prepare(self) -> None:
+        """Record this attempt and verify completed work before resuming.
+
+        Raises:
+            ValueError: A checkpoint used another GDAL release or its files changed.
+        """
+        source_archive = self.directory / "source-code.json.gz"
+        write_source(source_archive, capture_source(PACKAGE_ROOT))
+        producer: BuildProducer = {
+            "repository": repository_identity(PACKAGE_ROOT),
+            "runtime": runtime_identity(),
+            "scripts_root": str(PACKAGE_ROOT),
+            "source_archive": pin_file(source_archive),
+        }
+        write_json(self.directory / "producer.json", producer)
+
+        # Only attempts that contributed completed tasks constrain a resume.
+        current = producer["runtime"]["gdal"]
+        for attempt in sorted({r["attempt"] for r in self.completed_checkpoints}):
+            path = self.directory.parent / attempt / "producer.json"
+            previous: BuildProducer = read_json(path)
+            required = previous["runtime"]["gdal"]
+            if required != current:
+                raise ValueError(
+                    f"attempt {attempt} used GDAL {required}, current GDAL is {current}. "
+                    f"Resume with GDAL {required} or start a new run."
+                )
+        for receipt in self.completed_checkpoints:
+            self.checkpoints.verify_checkpoint_files(receipt)
+
 
 @contextmanager
 def open_run_attempt(
@@ -705,20 +735,3 @@ def open_run_attempt(
     finally:
         with suppress(FileNotFoundError):
             shutil.rmtree(checkpoints.source_checks)
-
-
-def save_attempt_code_snapshot(attempt_directory: Path) -> None:
-    """Save the code snapshot and runtime information for one build attempt.
-
-    Args:
-        attempt_directory: Directory for this attempt's code and producer record.
-    """
-    source_archive = attempt_directory / "source-code.json.gz"
-    write_source(source_archive, capture_source(PACKAGE_ROOT))
-    producer: BuildProducer = {
-        "repository": repository_identity(PACKAGE_ROOT),
-        "runtime": runtime_identity(),
-        "scripts_root": str(PACKAGE_ROOT),
-        "source_archive": pin_file(source_archive),
-    }
-    write_json(attempt_directory / "producer.json", producer)

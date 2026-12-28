@@ -77,6 +77,21 @@ class ExecutorResumeTests(unittest.TestCase):
         self.assertEqual(event["event"], "failed")
         self.assertEqual(event["attempt"], attempt.name)
 
+    def test_resume_checks_gdal_before_running_any_stage(self):
+        first = self.runner()
+        with open_prepared_pipeline(first):
+            self.execute(first)
+        changed = dict(runtime_identity(), gdal="other-release")
+        resumed = self.runner(resume=True)
+        with (
+            patch.object(runtime, "runtime_identity", return_value=changed),
+            patch.object(resumed, "physical") as physical,
+            self.assertRaisesRegex(ValueError, "current GDAL is other-release"),
+        ):
+            resumed.run()
+        physical.assert_not_called()
+        self.assert_setup_failed(resumed.attempt.directory)
+
     def test_changed_input_pin_fails_before_reuse(self):
         first = self.runner()
         with open_prepared_pipeline(first):
