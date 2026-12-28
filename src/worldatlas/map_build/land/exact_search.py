@@ -13,7 +13,7 @@ from worldatlas.map_build.core.distances import (
     wrapped_column_gap,
 )
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.tiles import tile_centers_and_radii
+from worldatlas.map_build.core.tiles import expand_index_ranges, tile_centers_and_radii
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.land.reference_index import ShoreReferenceIndex
 
@@ -105,11 +105,11 @@ class ShoreSearch:
         _, nearest = self.tree.query(centers)
         owners = self.samples[nearest, 3].astype(np.uint32)
         limits = self._sample_distances(rows, columns, columns + 1, nearest)
-        pending = np.zeros(len(rows), dtype=bool)
+        needs_exact_search = np.zeros(len(rows), dtype=bool)
         for query, tile in self._neighbors(centers, radii, limits):
             rival = self.mixed[tile] | (self.samples[tile, 3] != owners[query])
-            pending[query[rival]] = True
-        return owners, limits, pending
+            needs_exact_search[query[rival]] = True
+        return owners, limits, needs_exact_search
 
     def _sample_distances(
         self, rows: np.ndarray, left: np.ndarray, right: np.ndarray, tiles: np.ndarray
@@ -148,14 +148,39 @@ class ShoreSearch:
         _, nearest = self.tree.query(self._run_centers(rows, left, right))
         return self._sample_distances(rows, left, right, nearest)
 
+    def _candidate_run_pairs(
+        self, rows: np.ndarray, left: np.ndarray, right: np.ndarray, limits: np.ndarray
+    ) -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        """Expand nearby tiles into batches of candidate shore runs.
+
+        Args:
+            rows: Query map rows.
+            left: Inclusive first columns.
+            right: Exclusive end columns.
+            limits: Upper distance bound in metres for each query run.
+
+        Yields:
+            Matching query and reference run indices.
+        """
+        centers = self._run_centers(rows, left, right)
+        radii = (right - left - 1) * (MAX_RADIUS * np.deg2rad(self.grid.step) / 2)
+        for query, tiles in self._neighbors(centers, radii, limits):
+            for first in range(0, len(tiles), 2048):
+                check_cancelled()
+                batch = slice(first, first + 2048)
+                selected = tiles[batch]
+                yield expand_index_ranges(
+                    query[batch], self.offsets[selected], self.offsets[selected + 1]
+                )
+
     def compare_runs(
         self,
         rows: np.ndarray,
         left: np.ndarray,
         right: np.ndarray,
-        positions: np.ndarray,
-        limits: np.ndarray,
-        best: np.ndarray,
+        component_positions: np.ndarray,
+        upper_bounds: np.ndarray,
+        best_distances: np.ndarray,
         winners: np.ndarray,
     ) -> None:
         """Update the best measured owner across all competitive run pairs.
@@ -164,37 +189,29 @@ class ShoreSearch:
             rows: Query map rows.
             left: Inclusive first columns.
             right: Exclusive end columns.
-            positions: Component position for each query run.
-            limits: Previously measured upper bounds per component in metres.
-            best: Best exact distances so far in metres, updated in place.
+            component_positions: Component position for each query run.
+            upper_bounds: Previously measured upper bounds per component in metres.
+            best_distances: Best exact distances in metres, updated in place.
             winners: Corresponding owner IDs, updated in place.
         """
-        centers = self._run_centers(rows, left, right)
-        radii = (right - left - 1) * (MAX_RADIUS * np.deg2rad(self.grid.step) / 2)
-        for query, tiles in self._neighbors(centers, radii, limits[positions]):
-            for first in range(0, len(tiles), 2048):
-                check_cancelled()
-                batch = slice(first, first + 2048)
-                selected = tiles[batch]
-                counts = self.offsets[selected + 1] - self.offsets[selected]
-                # Expand each tile to its contiguous slice of reference runs.
-                q = np.repeat(query[batch], counts)
-                starts = self.offsets[selected] - np.cumsum(counts) + counts
-                ref = np.arange(len(q)) + np.repeat(starts, counts)
-                component = positions[q]
-                keep, distances = measure_run_pairs(
-                    self.grid,
-                    rows[q],
-                    left[q],
-                    right[q],
-                    self.runs[ref],
-                    np.minimum(limits[component], best[component]),
-                )
-                ids = component[keep]
-                owners = self.runs[ref[keep], 3]
-                # Clear the old winner only for a strict improvement. Reduce
-                # ties across the entire batch, including the previous winner.
-                winners[ids[distances < best[ids]]] = np.iinfo(np.uint32).max
-                np.minimum.at(best, ids, distances)
-                tied = distances == best[ids]
-                np.minimum.at(winners, ids[tied], owners[tied])
+        for query, reference in self._candidate_run_pairs(
+            rows, left, right, upper_bounds[component_positions]
+        ):
+            components = component_positions[query]
+            keep, distances = measure_run_pairs(
+                self.grid,
+                rows[query],
+                left[query],
+                right[query],
+                self.runs[reference],
+                np.minimum(upper_bounds[components], best_distances[components]),
+            )
+            matched = components[keep]
+            owners = self.runs[reference[keep], 3]
+            # Clear the old winner only for a strict improvement. Reduce
+            # ties across the entire batch, including the previous winner.
+            improved = distances < best_distances[matched]
+            winners[matched[improved]] = np.iinfo(np.uint32).max
+            np.minimum.at(best_distances, matched, distances)
+            tied = distances == best_distances[matched]
+            np.minimum.at(winners, matched[tied], owners[tied])

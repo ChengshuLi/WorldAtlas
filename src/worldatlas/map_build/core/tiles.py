@@ -60,6 +60,28 @@ def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
         yield int(keys[indices[0]]), indices
 
 
+def expand_index_ranges(
+    labels: np.ndarray, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pair each label with every index in its range.
+
+    Args:
+        labels: One source index per range, in output order.
+        starts: Inclusive start indices.
+        ends: Exclusive end indices.
+
+    Returns:
+        Repeated labels and matching indices. For example, ranges [5, 7)
+        and [2, 3) with labels [8, 4] produce [8, 8, 4] and [5, 6, 2].
+    """
+    counts = np.subtract(ends, starts, dtype=np.intp)
+    sources = np.repeat(labels, counts)
+    # Shift each range's end from its position in the flat output back to
+    # its original index. The same shift applies to every index in the range.
+    shifts = np.subtract(ends, np.cumsum(counts), dtype=np.intp)
+    return sources, np.arange(len(sources)) + np.repeat(shifts, counts)
+
+
 class TileRunPieces(NamedTuple):
     """Give each clipped piece's source run, tile column, and column range."""
 
@@ -84,17 +106,8 @@ def split_runs_into_tile_columns(
         tile width of 100, [95, 105) yields [95, 100) in tile column 0 and
         [100, 105) in tile column 1. Both pieces have the same source index.
     """
-    first_tiles, last_tiles = left // tile_cells, (right - 1) // tile_cells
-    pieces_per_run = (last_tiles - first_tiles + 1).astype(np.int64)
-    source_run_indices = np.repeat(np.arange(len(left)), pieces_per_run)
-    # If the two runs have [2, 1] pieces, their first pieces are at indices
-    # 0 and 2. Repeating those offsets gives [0, 0, 2]. Subtracting from
-    # [0, 1, 2] gives the piece numbers within each run, [0, 1, 0].
-    offsets = np.repeat(np.cumsum(pieces_per_run) - pieces_per_run, pieces_per_run)
-    tile_columns = (
-        np.repeat(first_tiles, pieces_per_run)
-        + np.arange(len(source_run_indices))
-        - offsets
+    source_run_indices, tile_columns = expand_index_ranges(
+        np.arange(len(left)), left // tile_cells, (right - 1) // tile_cells + 1
     )
     starts = np.maximum(left[source_run_indices], tile_columns * tile_cells)
     ends = np.minimum(right[source_run_indices], (tile_columns + 1) * tile_cells)

@@ -8,12 +8,23 @@ import numpy as np
 from worldatlas.geodesy.wgs84 import geodesic_distances
 from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.tiles import (
+    expand_index_ranges,
     group_tile_indices,
     tile_centers_and_radii,
 )
 
 
 class GridTests(unittest.TestCase):
+    def test_expand_ranges_preserves_repeated_queries_and_tile_order(self):
+        labels, indices = expand_index_ranges(
+            np.array([8, 8, 4]),
+            np.array([5, 0, 5], dtype=np.uint64),
+            np.array([7, 1, 7], dtype=np.uint64),
+        )
+        self.assertEqual(labels.tolist(), [8, 8, 8, 4, 4])
+        self.assertEqual(indices.dtype, np.intp)
+        self.assertEqual(indices.tolist(), [5, 6, 0, 5, 6])
+
     def test_tile_groups_preserve_record_order_and_skip_empty_tiles(self):
         self.assertEqual(list(group_tile_indices(np.array([], dtype=int))), [])
         keys = np.array([5, 1, 5, 3, 1])
