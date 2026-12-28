@@ -5,7 +5,6 @@ link the records that hold the polygons for one area.
 """
 
 import math
-import time
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
@@ -22,12 +21,10 @@ from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.sources import acquire_sources
 from worldatlas.source_imports.shared.storage import (
     Feature,
     FeatureResult,
-    feature_result,
-    save_features,
+    import_features,
 )
 
 NS = {"s130": "http://www.iho.int/S130/2.0", "gml": "http://www.opengis.net/gml/3.2"}
@@ -329,13 +326,8 @@ def s130_areas(
     Returns:
         Saved feature IDs, the local source path, and timings.
     """
-    started, timing = time.monotonic(), {}
-    (path,) = acquire_sources(runtime, [source_id], timing=timing)
-    features = read_areas(path, gml_member=gml_member, selections=selections)
-    feature_ids = save_features(runtime, features)
-    return feature_result(
-        feature_ids,
-        time.monotonic() - started,
-        source=path,
-        download_seconds=timing.get("download_seconds", 0.0),
+    return import_features(
+        runtime,
+        source_id,
+        lambda path: read_areas(path, gml_member=gml_member, selections=selections),
     )

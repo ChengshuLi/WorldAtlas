@@ -1,6 +1,7 @@
 """Validate and save constructed features in Neon."""
 
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import NotRequired, TypedDict
 
@@ -10,7 +11,9 @@ from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import is_nonblank
 from worldatlas.source_imports.boundaries.sections import SectionBreaks
+from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
+from worldatlas.source_imports.shared.sources import acquire_sources
 
 
 class Feature(TypedDict):
@@ -43,6 +46,31 @@ class LineResult(TypedDict):
     vertices: int
 
 
+def validate_features(features: Sequence[Feature]) -> list[str]:
+    """Check the final batch before preview or storage.
+
+    Args:
+        features: Constructed features in WGS84 GeoJSON.
+
+    Returns:
+        Feature IDs in input order.
+
+    Raises:
+        ValueError: The batch is empty, IDs are blank or repeated, or a
+            geometry is invalid.
+    """
+    identifiers = [feature["feature_id"] for feature in features]
+    if (
+        not identifiers
+        or any(not is_nonblank(ident) for ident in identifiers)
+        or len(set(identifiers)) != len(identifiers)
+    ):
+        raise ValueError("feature IDs must be nonempty and unique")
+    for feature in features:
+        validate_geometry(feature["geometry"])
+    return identifiers
+
+
 def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
     """Save one construction batch while its recipe is locked for reading.
 
@@ -61,22 +89,14 @@ def save_features(runtime: Runtime, features: Sequence[Feature]) -> list[str]:
         ValueError: The recipe changed, the batch is invalid, or a feature
             ID already belongs to another construction.
     """
-    identifiers = [feature["feature_id"] for feature in features]
-    if (
-        not identifiers
-        or any(not is_nonblank(ident) for ident in identifiers)
-        or len(set(identifiers)) != len(identifiers)
-    ):
-        raise ValueError("feature IDs must be nonempty and unique")
+    identifiers = validate_features(features)
     records = []
     for feature in features:
-        geometry = feature["geometry"]
-        validate_geometry(geometry)
         breaks = feature.get("section_breaks")
         records.append(
             (
                 feature["feature_id"],
-                Jsonb(dict(geometry)),
+                Jsonb(dict(feature["geometry"])),
                 runtime.recipe_id,
                 Jsonb(breaks) if breaks is not None else None,
             )
@@ -133,3 +153,27 @@ def feature_result(
     if source is not None:
         result["source"] = str(source)
     return result
+
+
+def import_features(
+    runtime: Runtime, source_id: SourceId, read: Callable[[Path], list[Feature]]
+) -> FeatureResult:
+    """Import a batch from one verified file and report transfer and processing time.
+
+    Args:
+        runtime: Import resources and saved recipe snapshot.
+        source_id: Catalog ID of the file to acquire.
+        read: Construct features from the local file using the recipe's selections.
+
+    Returns:
+        Saved feature IDs, the local source path, and timings.
+    """
+    started, timing = time.monotonic(), {}
+    (path,) = acquire_sources(runtime, [source_id], timing=timing)
+    feature_ids = save_features(runtime, read(path))
+    return feature_result(
+        feature_ids,
+        time.monotonic() - started,
+        source=path,
+        download_seconds=timing.get("download_seconds", 0.0),
+    )

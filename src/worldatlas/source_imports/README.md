@@ -39,7 +39,7 @@ JOIN atlas.construction_records AS c ON c.id = f.construction_id
 WHERE f.id = 'FEATURE_ID';
 ```
 
-After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) validates and saves the batch in one transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
+After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
 
 ## How it works
 

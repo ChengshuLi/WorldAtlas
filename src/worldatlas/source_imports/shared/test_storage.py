@@ -15,6 +15,7 @@ from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import save_features
 from worldatlas.source_imports.run_import import run_import
+from worldatlas.source_imports.vector.features import read_features
 
 
 @unittest.skipUnless(
@@ -89,6 +90,26 @@ class StorageTests(unittest.TestCase):
             ("shore", {"type": "Point", "coordinates": [21, 11]}, "__features"),
             ("town", {"type": "Point", "coordinates": [20, 10]}, "__features"),
         ])
+
+    def test_invalid_unmodified_polygon_fails_preview_and_import(self):
+        self.build()
+        before = self.rows()
+        document = json.loads(self.raw)
+        document["features"][0]["geometry"] = {
+            "type": "Polygon",
+            "coordinates": [[[0, 0], [2, 2], [2, 0], [0, 2], [0, 0]]],
+        }
+        self.raw = json.dumps(document).encode()
+        path = self.work / "crossing.geojson"
+        path.write_bytes(self.raw)
+        with self.assertRaisesRegex(ValueError, "expected valid geometry"):
+            read_features(path, id_field="id", selections=self.recipe["selections"])
+        self.add_source("crossing", self.raw, path.name)
+        self.recipe["source_id"] = "crossing"
+        self.store()
+        with self.assertRaisesRegex(ValueError, "expected valid geometry"):
+            self.build()
+        self.assertEqual(self.rows(), before)
 
     def test_repeat_and_recipe_edit_preserve_links_and_other_records(self):
         self.assertEqual(self.build()["feature_ids"], ["point-a"])

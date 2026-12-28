@@ -1,7 +1,6 @@
 """Read selected vector features from pinned provider files."""
 
 import json
-import time
 from collections.abc import Iterable, Set
 from pathlib import Path
 from typing import Annotated, Any, NotRequired
@@ -21,12 +20,12 @@ from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.shared.recipe_types import FeatureIdentity, SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.sources import acquire_sources, gdal_dataset_path
+from worldatlas.source_imports.shared.sources import gdal_dataset_path
 from worldatlas.source_imports.shared.storage import (
     Feature,
     FeatureResult,
-    feature_result,
-    save_features,
+    import_features,
+    validate_features,
 )
 from worldatlas.source_imports.vector.geoparquet import read_geoparquet_geometries
 from worldatlas.source_imports.vector.osm_nodes import read_osm_nodes
@@ -400,24 +399,26 @@ def _select_geometry(
         value: Original provider geometry.
 
     Returns:
-        Validated output geometry.
+        Original geometry or the requested polygon or point.
     """
+    fill_holes = selection.get("fill_holes", False)
     if "interior_point" in selection:
-        if "polygon_containing" in selection or selection.get("fill_holes", False):
+        if "polygon_containing" in selection or fill_holes:
             raise ValueError(
                 "interior_point cannot be combined with polygon_containing or fill_holes"
             )
         return _polygon_interior_point(value, selection["interior_point"].get("part"))
+    if "polygon_containing" not in selection and not fill_holes:
+        return value
     shape = validate_geometry(value)
     # Test containment against the original holes before filling any of them.
     if "polygon_containing" in selection:
         part, shape = polygon_containing(value, shape, selection["polygon_containing"])
         value = dict(part)
-    if selection.get("fill_holes", False):
+    if fill_holes:
         if not isinstance(shape, (Polygon, MultiPolygon)):
             raise ValueError("fill_holes requires a polygon source")
-        value = json.loads(to_geojson(_fill_holes(shape)))
-        validate_geometry(value)
+        return json.loads(to_geojson(_fill_holes(shape)))
     return value
 
 
@@ -444,10 +445,33 @@ def read_features(
     Raises:
         ValueError: A dataset, selection, CRS, or geometry is invalid.
     """
-    identifiers = {item["feature_id"] for item in selections}
-    # A source record can be saved under several IDs. Each output ID is unique.
-    if not selections or len(identifiers) != len(selections):
-        raise ValueError("output feature selections must be unique")
+    features = _select_features(path, id_field, selections, member, layer)
+    validate_features(features)
+    return features
+
+
+def _select_features(
+    path: Path | str,
+    id_field: str,
+    selections: list[VectorSelection | EnclosedLandPoint],
+    member: str | None,
+    layer: str | None,
+) -> list[Feature]:
+    """Construct the batch shared by previews and imports.
+
+    Check inputs before geometry operations. The preview or save step validates
+    the final batch, including geometries passed through unchanged.
+
+    Args:
+        path: Local dataset or archive.
+        id_field: Provider ID attribute.
+        selections: Records and operations requested by the recipe.
+        member: Archive member, if specified.
+        layer: Dataset layer, if specified.
+
+    Returns:
+        Constructed features in selection order.
+    """
     source_feature_ids = (
         key
         for item in selections
@@ -486,12 +510,7 @@ def read_features(
                 if selection["expected_tags"].items() - nodes[key].tags.items():
                     raise ValueError(f"selected OSM node {key} has different tags")
             value = _select_geometry(selection, geometries[key])
-        result.append(
-            {
-                "feature_id": selection["feature_id"],
-                "geometry": value,
-            }
-        )
+        result.append({"feature_id": selection["feature_id"], "geometry": value})
     return result
 
 
@@ -517,15 +536,8 @@ def selected_vector_features(
     Returns:
         Saved feature IDs, the local source path, and timings.
     """
-    started, timing = time.monotonic(), {}
-    (path,) = acquire_sources(runtime, [source_id], timing=timing)
-    features = read_features(
-        path, id_field=id_field, selections=selections, member=member, layer=layer
-    )
-    feature_ids = save_features(runtime, features)
-    return feature_result(
-        feature_ids,
-        time.monotonic() - started,
-        source=path,
-        download_seconds=timing.get("download_seconds", 0.0),
+    return import_features(
+        runtime,
+        source_id,
+        lambda path: _select_features(path, id_field, selections, member, layer),
     )
