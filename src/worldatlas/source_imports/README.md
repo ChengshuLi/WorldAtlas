@@ -64,7 +64,7 @@ After changing a signature or nested type, [regenerate the SQL and upgrade the w
 | Method | Package | Purpose | Requires `--cache-dir` |
 | --- | --- | --- | --- |
 | `selected_vector_features` | [`vector/`](vector/README.md) | Select vector features, including OpenStreetMap nodes and [IHO S-130 sea areas](vector/README.md#iho-s-130-sea-areas). | Yes |
-| `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from mapped lines, contours, drainage divides and flow paths. | Yes |
+| `assembled_boundary` | [`boundaries/`](boundaries/README.md) | Assemble boundaries from OpenStreetMap ways and river relations, other mapped lines, contours, drainage divides and flow paths. | Yes |
 | `interpreted_geometry` | [`interpreted/`](interpreted/README.md) | Save reviewed points, figure traces and polygons without changing their vertices. | No |
 
 Tests live beside their code. `test_run_import.py` checks dispatch. The tests in `shared/` cover generated SQL and database constraints, mixed file acquisition, and atomic feature saves. `worldatlas.source_assets.test_source_assets` checks the raw-file cache. Package READMEs describe their construction tests.
