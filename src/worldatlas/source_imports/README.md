@@ -39,30 +39,9 @@ JOIN atlas.construction_records AS c ON c.id = f.construction_id
 WHERE f.id = 'FEATURE_ID';
 ```
 
-### Changing an existing construction
+For a local alternative to a shared construction, use [distinct IDs](../../../database/README.md#naming-geography-records) for the new recipe and its outputs and update only the intended rules.
 
-Before changing an existing recipe’s outputs, check which parents use them on the branch. Reimporting updates those features in place. This query includes both rule features and target labels.
-
-```sql
-WITH uses AS (
-    SELECT rule_id, feature_id FROM atlas.geographic_rule_features
-    UNION
-    SELECT rule_id, label_point_id FROM atlas.geographic_rule_targets
-    WHERE label_point_id IS NOT NULL
-)
-SELECT r.parent_id, r.id AS rule_id, f.id AS feature_id
-FROM atlas.source_features AS f
-JOIN uses AS u ON u.feature_id = f.id
-JOIN atlas.geographic_rules AS r ON r.id = u.rule_id
-WHERE f.construction_id = 'CONSTRUCTION_ID'
-ORDER BY r.parent_id, r.id, f.id;
-```
-
-If other parents need to keep the original, give the alternative [distinct IDs](../../../database/README.md#naming-geography-records) and change only the intended links. Coordinate shared corrections with Main.
-
-After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. Compare the saved geometry and section measurements with the previous outputs before rebuilding dependent divisions.
-
-The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
+After editing a recipe, rerun the same construction ID and check the feature IDs in the JSON result. The [importer](shared/storage.py) checks the output IDs and geometries before saving the batch in a single transaction. It rejects a batch if the method or arguments changed during the run or if a feature ID belongs to another construction. A failed run leaves previous geometry intact. An output omitted from a revised recipe stays in Neon until explicitly removed.
 
 ## How it works
 
