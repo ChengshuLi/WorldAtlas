@@ -27,6 +27,8 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 ### Subdivision recipe
 
+Follow the [Neon naming conventions](../database/README.md#naming-geography-records) when creating recipes, features, rules and targets.
+
 For a parent with land, use these four stages in order. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier stages. See the [build guide](../src/worldatlas/map_build/README.md#inside-one-parent-division) for execution order and the additional water rules used for World.
 
 1. **Establish regions and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.

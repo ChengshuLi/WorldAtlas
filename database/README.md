@@ -6,6 +6,22 @@ Neon stores editable geography and construction settings, raw-file identities, a
 
 Initialize an empty PostgreSQL database with `psql -X "$NEW_DATABASE_URL" -f database/schema.sql` from the repository root. The script creates the `atlas` schema and installs the available `pg_jsonschema` extension. For an existing database, follow the [upgrade instructions](#editing-and-replay).
 
+### Naming geography records
+
+Choose permanent text IDs when you first save a record, including during an experiment. Use lowercase words separated by hyphens. Name the geography and the record’s purpose. Include enough context to distinguish it across worker branches, since each table has a single ID space at integration.
+
+| Table | What the ID identifies | South Atlantic example |
+| --- | --- | --- |
+| `construction_records` | The recipe that produces one or more features | `south-atlantic-walvis-construction` |
+| `source_features` | One geometry produced by the recipe | `south-atlantic-walvis` |
+| `geographic_rules` | The division or assignment within a parent | `south-atlantic-seafloor-regions` |
+| `geographic_rule_targets` | The child within a rule, plus the place if several labels select that child | `south-atlantic-angola-seafloor-target` |
+
+- **Keep work history out of IDs.** Use pass numbers in run directories and handoffs. Omit worker names, branch names, release tags such as `v91` and `rc3`, and temporary labels such as `trial`, `pilot`, `round3` and `recheck`. Keep meaningful numbers such as `18s` for 18°S.
+- **Reuse the record for the same purpose.** Check existing IDs and [which recipe produces each feature](../src/worldatlas/source_imports/README.md#run-one-construction). Keep the ID when refining the same boundary. If two alternatives must coexist, name the geographic distinction, such as the north bank and the main channel. Never give two recipes the same output feature ID.
+
+Use the separate conventions for [dataset and raw source IDs](../src/worldatlas/source_assets/README.md#datasets-and-sources) and [geographic display names](../docs/geography.md#name-the-divisions).
+
 ### Editing and replay
 
 Use [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to add or reuse files.
