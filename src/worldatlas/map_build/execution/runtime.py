@@ -18,12 +18,7 @@ from pathlib import Path
 from stat import S_ISREG
 from typing import NamedTuple, Protocol, TypedDict, cast
 
-import numpy
 import pyarrow
-import pyproj
-import scipy
-from osgeo import gdal
-from pyproj import datadir
 
 from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
@@ -48,6 +43,7 @@ from worldatlas.shared.files import (
     write_bytes_atomic,
     write_json,
 )
+from worldatlas.shared.runtime import GeospatialRuntime, geospatial_runtime
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 TASK_CHECKPOINT_SCHEMA = "worldatlas-task-checkpoint-v2"
@@ -260,18 +256,12 @@ class RunFilePins:
         return result
 
 
-class RuntimeIdentity(TypedDict):
+class RuntimeIdentity(GeospatialRuntime):
     """Identify Python, its libraries, and the PROJ data used by the build."""
 
     executable: str
     version: str
     binary_sha256: str
-    numpy: str
-    scipy: str
-    pyproj: str
-    proj: str
-    proj_database: FilePin
-    gdal: str
     pyarrow: str
 
 
@@ -286,12 +276,7 @@ def runtime_identity() -> RuntimeIdentity:
         "executable": sys.executable,
         "version": sys.version,
         "binary_sha256": sha256_file(Path(sys.executable).resolve()),
-        "numpy": numpy.__version__,
-        "scipy": scipy.__version__,
-        "pyproj": pyproj.__version__,
-        "proj": pyproj.proj_version_str,
-        "proj_database": pin_file(Path(datadir.get_data_dir()) / "proj.db"),
-        "gdal": gdal.VersionInfo("RELEASE_NAME"),
+        **geospatial_runtime(),
         "pyarrow": pyarrow.__version__,
     }
 
