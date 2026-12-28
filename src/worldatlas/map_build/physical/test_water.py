@@ -515,15 +515,16 @@ class WaterShardTests(unittest.TestCase):
     def test_multipart_water_skips_empty_and_outside_parts(self):
         kernel = WaterBatch()
         grid = Grid(8, 4, 45)
-        raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
-        raster.SetGeoTransform((-180, 45, 0, 90, 0, -45))
+        raster = self.enterContext(create_mask(self.path / 'multipart.tif', grid))
         polygon = ogr.CreateGeometryFromWkt(
-            'MULTIPOLYGON (EMPTY, ((-180 90,-135 90,-135 0,-180 0,-180 90)), '
+            'MULTIPOLYGON (EMPTY, ((-180 90,-120 90,-120 10,-180 10,-180 90)), '
             '((190 45,200 45,200 0,190 0,190 45)))'
         )
         geometry = pa.array([bytes(polygon.ExportToWkb())])
-        with mock.patch.object(PolygonStrips, 'wkb', return_value=None):
+        with mock.patch.object(PolygonStrips, 'wkb', return_value=None) as strip:
             status, failure = kernel.burn(raster, geometry, [1], grid, 1)
+        # The visible part spans two columns in each of two tile rows.
+        self.assertEqual(strip.call_count, 2)
         self.assertEqual((status.tolist(), failure), ([1], None))
         self.assertFalse(raster.ReadAsArray().any())
         status, failure = kernel.burn(raster, geometry, [1], grid, 1)

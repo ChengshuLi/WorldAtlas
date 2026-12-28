@@ -9,6 +9,8 @@ import struct
 import time
 from collections.abc import Iterable
 from enum import IntEnum
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 from typing import cast
 
@@ -205,30 +207,25 @@ def _index_water_tiles(
                 )
             )
 
-        # Tiles in the same row share one reduced shape for this polygon.
-        strip_indices: dict[int, int | None] = {}
         strips = (
             geometry_io.PolygonStrips(shape)
             if first_tile_row != last_tile_row
             else None
         )
-        for tile_row, tile_column in candidate_tiles:
-            geometry_row: int | None = index
+        # Both paths yield tiles in row order, so each row needs one strip.
+        for tile_row, row_tiles in groupby(candidate_tiles, key=itemgetter(0)):
+            geometry_row = index
             if strips is not None:
-                if tile_row not in strip_indices:
-                    wkb = strips.wkb(
-                        grid.north - tile_row * tile * grid.step,
-                        grid.north
-                        - min(grid.height, (tile_row + 1) * tile) * grid.step,
-                        grid.step,
-                    )
-                    strip_indices[tile_row] = (
-                        len(geometry) + len(strip_shapes) if wkb is not None else None
-                    )
-                    if wkb is not None:
-                        strip_shapes.append(wkb)
-                geometry_row = strip_indices[tile_row]
-            if geometry_row is not None:
+                wkb = strips.wkb(
+                    grid.north - tile_row * tile * grid.step,
+                    grid.north - min(grid.height, (tile_row + 1) * tile) * grid.step,
+                    grid.step,
+                )
+                if wkb is None:
+                    continue
+                geometry_row = len(geometry) + len(strip_shapes)
+                strip_shapes.append(wkb)
+            for _, tile_column in row_tiles:
                 tiles.setdefault((tile_column, tile_row), []).append(geometry_row)
     if strip_shapes:
         geometry = pa.concat_arrays(
