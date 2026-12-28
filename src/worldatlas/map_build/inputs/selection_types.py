@@ -99,7 +99,7 @@ class FeatureReference(TypedDict):
 
 
 class GeographicFeature(FeatureReference):
-    """Hold an imported feature and its exact WGS84 GeoJSON geometry."""
+    """Hold imported geometry and any boundary section measurements."""
 
     geometry: GeoJSONGeometry
     section_breaks: NotRequired["SectionBreaks"]
