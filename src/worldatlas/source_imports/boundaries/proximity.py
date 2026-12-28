@@ -7,7 +7,12 @@ from functools import cached_property
 
 import numpy as np
 
-from worldatlas.geodesy.longitude import ExactPoint, LongitudeOrigin, exact_point
+from worldatlas.geodesy.longitude import (
+    ExactPoint,
+    LongitudeOrigin,
+    exact_point,
+    overlapping_grid_shifts,
+)
 
 
 def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fraction:
@@ -26,10 +31,10 @@ def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fracti
     dot = x * dx + y * dy
     if dot <= 0:
         return x * x + y * y
-    length = dx * dx + dy * dy
-    if dot >= length:
+    length_squared = dx * dx + dy * dy
+    if dot >= length_squared:
         return (x - dx) ** 2 + (y - dy) ** 2
-    return (x * dy - y * dx) ** 2 / length
+    return (x * dy - y * dx) ** 2 / length_squared
 
 
 @dataclass(frozen=True, eq=False)
@@ -74,10 +79,7 @@ class PlanarPath:
             Shift the integer offsets so the source digits stay intact.
         """
         x = self.aligned[:, 0]
-        west, east = x.min(), x.max()
-        for turn in (-360, 0, 360):
-            if east < origin - turn or west > origin + 360 - turn:
-                continue
+        for turn in overlapping_grid_shifts(x.min(), x.max(), origin):
             if turn == 0:
                 yield self
             else:

@@ -138,21 +138,24 @@ def bounds_rule_out_wrap(west: float, east: float) -> bool:
     return -180 < west and east < 180 and east - west < 180
 
 
-def overlapping_grid_shifts(west: float, east: float) -> Iterator[int]:
-    """Find the longitude shifts for a closed query on the signed grid.
+def overlapping_grid_shifts(
+    west: float, east: float, origin: LongitudeOrigin = -180
+) -> Iterator[int]:
+    """Find the copies of a continuous longitude interval that meet a grid.
 
     Args:
         west: Minimum longitude in degrees.
         east: Maximum longitude in degrees.
+        origin: Western edge of the target grid in degrees.
 
     Yields:
-        Zero and the whole turns needed to include both signs of 180°.
+        Whole-turn shifts in degrees, preferring the original interval when
+        it overlaps. Both grid edges count so contacts at either edge survive.
     """
-    yield 0
-    if west <= -180:
-        yield 360
-    if east >= 180:
-        yield -360
+    # Shift the integer grid limits to avoid rounding the source bounds.
+    for shift in (0, 360, -360):
+        if west <= origin + 360 - shift and east >= origin - shift:
+            yield shift
 
 
 def copies_on_signed_grid[T: BaseGeometry](shape: T) -> Iterator[T]:
@@ -162,8 +165,8 @@ def copies_on_signed_grid[T: BaseGeometry](shape: T) -> Iterator[T]:
         shape: WGS84 geometry, possibly extending past a projected crop edge.
 
     Yields:
-        The original shape and a copy shifted one turn at either edge.
-        Keeping the whole shape preserves direction at a stream contact.
+        Whole copies intersecting the signed grid. Keeping the whole shape
+        preserves direction at a stream contact.
     """
     west, _, east, _ = shape.bounds
     for shift in overlapping_grid_shifts(west, east):

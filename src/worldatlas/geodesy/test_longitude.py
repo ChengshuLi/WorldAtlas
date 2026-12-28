@@ -8,6 +8,7 @@ from shapely.geometry import Polygon, box
 from worldatlas.geodesy.longitude import (
     align_polygon_to_signed_grid,
     hint_longitudes_for_crop,
+    overlapping_grid_shifts,
     split_at_dateline,
     wrap_longitude,
 )
@@ -24,6 +25,22 @@ class LongitudeTests(unittest.TestCase):
         x = Fraction(1, 3)
         self.assertEqual(wrap_longitude(180 + x, -180), -180 + x)
         self.assertEqual(wrap_longitude(-180 + x, 0), 180 + x)
+
+    def test_overlapping_shifts_include_both_grid_edges_and_skip_outside_copies(self):
+        for origin in (-180, 0):
+            for west, east, expected in (
+                (-20, -1, [360]),
+                (-1, 1, [0, 360]),
+                (0, 0, [0, 360]),
+                (1, 359, [0]),
+                (360, 360, [0, -360]),
+                (359, 361, [0, -360]),
+                (361, 380, [-360]),
+                (0, 360, [0, 360, -360]),
+            ):
+                with self.subTest(origin=origin, west=west, east=east):
+                    shifts = overlapping_grid_shifts(origin + west, origin + east, origin)
+                    self.assertEqual(list(shifts), expected)
 
     def test_projected_extent_keeps_the_nearest_longitude_copies(self):
         for x in (180.0, -180.0):

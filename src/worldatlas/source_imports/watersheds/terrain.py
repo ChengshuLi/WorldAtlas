@@ -224,7 +224,7 @@ class TerrainGrid:
         # Shift the entire feature so its edges and holes stay connected.
         features = np.asarray(shapes, dtype=object)
         shifts = tuple(overlapping_grid_shifts(west, east))
-        if len(shifts) > 1:
+        if shifts != (0,):
             bounds = shp.bounds(features)
             local = []
             for shift in shifts:

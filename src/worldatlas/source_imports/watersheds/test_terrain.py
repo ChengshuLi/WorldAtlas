@@ -69,6 +69,13 @@ class TerrainTests(unittest.TestCase):
         grid = read_crop([path], [.4, .4, 1.6, 1.6])
         np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
 
+    def test_crop_wholly_beyond_the_date_line_still_shifts_signed_points(self):
+        for west, longitude, column in ((184, -169.5, 6), (-200, 170.5, 10)):
+            grid = terrain.TerrainGrid(
+                np.zeros((1, 16)), (west, 1., 0., 1., 0., -1.), 'EPSG:4326'
+            )
+            self.assertEqual(cell_containing_point(grid, (longitude, .5)), (0, column))
+
     def test_remote_tile_cannot_move_a_date_line_point_or_stream(self):
         # A tile centred on 180° extends half a cell beyond the date line.
         local = self.raster('local.tif', [[1, 2]], (178.5, 1., 0., 1., 0., -1.))
