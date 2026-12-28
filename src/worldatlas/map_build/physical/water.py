@@ -5,7 +5,6 @@ The output directory must not already exist.
 """
 
 import json
-import os
 import shutil
 import sys
 from collections import Counter
@@ -170,76 +169,74 @@ def run(
     source = Path(source).resolve()
     output = Path(output).resolve()
     tile = settings.get('tile_size', 1024)
-    reserve = minimum_free_bytes
     batch_size = settings.get('batch_size', 8192)
     if len(expected) != 64 or files.source_digest(source) != expected.lower():
         raise ValueError('source SHA-256 does not match expected digest')
-    pf = pq.ParquetFile(source, pre_buffer=False)
-    geometry_metadata = (pf.schema_arrow.metadata or {}).get(b'geo')
-    if geometry_metadata is None:
-        raise ValueError(f'{source}: missing GeoParquet metadata')
-    geo = json.loads(geometry_metadata)
-    if (
-        geo['primary_column'] != 'geometry'
-        or geo['columns']['geometry'].get('encoding') != 'WKB'
-    ):
-        raise ValueError('unexpected GeoParquet geometry encoding or column')
-    # GeoParquet specifies OGC:CRS84 when crs is absent. Refuse a different or
-    # explicitly null CRS rather than silently assume longitude/latitude.
-    if 'crs' in geo['columns']['geometry']:
-        raise ValueError(
-            'unsupported explicit CRS; expected GeoParquet default OGC:CRS84'
-        )
-    if shutil.disk_usage(output.parent).free < reserve:
-        raise ValueError('free disk below configured reserve')
-    os.mkdir(output)
-    out = Path(output)
-    kernel = WaterBatch()
-    raster = create_mask(out / 'water.tif', grid)
-    counts = Counter()
-    invalid_rows: list[int] = []
-    # A feature's raster burn is identical across batches because the operation
-    # is a monotone union (the mask is initialized to zero and burns only 1).
-    for batch in pf.iter_batches(
-        batch_size=batch_size,
-        columns=['subtype', 'geometry'],
-        use_threads=False,
-    ):
-        check_cancelled()
-        if shutil.disk_usage(out).free < reserve:
+    with pq.ParquetFile(source, pre_buffer=False) as pf:
+        geometry_metadata = (pf.schema_arrow.metadata or {}).get(b'geo')
+        if geometry_metadata is None:
+            raise ValueError(f'{source}: missing GeoParquet metadata')
+        geo = json.loads(geometry_metadata)
+        if (
+            geo['primary_column'] != 'geometry'
+            or geo['columns']['geometry'].get('encoding') != 'WKB'
+        ):
+            raise ValueError('unexpected GeoParquet geometry encoding or column')
+        # GeoParquet specifies OGC:CRS84 when crs is absent. Refuse a different or
+        # explicitly null CRS rather than silently assume longitude/latitude.
+        if 'crs' in geo['columns']['geometry']:
             raise ValueError(
-                'free disk below configured reserve; partial output left in place'
+                'unsupported explicit CRS; expected GeoParquet default OGC:CRS84'
             )
-        gdal_batch(kernel, raster, batch, counts, invalid_rows, grid, tile, source)
-        # Release this batch before Arrow reads the next one.
-        del batch
-        emit(
-            json.dumps(
-                {
-                    'rows': counts['rows'],
-                    'polygons': counts['polygons'],
-                    'invalid_polygon': counts['invalid_polygon'],
-                    'gdal_cache_used_bytes': gdal.GetCacheUsed(),
-                }
-            )
-        )
-    check_cancelled()
-    raster.FlushCache()
-    raster = None
+        if shutil.disk_usage(output.parent).free < minimum_free_bytes:
+            raise ValueError('free disk below configured reserve')
+        output.mkdir()
+        kernel = WaterBatch()
+        counts = Counter()
+        invalid_rows: list[int] = []
+        source_row_count = pf.metadata.num_rows
+        with create_mask(output / 'water.tif', grid) as raster:
+            # A feature's raster burn is identical across batches because the operation
+            # is a monotone union (the mask is initialized to zero and burns only 1).
+            for batch in pf.iter_batches(
+                batch_size=batch_size,
+                columns=['subtype', 'geometry'],
+                use_threads=False,
+            ):
+                check_cancelled()
+                if shutil.disk_usage(output).free < minimum_free_bytes:
+                    raise ValueError(
+                        'free disk below configured reserve; partial output left in place'
+                    )
+                gdal_batch(
+                    kernel, raster, batch, counts, invalid_rows, grid, tile, source
+                )
+                # Release this batch before Arrow reads the next one.
+                del batch
+                emit(
+                    json.dumps(
+                        {
+                            'rows': counts['rows'],
+                            'polygons': counts['polygons'],
+                            'invalid_polygon': counts['invalid_polygon'],
+                            'gdal_cache_used_bytes': gdal.GetCacheUsed(),
+                        }
+                    )
+                )
+            check_cancelled()
     if files.source_digest(source) != expected.lower():
         raise ValueError('source changed during processing')
     invalid_rows_filename = None
     if invalid_rows:
         invalid_rows_filename = 'invalid-feature-rows.json'
-        write_json(out / invalid_rows_filename, invalid_rows)
-    source_row_count = pf.metadata.num_rows
+        write_json(output / invalid_rows_filename, invalid_rows)
     complete = (
         counts.get('rows') == source_row_count
         and not invalid_rows
         and not counts['missing_classification']
     )
     script_sha256 = files.pin(__file__)['sha256']
-    mask = files.pin(out / 'water.tif')
+    mask = files.pin(output / 'water.tif')
     kernel_provenance = kernel.provenance
     report = {
         'status': 'candidate-only' if complete else 'incomplete-input-issues',
@@ -273,7 +270,7 @@ def run(
         },
         'output_sha256': mask['sha256'],
     }
-    report_path = out / 'report.json'
+    report_path = output / 'report.json'
     write_json(report_path, report)
     if not complete:
         raise ValueError(f'incomplete water shard: see {report_path}')

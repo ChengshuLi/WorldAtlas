@@ -765,6 +765,25 @@ class WaterShardTests(unittest.TestCase):
                 self.rasterize(source, digest, out, self.config, self.grid)
         self.assertFalse((out / 'report.json').exists())
 
+    def test_interrupted_shard_closes_input_and_mask(self):
+        source, digest = self.fixture()
+        out = self.path / 'interrupted'
+        reader = pq.ParquetFile(source)
+        raster = build.create_mask(self.path / 'partial.tif', self.grid)
+        with (
+            mock.patch.object(pq, 'ParquetFile', return_value=reader),
+            mock.patch.object(build, 'create_mask', return_value=raster),
+            mock.patch.object(raster, 'Close', wraps=raster.Close) as close,
+            self.assertRaises(InterruptedError),
+        ):
+            self.rasterize(
+                source, digest, out, self.config, self.grid, batch_size=2,
+                emit=mock.Mock(side_effect=InterruptedError),
+            )
+        self.assertTrue(reader.closed)
+        close.assert_called_once()
+        self.assertFalse((out / 'report.json').exists())
+
     def test_water_report_requires_unchanged_source(self):
         source, digest = self.fixture()
         original = source.read_bytes()
