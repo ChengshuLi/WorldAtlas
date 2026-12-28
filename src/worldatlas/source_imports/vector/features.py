@@ -178,7 +178,7 @@ def _fill_holes(shape: BaseGeometry) -> BaseGeometry:
 
 
 def _polygon_union(
-    ids: list[str | int], geometries: dict[str, dict[str, Any]]
+    ids: Set[str], geometries: dict[str, dict[str, Any]]
 ) -> BaseGeometry:
     """Combine the selected areas in stable provider ID order.
 
@@ -189,7 +189,7 @@ def _polygon_union(
     Returns:
         The union of the selected polygons, including any remaining holes.
     """
-    areas = [validate_geometry(geometries[key]) for key in sorted(set(map(str, ids)))]
+    areas = [validate_geometry(geometries[key]) for key in sorted(ids)]
     if not all(isinstance(area, (Polygon, MultiPolygon)) for area in areas):
         raise ValueError("an area union requires polygon sources")
     return union_all(areas)
@@ -505,6 +505,7 @@ def _select_features(
     Returns:
         Constructed features in selection order.
     """
+    # Read the source in one batch, then build the outputs in recipe order.
     source_feature_ids: list[str | int] = []
     for item in selections:
         if "enclosed_by" in item:
@@ -533,11 +534,12 @@ def _select_features(
     result = []
     for selection in selections:
         if "enclosed_by" in selection:
-            water = _polygon_union(selection["enclosed_by"], geometries)
+            ids = set(map(str, selection["enclosed_by"]))
+            water = _polygon_union(ids, geometries)
             value = _enclosed_land_point(water, selection["land_containing"])
         elif "interior_point_of" in selection:
-            ids = selection["interior_point_of"]
-            if len(set(map(str, ids))) < 2:
+            ids = set(map(str, selection["interior_point_of"]))
+            if len(ids) < 2:
                 raise ValueError(
                     "interior_point_of needs at least two distinct polygons"
                 )
