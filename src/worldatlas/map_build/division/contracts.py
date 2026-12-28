@@ -1,13 +1,12 @@
 """Compile the six geographic operations and their relational input contracts."""
 
-import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal, NamedTuple, TypedDict, cast
 
 from pydantic import TypeAdapter, ValidationError
-from shapely import to_geojson
+from shapely.geometry import mapping
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry, GeoJSONLineString, Point
 from worldatlas.geodesy.longitude import line_envelope
@@ -117,6 +116,7 @@ class CompiledDivision:
 
 
 RULE_SETTINGS_ADAPTER: TypeAdapter[RuleSettings] = TypeAdapter(RuleSettings)
+GEOMETRY_ADAPTER = TypeAdapter(GeoJSONGeometry[list[float]])
 ROLE_TYPES: dict[RuleFeatureRole, frozenset[str]] = {
     "boundary_line": frozenset(("LineString", "MultiLineString")),
     "scope_envelope": frozenset(("LineString",)),
@@ -481,11 +481,10 @@ class RuleIndex:
                         "must also be a boundary_line on this rule"
                     )
                 points = cast(GeoJSONLineString, line["geometry"])["coordinates"]
+                envelope = line_envelope(points)
+                geometry = GEOMETRY_ADAPTER.validate_python(mapping(envelope))
                 compiled_features.setdefault("scope_area", []).append(
-                    {
-                        "id": line["id"],
-                        "geometry": json.loads(to_geojson(line_envelope(points))),
-                    }
+                    {"id": line["id"], "geometry": geometry}
                 )
 
             # Resolve any attached point to geometry so the rule can use it
