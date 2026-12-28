@@ -39,7 +39,7 @@ class ShoreSearch:
         side = index.side
         left = col // side * side
         top = row // side * side
-        lat, lon, radius = tile_centers_and_radii(
+        lon, lat, radius = tile_centers_and_radii(
             grid,
             left,
             np.minimum(left + side, grid.width),
@@ -82,8 +82,8 @@ class ShoreSearch:
 
     def initial_owners(
         self,
-        latitudes: np.ndarray,
         longitudes: np.ndarray,
+        latitudes: np.ndarray,
         radii: np.ndarray,
         rows: np.ndarray,
         columns: np.ndarray,
@@ -91,8 +91,8 @@ class ShoreSearch:
         """Prove an owner when all possible shores belong to that owner.
 
         Args:
-            latitudes: Component rectangle centre latitudes in degrees.
-            longitudes: Matching longitudes in degrees.
+            longitudes: Component rectangle centre longitudes in degrees.
+            latitudes: Matching latitudes in degrees.
             radii: Upper bounds on rectangle radii in metres.
             rows: First cell row of each component.
             columns: Matching first cell columns.

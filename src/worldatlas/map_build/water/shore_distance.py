@@ -62,7 +62,7 @@ class IndexedShoreCoordinates(ShoreCenterCoordinates):
 type ShoreIndexes = dict[int, tuple[IndexedShoreCoordinates, cKDTree]]
 
 
-def _tile_ids(latitudes: np.ndarray, longitudes: np.ndarray) -> np.ndarray:
+def _tile_ids(longitudes: np.ndarray, latitudes: np.ndarray) -> np.ndarray:
     """Locate points in the same global tiling used for the shore lookup.
 
     Returns:
@@ -103,7 +103,7 @@ def build_owner_shore_indexes(
         longitudes = centers["longitudes"][owner_cells]
         points = ecef_points(longitudes, latitudes)
         occupied = np.zeros(len(centres), dtype=bool)
-        occupied[_tile_ids(latitudes, longitudes)] = True
+        occupied[_tile_ids(longitudes, latitudes)] = True
         distances, _ = cKDTree(centres[occupied]).query(centres)
         coordinates = IndexedShoreCoordinates(
             latitudes=latitudes,
@@ -140,8 +140,8 @@ class ShoreDistanceBounds(NamedTuple):
 
 
 def bound_nearest_shore_distances(
-    latitudes: np.ndarray,
     longitudes: np.ndarray,
+    latitudes: np.ndarray,
     points: np.ndarray,
     owner_entity_ids: Sequence[int],
     indexes: ShoreIndexes,
@@ -151,8 +151,8 @@ def bound_nearest_shore_distances(
     """Find bounds on the distance from each query to each owner's shore.
 
     Args:
-        latitudes: Nonempty array of query latitudes in degrees.
-        longitudes: Matching query longitudes in degrees.
+        longitudes: Nonempty array of query longitudes in degrees.
+        latitudes: Matching query latitudes in degrees.
         points: Matching (query count, 3) Earth-centred coordinates in metres.
         owner_entity_ids: Entity IDs in the order of the output columns.
         indexes: Complete shore indexes keyed by owner entity ID.
@@ -165,7 +165,7 @@ def bound_nearest_shore_distances(
         The upper bound is infinity when the smallest lower bound exceeds the cutoff.
     """
     query_count = len(points)
-    tiles = _tile_ids(latitudes, longitudes)
+    tiles = _tile_ids(longitudes, latitudes)
     estimates = np.array(
         [indexes[owner][0]["tile_chords"][tiles] for owner in owner_entity_ids]
     )
@@ -344,8 +344,8 @@ def assign_points_to_nearest_shore(
     entity_ids_by_column = np.asarray(owner_entity_ids, dtype=np.uint32)
     points = ecef_points(longitudes, latitudes)
     bounds = bound_nearest_shore_distances(
-        latitudes,
         longitudes,
+        latitudes,
         points,
         owner_entity_ids,
         indexes,

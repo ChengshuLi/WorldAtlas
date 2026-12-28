@@ -132,7 +132,7 @@ class _ShoreSearch:
             proven, and a Boolean array marking rectangles beyond the band.
         """
         top, bottom, left, right = rectangles
-        latitudes, longitudes, radii = tile_centers_and_radii(
+        longitudes, latitudes, radii = tile_centers_and_radii(
             self.grid,
             self.first_column + left,
             self.first_column + right,
@@ -146,8 +146,8 @@ class _ShoreSearch:
         owner_ids = self.owner_entity_ids
         points = ecef_points(longitudes, latitudes)
         distances = shore_distance.bound_nearest_shore_distances(
-            latitudes,
             longitudes,
+            latitudes,
             points,
             owner_ids.tolist(),
             self.indexes,

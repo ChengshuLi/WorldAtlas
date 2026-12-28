@@ -26,7 +26,7 @@ def tile_centers_and_radii(
         bottom: Exclusive end rows.
 
     Returns:
-        Centre latitudes and longitudes in degrees and upper bounds on WGS84
+        Centre longitudes and latitudes in degrees and upper bounds on WGS84
         surface distances in metres.
     """
     latitudes = grid.north - (top + bottom) * grid.step / 2
@@ -35,11 +35,12 @@ def tile_centers_and_radii(
     # in the tile and the largest radius of curvature on WGS84.
     half_lat = (bottom - top - 1) * grid.step / 2
     half_lon = (right - left - 1) * grid.step / 2
-    closest = np.maximum(0, np.abs(latitudes) - half_lat)
+    min_abs_latitude = np.maximum(0, np.abs(latitudes) - half_lat)
     radii = MAX_RADIUS * np.hypot(
-        np.deg2rad(half_lat), np.cos(np.deg2rad(closest)) * np.deg2rad(half_lon)
+        np.deg2rad(half_lat),
+        np.cos(np.deg2rad(min_abs_latitude)) * np.deg2rad(half_lon),
     )
-    return latitudes, longitudes, radii
+    return longitudes, latitudes, radii
 
 
 def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:

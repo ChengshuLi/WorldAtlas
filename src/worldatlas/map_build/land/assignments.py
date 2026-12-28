@@ -34,10 +34,10 @@ def assign_components(
     left, right, rows, bottom, cols = component_bounds(components, ids)
     with shore_index.open_runs(components.grid) as runs:
         search = ShoreSearch(components.grid, shore_index, runs)
-        lat, lon, radius = tile_centers_and_radii(
+        lon, lat, radius = tile_centers_and_radii(
             components.grid, left, right, rows, bottom
         )
-        owners, limits, pending = search.initial_owners(lat, lon, radius, rows, cols)
+        owners, limits, pending = search.initial_owners(lon, lat, radius, rows, cols)
         if pending.any():
             # A large island may approach a shore far from its first cell.
             # Get a tighter limit from all its runs before listing nearby tiles.

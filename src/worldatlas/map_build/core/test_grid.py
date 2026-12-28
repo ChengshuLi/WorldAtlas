@@ -32,10 +32,11 @@ class GridTests(unittest.TestCase):
             [110, 145, 83, 96],
             [0, 360, 0, 180],
         ])
-        lat, lon, radius = tile_centers_and_radii(grid, *boxes.T)
+        lon, lat, radius = tile_centers_and_radii(grid, *boxes.T)
+        self.assertEqual((lon[0], lat[0]), (-164.5, 83.5))
         self.assertEqual(radius[0], 0)
         self.assertLess(radius[1], radius[3])
-        for (left, right, top, bottom), y, x, bound in zip(boxes, lat, lon, radius):
+        for (left, right, top, bottom), x, y, bound in zip(boxes, lon, lat, radius):
             rows, cols = np.mgrid[top:bottom, left:right]
             distances = geodesic_distances(x, y, grid.longitude(cols), grid.latitude(rows))
             self.assertLessEqual(distances.max(), bound)
