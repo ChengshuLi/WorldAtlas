@@ -776,6 +776,17 @@ class ConstructionTests(unittest.TestCase):
                 [179, 1], [179.5, 0], [-179.5, 0], [-179, 1],
             ]})
 
+    def test_intersection_cannot_silently_substitute_a_line_for_a_divide(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            recipe.update(sections=[{'line': 'after'}], joins=[],
+                          start={'intersection': ['ridge', 'after'], 'near': [.003, .001]})
+            line, _ = build_fixture(recipe, files)
+            self.assertEqual(line['coordinates'][0], [.003, .001])
+            recipe['lines']['ridge'] = recipe['lines']['before']
+            with self.assertRaisesRegex(ValueError, 'names must be distinct.*ridge'):
+                build_fixture(recipe, files)
+
     def test_join_count_checked_before_opening_sources(self):
         with self.assertRaisesRegex(ValueError, 'one geographic join'):
             construct_boundary(

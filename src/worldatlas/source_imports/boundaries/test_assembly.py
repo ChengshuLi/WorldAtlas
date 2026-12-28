@@ -67,7 +67,7 @@ class AssemblyTests(unittest.TestCase):
                           second.join_at_nearest_corner((-180., 3.))][::step]
             for y in (1., 2.):
                 join = section_join(*sections, (180., y))
-                line = assemble_boundary_line(sections, [join], start, end, signed_only=True)
+                line = assemble_boundary_line(sections, [join], start, end, for_drainage=True)
                 self.assertEqual(line.geometry['coordinates'], [[-180., 0.], [-180., y], [-180., 3.]][::step])
                 self.assertEqual(line.after_edges, [1])
 
@@ -143,7 +143,7 @@ class AssemblyTests(unittest.TestCase):
         args = ([Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)))
         plain = assemble_boundary_line(*args)
         self.assertEqual(plain.followed_sources, [])
-        assembled = assemble_boundary_line(*args, collect_followed_sources=True)
+        assembled = assemble_boundary_line(*args, for_drainage=True)
         self.assertEqual(assembled.geometry, plain.geometry)
         self.assertEqual(assembled.geometry['coordinates'], [[.005, 0.], [.01, 0.], [.015, 0.]])
         self.assertEqual([list(line.coords) for line in assembled.followed_sources], [[(.005, 0.), (.01, 0.), (.015, 0.)]])
@@ -358,8 +358,7 @@ class AssemblyTests(unittest.TestCase):
                             first = divide.join_at_nearest_corner(start)
                             ends = [first, Join(end, vertex=0)]
                             result = assemble_boundary_line(
-                                sections, [join], *ends[::step], signed_only=True,
-                                collect_followed_sources=True,
+                                sections, [join], *ends[::step], for_drainage=True,
                             )
                             self.assertEqual(result.geometry['coordinates'],
                                              list(map(list, [start, crossing, end][::step])))
@@ -370,7 +369,7 @@ class AssemblyTests(unittest.TestCase):
                                 ends = [first, Join(tail[0], vertex=2)]
                                 with self.assertRaisesRegex(ValueError, 'terrain drainage'):
                                     assemble_boundary_line(sections, [join], *ends[::step],
-                                                           signed_only=True)
+                                                           for_drainage=True)
 
     def test_only_retained_edges_must_share_one_grid(self):
         # Neither line fits the other's grid. Their common stretch is signed.
@@ -539,7 +538,7 @@ class AssemblyTests(unittest.TestCase):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:
             with self.subTest(points=points), self.assertRaisesRegex(ValueError, 'WGS84 line'):
                 assemble_boundary_line(
-                    [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), signed_only=True,
+                    [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), for_drainage=True,
                 )
 
     def test_explicit_geodesic_connector_has_no_old_length_requirement(self):

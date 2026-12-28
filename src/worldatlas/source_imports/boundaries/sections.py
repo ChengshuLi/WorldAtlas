@@ -4,7 +4,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import TypedDict
 
-from worldatlas.geodesy.geojson import geometry_for_fingerprint
+from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.shared.files import JSONValue, Sha256Digest, compact_json_bytes
 
 
@@ -24,7 +24,7 @@ class SectionBreaks(TypedDict):
 def section_breaks_digest(
     arguments: Mapping[str, JSONValue],
     checksums: Mapping[str, str],
-    geometry: Mapping[str, JSONValue],
+    geometry: GeoJSONLineString,
     ends: list[int],
     lengths: dict[str, float],
 ) -> Sha256Digest:
@@ -33,7 +33,7 @@ def section_breaks_digest(
     Args:
         arguments: Saved construction arguments, including any review citations.
         checksums: SHA-256 by calculation source ID.
-        geometry: Imported GeoJSON line.
+        geometry: Final GeoJSON line as saved by the assembler.
         ends: Cumulative edge counts at each join.
         lengths: Connector lengths in metres by section index.
 
@@ -43,7 +43,12 @@ def section_breaks_digest(
     # Evidence files are cited for review and never enter the calculation.
     inputs = dict(arguments)
     inputs.pop("evidence_sources", None)
-    data = compact_json_bytes(
-        [inputs, checksums, geometry_for_fingerprint(geometry), ends, lengths]
-    )
+    # JSONB stores −0.0 as 0.0. Copy only the rows containing a zero and
+    # preserve all nonzero coordinates, including tiny negative values.
+    points = geometry["coordinates"].copy()
+    for i, (x, y) in enumerate(points):
+        if x == 0 or y == 0:
+            points[i] = [abs(x) if x == 0 else x, abs(y) if y == 0 else y]
+    line = {**geometry, "coordinates": points}
+    data = compact_json_bytes([inputs, checksums, line, ends, lengths])
     return hashlib.sha256(data).hexdigest()

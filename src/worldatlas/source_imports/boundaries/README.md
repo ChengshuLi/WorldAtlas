@@ -104,7 +104,7 @@ Set `longitude_origin` to `-180` for a standard world grid or `0` to trace an oc
 
 #### Endpoints
 
-To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. The names can refer to source lines or calculated terrain divides. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
+To end a terrain divide where it meets another line, use an endpoint such as `{"intersection": ["ridge", "coast"], "near": [40.1, 61.9]}`. Source lines and calculated terrain divides share one set of names. Give each a distinct name. The importer uses the exact crossing nearest the hint, even between two grid corners. A line used only to locate the endpoint can stay out of `sections`.
 
 Use `nearest_divide` to start or end at the divide corner nearest a coordinate hint or source point, for example `{"nearest_divide": "TERRAIN_NAME", "near": {"line": "ridge", "vertex": 3}}`. The importer retains the corner’s grid-edge identity for routing.
 

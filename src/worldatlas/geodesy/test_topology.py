@@ -46,6 +46,16 @@ class TopologyTests(unittest.TestCase):
                 self.assertEqual(LineString(plane.paths[0]).is_simple, expected)
                 self.assertEqual(line_topology(path).is_simple, expected)
 
+    def test_wide_crossing_with_exact_shift_uses_the_original_polygon_edges(self):
+        # This triangle extends beyond 90° from the date line. Its shift
+        # is still exact, so GEOS can use the edges without subdividing them.
+        ring = np.array([[50., 0.], [175., 2.], [-150., 1.], [50., 0.]])
+        for xy in (ring, ring[::-1]):
+            plane = topology_paths([xy])
+            expected = np.column_stack((xy[:, 0] % 360 - 180, xy[:, 1]))
+            np.testing.assert_array_equal(plane.paths[0], expected)
+            np.testing.assert_array_equal(plane.source_line(LineString(expected)).coords, xy)
+
     def test_touch_and_one_digit_gap_remain_distinct_across_a_wide_path(self):
         x = -.1
         for end in (x, np.nextafter(x, 0.), np.nextafter(x, -1.)):

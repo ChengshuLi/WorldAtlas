@@ -187,6 +187,9 @@ def construct_boundary(
         raise ValueError(
             'one geographic join selection is required between adjacent sections'
         )
+    # An intersection can name either kind of path in the same pair.
+    if terrains and (conflicts := terrains.keys() & line_selections.keys()):
+        raise ValueError(f'line and divide names must be distinct: {sorted(conflicts)}')
     started = time.monotonic()
     sources = Sources(files)
     lines = sources.read_source_lines(line_selections)
@@ -345,8 +348,7 @@ def _assemble_sections(
         chosen_joins,
         first_join,
         last_join,
-        signed_only=bool(divides),
-        collect_followed_sources=bool(watersheds.networks),
+        for_drainage=bool(watersheds.networks),
     )
     # Only the retained span belongs in the report and saved measurements.
     connectors: dict[str, ConnectorReport] = {}

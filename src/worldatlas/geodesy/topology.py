@@ -136,15 +136,17 @@ def _exact_plane(
     Returns:
         Paths relative to the grid centre, or None when rounding is possible.
     """
-    # By Sterbenz's lemma, subtracting 180 from [90, 360] or adding it
-    # to [-180, -90] is exact. Wider spans need the original coordinates.
-    if origin == 0 and any(np.any(np.abs(xy[:, 0]) < 90) for xy in paths):
-        return None
-    centre = origin + 180
-    return [
-        np.column_stack((xy[:, 0] + (turn - centre), xy[:, 1]))
-        for xy, turn in zip(paths, shifts, strict=True)
-    ]
+    plane = []
+    for xy, turn in zip(paths, shifts, strict=True):
+        offset = turn - (origin + 180)
+        moved = xy.copy()
+        moved[:, 0] += offset
+        # Subtracting 180 from [90, 360] is exact. For smaller magnitudes
+        # the inverse is exact instead, so a round trip detects any loss.
+        if origin == 0 and not np.array_equal(moved[:, 0] - offset, xy[:, 0]):
+            return None
+        plane.append(moved)
+    return plane
 
 
 def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:

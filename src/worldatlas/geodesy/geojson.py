@@ -1,6 +1,5 @@
 """Validate the WGS84 GeoJSON used by source imports and map builds."""
 
-import math
 from collections.abc import Mapping
 from typing import Annotated, Literal
 
@@ -62,45 +61,6 @@ def _closed_ring[PointCoordinates](
 type Ring[PointCoordinates] = Annotated[
     Coordinates[PointCoordinates], Field(min_length=4), AfterValidator(_closed_ring)
 ]
-
-
-def _normalize_coordinate_zeros(value: JSONValue) -> JSONValue:
-    """Replace negative float zeros in nested coordinate arrays.
-
-    Args:
-        value: A coordinate array or one of its ordinates.
-
-    Returns:
-        Coordinates with only the arrays containing changes copied.
-    """
-    if not isinstance(value, (list, tuple)):
-        if isinstance(value, float) and value == 0 and math.copysign(1, value) < 0:
-            return 0.0
-        return value
-
-    result = None
-    for index, child in enumerate(value):
-        normalized = _normalize_coordinate_zeros(child)
-        if normalized is not child:
-            if result is None:
-                result = list(value)
-            result[index] = normalized
-    return value if result is None else result
-
-
-def geometry_for_fingerprint(geometry: Mapping[str, JSONValue]) -> dict[str, JSONValue]:
-    """Match PostgreSQL JSONB's representation of signed coordinate zeros.
-
-    Args:
-        geometry: GeoJSON geometry before or after storage.
-
-    Returns:
-        A shallow copy with negative coordinate zeros normalized for hashing.
-    """
-    return {
-        **geometry,
-        "coordinates": _normalize_coordinate_zeros(geometry["coordinates"]),
-    }
 
 
 class Geometry[Kind: str, Coordinates](TypedDict, closed=True):

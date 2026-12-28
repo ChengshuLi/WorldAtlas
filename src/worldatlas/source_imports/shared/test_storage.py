@@ -11,8 +11,6 @@ from unittest.mock import Mock, patch
 
 import psycopg
 from psycopg.types.json import Jsonb
-from worldatlas.geodesy.geojson import geometry_for_fingerprint
-from worldatlas.shared.files import compact_json_bytes
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import save_features
@@ -144,28 +142,6 @@ class StorageTests(unittest.TestCase):
                 ("zero", geometry, "__features"),
             ],
         )
-
-    def test_geometry_fingerprints_match_jsonb_for_all_coordinate_shapes(self):
-        point = (-0.0, 1e-24)
-        line = [point, (1, -0.0)]
-        ring = [*line, (1, 1), point]
-        for kind, coordinates in (
-            ("Point", point),
-            ("MultiPoint", line),
-            ("LineString", line),
-            ("MultiLineString", [line]),
-            ("Polygon", [ring]),
-            ("MultiPolygon", [[ring]]),
-        ):
-            with self.subTest(kind=kind):
-                geometry = dict(type=kind, coordinates=coordinates)
-                original = compact_json_bytes(geometry)
-                fingerprint = compact_json_bytes(geometry_for_fingerprint(geometry))
-                self.save([dict(feature_id="zero", geometry=geometry)])
-                stored = compact_json_bytes(self.rows()[0][1])
-                self.assertNotEqual(original, stored)
-                self.assertEqual(fingerprint, stored)
-                self.assertEqual(compact_json_bytes(geometry), original)
 
     def test_duplicate_and_blank_ids_leave_existing_geometry_intact(self):
         self.build()

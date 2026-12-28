@@ -616,8 +616,7 @@ def assemble_boundary_line(
     start: Join,
     end: Join,
     *,
-    signed_only: bool = False,
-    collect_followed_sources: bool = False,
+    for_drainage: bool = False,
 ) -> AssembledLine:
     """Trim each section at its joins and put the pieces together.
 
@@ -630,8 +629,8 @@ def assemble_boundary_line(
         joins: One resolved join for each consecutive pair of sections.
         start: First endpoint before shifting to the working grid.
         end: Last endpoint before shifting to the working grid.
-        signed_only: Require the retained route to fit the native terrain grid.
-        collect_followed_sources: Keep published stretches for river crossing checks.
+        for_drainage: Keep the route on the signed grid and retain the published
+            stretches needed to check it against mapped rivers.
 
     Returns:
         The WGS84 boundary, trimmed source lines and connector measurements.
@@ -662,7 +661,7 @@ def assemble_boundary_line(
 
     # The same join may end one section at +180 and start the next at
     # −180. Let both incident edges establish its sign before deduplication.
-    line = line_topology(np.concatenate(parts), signed_only=signed_only)
+    line = line_topology(np.concatenate(parts), signed_only=for_drainage)
     values = line.vertices
     distinct = np.any(values[1:] != values[:-1], axis=1)
     section_ends = np.cumsum([len(part) for part in parts]) - 1
@@ -672,7 +671,7 @@ def assemble_boundary_line(
     values = values[np.r_[True, distinct]]
     breaks = counts[1:-1].tolist()
     followed_sources = []
-    if collect_followed_sources:
+    if for_drainage:
         followed_sources = [
             LineString(values[a : b + 1])
             for selected, (a, b) in zip(sections, pairwise(counts), strict=True)
