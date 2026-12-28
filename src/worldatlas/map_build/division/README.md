@@ -30,7 +30,7 @@ GDAL determines which map cell centres fall inside a `scope_area` polygon. With 
 
 A `divide_area` rule can link the same `LineString` as both `boundary_line` and `scope_envelope`. At compilation, each such line contributes one `scope_area` using its own western, eastern, southern and northern limits. A date-line crossing splits the rectangle at 180°. A line with no width or height cannot define an area.
 
-For example, a rule with three boundaries can use the canal alone for its envelope. The other two lines still divide the selected land. Their coordinates do not enlarge the rectangle. Moving a label never changes the scope.
+For example, a rule dividing mainland Africa, Europe and Asia can use the Suez Canal, Ural and Caucasus boundaries as `boundary_line` features. If only the Suez Canal also has the `scope_envelope` role, the canal alone determines the rectangle. Moving a label never changes the scope.
 
 ### Land selectors
 
