@@ -20,6 +20,7 @@ from worldatlas.map_build.division.contracts import (
     RuleIndex,
 )
 from worldatlas.map_build.division.hierarchy import (
+    _tile_workers,
     assigned_rows,
     parent_division_reuse_inputs,
     assemble_ownership,
@@ -61,6 +62,17 @@ def write_test_land(root: Path, physical: np.ndarray) -> None:
 
 
 class HierarchyTests(unittest.TestCase):
+    def test_tile_workers_share_the_level_budget(self):
+        for parents, expected in (
+            (3, [6, 6, 6]),
+            (10, [2] * 8 + [1, 1]),
+            (50, [1] * 50),
+        ):
+            with self.subTest(parents=parents):
+                self.assertEqual(
+                    [_tile_workers(18, parents, i) for i in range(parents)], expected
+                )
+
     def test_every_allowed_rule_setting_is_scheduled_once(self):
         settings = tuple(
             product(
@@ -125,7 +137,7 @@ class HierarchyTests(unittest.TestCase):
         calculate = Mock(side_effect=ValueError("invalid geography"))
         context = SimpleNamespace(
             calculation_directory=Path("."),
-            division_workers=1,
+            rule_workers=1,
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -139,7 +151,7 @@ class HierarchyTests(unittest.TestCase):
     def test_parallel_rules_report_the_original_failure(self):
         context = SimpleNamespace(
             calculation_directory=Path("."),
-            division_workers=2,
+            rule_workers=2,
             run_checkpointed_task=Mock(side_effect=ValueError("invalid geography")),
         )
         rules = [{"id": ident, "operation": "assign_area"} for ident in ("first", "second")]
@@ -160,7 +172,7 @@ class HierarchyTests(unittest.TestCase):
 
         context = SimpleNamespace(
             calculation_directory=Path("."),
-            division_workers=2,
+            rule_workers=2,
             run_checkpointed_task=calculate,
         )
         rules = [
@@ -605,7 +617,7 @@ class HierarchyTests(unittest.TestCase):
             self.addCleanup(resumed.close)
             parallel = HierarchyDivision(
                 geography, grid, physical, run / "division",
-                division_workers=2, compiled_divisions=compiled,
+                division_workers=3, compiled_divisions=compiled,
                 physical_inputs=serial_args["physical_inputs"],
                 checkpoints=checkpoints, timing=resumed,
                 run_lock=run_lock,
@@ -707,7 +719,8 @@ class HierarchyTests(unittest.TestCase):
                     grid,
                     root / "physical",
                     root / "no-membership",
-                    division_workers=1,
+                    rule_workers=1,
+                    tile_workers=1,
                     compiled=RuleIndex(geography).compile(101),
                     shared_reuse_inputs={"land_owner_order": [303, 404]},
                     saved_rule_group_receipts={},
@@ -721,7 +734,8 @@ class HierarchyTests(unittest.TestCase):
                 grid,
                 root / "physical",
                 root / "parent",
-                division_workers=1,
+                rule_workers=1,
+                tile_workers=1,
                 compiled=RuleIndex(geography).compile(0),
                 shared_reuse_inputs={"land_owner_order": [101]},
                 saved_rule_group_receipts={},

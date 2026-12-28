@@ -196,7 +196,9 @@ class PhysicalBuild:
         self.timing = timing
         self.run_lock = run_lock
         self.minimum_free_bytes = configuration.get('minimum_free_bytes', 2 * (1 << 30))
-        self.water_workers = configuration.get('max_parallel_shards', 2)
+        self.physical_workers = configuration.get(
+            'max_parallel_shards', control.DEFAULT_WORKERS
+        )
         self.water_batch_size = configuration['inland_water'].get('batch_size', 8192)
         self.union_rows_per_block = configuration.get('union_rows_per_block', 128)
         self.physical_rows_per_block = configuration.get('physical_rows_per_block', 128)
@@ -274,7 +276,7 @@ class PhysicalBuild:
                     paths,
                     masks,
                     self.water_batch_size,
-                    self.water_workers,
+                    self.physical_workers,
                     self.timing,
                     self.run_lock,
                     landmass_cells=landmass_cells,
@@ -413,7 +415,7 @@ class PhysicalBuild:
             )
             for index, source in enumerate(water_sources)
         ]
-        if min(self.water_workers, len(jobs)) == 1:
+        if min(self.physical_workers, len(jobs)) == 1:
             results = [
                 rasterize_water_shard(
                     job, checkpoints=self.checkpoints, timing=self.timing, cache=cache
@@ -440,7 +442,7 @@ class PhysicalBuild:
                         )
                         for job in jobs
                     ],
-                    self.water_workers,
+                    self.physical_workers,
                     self.timing,
                     run_lock=self.run_lock,
                 )
@@ -594,7 +596,7 @@ class PhysicalBuild:
                 'union_rows_per_block': self.union_rows_per_block,
                 'physical_rows_per_block': self.physical_rows_per_block,
                 'shard_count': len(self.configuration['inland_water']['files']),
-                'max_parallel_shards': self.water_workers,
+                'max_parallel_shards': self.physical_workers,
                 'stage_reports': stage_reports,
                 'physical_output_sha256': output_checksums,
                 'component_files': component_files,

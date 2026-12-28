@@ -174,7 +174,6 @@
   },
   "physical_controls": {
     "minimum_free_bytes": 2147483648,
-    "max_parallel_shards": 2,
     "union_rows_per_block": 512,
     "physical_rows_per_block": 512
   },
@@ -184,6 +183,5 @@
     "step": 0.00274658203125,
     "west": -180,
     "width": 131072
-  },
-  "division_workers": 6
+  }
 }
