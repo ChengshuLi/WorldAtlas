@@ -427,25 +427,17 @@ class Scope:
         """
         if self.rule["features"].get("connected_to"):
             components = self._eligible_component_grid.row(row_index)
-            # Use one-based row positions so zero means a gap even when
-            # component ID zero is a valid destination.
-            numbered = components.copy()
-            numbered[:, 2] = np.arange(1, len(components) + 1)
-            _, ends, (inside, positions) = overlay(
-                runs, complete_row(self.grid.width, numbered)
-            )
-            eligible = (inside != 0) & (positions != 0)
-            # A rule with no eligible cells never needs a reference point.
-            if eligible.any():
-                ids = components[positions[eligible] - 1, 2]
-                eligible[eligible] = selected(ids, self._reference_component_ids)
-        elif self.rule["unassigned_only"]:
-            _, ends, (inside, owners) = overlay(
-                runs, self.starting_ownership.row(row_index)
-            )
-            eligible = (inside != 0) & (owners == 0)
-        else:
+            matches = _masked_components(components, *runs, 1)
+            # Resolve the reference points only if the area contains eligible cells.
+            if len(matches):
+                matches[:, 2] = selected(matches[:, 2], self._reference_component_ids)
+            return complete_row(self.grid.width, matches)
+        if not self.rule["unassigned_only"]:
             return runs
+        _, ends, (inside, owners) = overlay(
+            runs, self.starting_ownership.row(row_index)
+        )
+        eligible = (inside != 0) & (owners == 0)
         return merge_adjacent_runs(
             ends.astype(np.uint32, copy=False), eligible.astype(np.uint32)
         )
@@ -724,14 +716,8 @@ class Scope:
                 selected(component_runs[:, 2], component_ids)
             ]
             if len(selected_runs):
-                mask_spans_by_class.append(
-                    np.column_stack(
-                        (
-                            selected_runs[:, :2],
-                            np.ones(len(selected_runs), dtype=np.uint32),
-                        )
-                    )
-                )
+                selected_runs[:, 2] = 1
+                mask_spans_by_class.append(selected_runs)
         if not mask_spans_by_class:
             return empty_row(self.grid.width)
         return complete_row(self.grid.width, merge_spans(mask_spans_by_class))
