@@ -1,13 +1,14 @@
 """Measure distances and sample paths on the WGS84 ellipsoid."""
 
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from fractions import Fraction
 from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from pyproj import Geod
+from shapely.affinity import translate
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry
 
@@ -125,17 +126,62 @@ def longitude_shift(first: float, last: float) -> int:
 
 
 def fits_signed_grid(geometry: BaseGeometry) -> bool:
-    """Check whether the bounds alone rule out a longitude shift.
+    """Check whether a source shape needs no longitude alignment.
 
     Args:
         geometry: Source line or polygon before alignment.
 
     Returns:
+        True if the entire shape lies within one unambiguous longitude span.
+    """
+    west, _, east, _ = geometry.bounds
+    return fits_signed_range(west, east)
+
+
+def fits_signed_range(west: float, east: float) -> bool:
+    """Check whether the longitude range alone rules out a shift.
+
+    Args:
+        west: Minimum source longitude in degrees.
+        east: Maximum source longitude in degrees.
+
+    Returns:
         True when no edge can reach half a turn or touch either copy of 180°.
         Wider shapes need a decision for each edge.
     """
-    west, _, east, _ = geometry.bounds
     return -180 < west and east < 180 and east - west < 180
+
+
+def signed_grid_shifts(west: float, east: float) -> Iterator[int]:
+    """Find the longitude shifts for a closed query on the signed grid.
+
+    Args:
+        west: Minimum longitude in degrees.
+        east: Maximum longitude in degrees.
+
+    Yields:
+        Zero and the whole turns needed to include both signs of 180°.
+    """
+    yield 0
+    if west <= -180:
+        yield 360
+    if east >= 180:
+        yield -360
+
+
+def signed_grid_copies[T: BaseGeometry](shape: T) -> Iterator[T]:
+    """Place a continuous shape on each turn that touches the signed grid.
+
+    Args:
+        shape: WGS84 geometry, possibly extending past a projected crop edge.
+
+    Yields:
+        The original shape and a copy shifted one turn at either edge.
+        Keeping the whole shape preserves direction at a stream contact.
+    """
+    west, _, east, _ = shape.bounds
+    for shift in signed_grid_shifts(west, east):
+        yield translate(shape, xoff=shift) if shift else shape
 
 
 class LongitudePath:

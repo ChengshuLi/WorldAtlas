@@ -53,6 +53,27 @@ class BasinTests(unittest.TestCase):
         """
         return Basins([self.path], 'DEST', groups or {3: [100], 7: [200]}, [0, 0, 2, 2])
 
+    def test_shared_meridian_between_basin_groups_is_ambiguous_from_both_crops(self):
+        for crs in ('EPSG:4326', 'EPSG:3857', 'EPSG:3832'):
+            with self.subTest(crs=crs):
+                self.check_shared_meridian(crs)
+
+    def check_shared_meridian(self, crs):
+        path = self.root / 'edge.shp'
+        write_basin_shapefile(path, 'DEST', [
+            (100, box(179, 0, 180, 1)), (200, box(-180, 0, -179, 1))
+        ], crs=crs)
+        for sign in (-1, 1):
+            edge = sign * 180
+            bounds = box(sign * 179, 0, edge, 1).bounds
+            basins = Basins([path], 'DEST', {3: [100], 7: [200]}, bounds)
+            self.assertEqual(basins.basin_ids_at_point((edge, .5)), {100, 200})
+            self.assertEqual(basins.group_at_point((edge, .5)), -1)
+            inside = sign * 179.75
+            self.assertEqual(basins.group_at_point((inside, .5)), 3 if sign > 0 else 7)
+            line = LineString([(sign * 179.5, .5), (edge, .5)])
+            self.assertEqual(basins.river_exit_group_and_point(line), (-1, None))
+
     def test_source_values_map_to_actual_construction_groups(self):
         basins = self.basins()
         self.assertEqual(basins.group_at_point((.5, 1)), 3)

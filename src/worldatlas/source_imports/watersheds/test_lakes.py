@@ -62,6 +62,20 @@ class LakeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'known drainage'):
             self.read([self.outflow], {'8': [1], '9': [1]})
 
+    def test_lake_outlet_can_start_on_either_copy_of_the_same_shore(self):
+        for sign in (-1, 1):
+            edge = sign * 180
+            self.lake = box(sign * 179, 0, edge, 1)
+            bounds = self.lake.bounds
+            for x in (edge, -edge):
+                exit_way = [(x, .5), (-sign * 179, .5)]
+                self.assertEqual(
+                    self.read([exit_way], {'8': [1]}, bounds=bounds),
+                    {8: [self.lake]},
+                )
+                with self.assertRaisesRegex(ValueError, 'expected outlet'):
+                    self.read([exit_way], {'8': [1]}, reverse=[1], bounds=bounds)
+
     def test_two_outlets_require_one_destination(self):
         ways = [self.outflow, [(1.2, 4), (0, 4)]]
         for outlet in [1, 2]:

@@ -43,6 +43,7 @@ from worldatlas.source_imports.watersheds.lakes import (
 )
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
+    geographic_envelope,
     native_terrain_coverage,
     prepare_elevation_grid,
 )
@@ -316,12 +317,7 @@ def _read_terrain_drainage(
         ).transform_bounds(*domain['bounds'], densify_pts=21, errcheck=True)
         for domain in domains
     ]
-    bounds = [
-        min(b[0] for b in geographic_bounds),
-        min(b[1] for b in geographic_bounds),
-        max(b[2] for b in geographic_bounds),
-        max(b[3] for b in geographic_bounds),
-    ]
+    bounds = geographic_envelope(geographic_bounds)
     coastal_land = None
     if 'coastal_land' in terrain_settings:
         coastal_land = CoastalLand(
@@ -345,12 +341,12 @@ def _read_terrain_drainage(
     if network.drainage_nodes:
         # A stream can cross our terrain crop and reach its outlet
         # farther away. Read the basin map far enough to find that outlet.
-        bounds = [
+        bounds = (
             min(bounds[0], min(p[0] for p in network.drainage_nodes.values())),
             min(bounds[1], min(p[1] for p in network.drainage_nodes.values())),
             max(bounds[2], max(p[0] for p in network.drainage_nodes.values())),
             max(bounds[3], max(p[1] for p in network.drainage_nodes.values())),
-        ]
+        )
     basins = Basins(
         [sources.resolve_vector_path(source) for source in drainage_settings['basins']],
         drainage_settings['basin_attribute'],

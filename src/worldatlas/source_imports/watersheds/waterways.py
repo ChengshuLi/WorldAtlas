@@ -33,7 +33,13 @@ from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.ogr import geometry_layer
-from worldatlas.geodesy.wgs84 import LongitudePath, shifts_on_grid, split_dateline
+from worldatlas.geodesy.wgs84 import (
+    LongitudePath,
+    fits_signed_range,
+    shifts_on_grid,
+    signed_grid_copies,
+    split_dateline,
+)
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.watersheds.basins import Basins
 from worldatlas.source_imports.watersheds.terrain import (
@@ -212,14 +218,13 @@ def _shared_segment_ends(
 def rectangles_from_wgs84_bounds(
     bounds: tuple[float, float, float, float],
 ) -> tuple[Polygon, ...]:
-    """Convert WGS84 bounds to one or two rectangles.
+    """Split a WGS84 crop into non-wrapping rectangles.
 
     Args:
         bounds: (west, south, east, north) in degrees.
 
     Returns:
-        A tuple of Shapely polygons. If west exceeds east, split the
-        rectangle at the longitude seam.
+        One rectangle for increasing bounds or two for a wrapped crop.
     """
     west, south, east, north = bounds
     if west <= east:
@@ -639,7 +644,7 @@ class Waterways:
         if not self.nodes:
             return self.nodes, {}
         west, east = min(self.nodes.values())[0], max(self.nodes.values())[0]
-        if -180 < west and east < 180 and east - west < 180:
+        if fits_signed_range(west, east):
             return self.nodes, {}
 
         # OSM may split a river at the date line. Every way sharing that
@@ -755,25 +760,44 @@ class Waterways:
             ]
         )
 
-    def way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
-        """Find indexed stream ways that intersect any supplied shape.
+    def stream_contacts[T: BaseGeometry](
+        self, shape: T
+    ) -> Iterator[tuple[T, list[str]]]:
+        """Keep a spatial query in the same frame as its stream contacts.
 
         Args:
-            shapes: Rectangles or other search geometries.
+            shape: Continuous WGS84 geometry on the signed grid.
 
-        Returns:
-            Unique OSM way IDs in spatial index order.
+        Yields:
+            Each equivalent query and the complete stream IDs it intersects.
+            Use that query for further geometry checks against the same ways.
         """
         way_ids, tree = self._waterway_index
-        indices = {
-            int(index)
-            for shape in shapes
-            for index in tree.query(shape, predicate='intersects')
-        }
-        matches = [way_ids[index] for index in sorted(indices)]
-        for way in matches:
-            self._require_signed_stream(way)
-        return matches
+        for query in signed_grid_copies(shape):
+            matches = sorted(
+                way_ids[i] for i in tree.query(query, predicate='intersects')
+            )
+            for way in matches:
+                self._require_signed_stream(way)
+            yield query, matches
+
+    def way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
+        """Find streams that meet any supplied shape, including at 180°.
+
+        Args:
+            shapes: Rectangles or other signed WGS84 search geometries.
+
+        Returns:
+            Sorted unique OSM way IDs.
+        """
+        return sorted(
+            {
+                way
+                for shape in shapes
+                for _, ways in self.stream_contacts(shape)
+                for way in ways
+            }
+        )
 
     def require_known_drainage_in_bounds(
         self,
@@ -789,12 +813,13 @@ class Waterways:
         Raises:
             ValueError: A relevant way has missing geometry or an unresolved route.
         """
-        areas = [
-            area
-            for rectangle in bounds
-            for area in rectangles_from_wgs84_bounds(rectangle)
-        ]
-        relevant = set(self.way_ids_intersecting_shapes(areas))
+        areas = []
+        relevant = set()
+        for rectangle in bounds:
+            for area in rectangles_from_wgs84_bounds(rectangle):
+                for query, ways in self.stream_contacts(area):
+                    areas.append(query)
+                    relevant.update(ways)
         relevant_nodes = {node for ident in relevant for node in self.ways[ident].nodes}
         # Say a stream uses A → B but B is missing. Stop if A lies in the
         # crop or joins a complete stream that reaches the crop.
@@ -886,22 +911,30 @@ class Waterways:
                 coordinates and OSM way IDs of the first crossing.
         """
         shared_forks = shared_forks or {}
-        coordinates = np.asarray(geometry.coords)
-        ways = self.way_ids_intersecting_shapes((geometry,))
-        point_hits, overlaps = self._boundary_intersections(geometry, coordinates, ways)
-        crossings, along_boundary_arms = self._crossings_along_boundary(
-            geometry, ways, overlaps, followed_source_line
-        )
-
-        junctions, river_ends, shared = self._crossings_at_contacts(
-            geometry,
-            coordinates,
-            ways,
-            point_hits,
-            along_boundary_arms,
-            shared_forks,
-            crossings,
-        )
+        junctions, river_ends, shared = set(), set(), {}
+        crossings = defaultdict(set)
+        for boundary, ways in self.stream_contacts(geometry):
+            coordinates = np.asarray(boundary.coords)
+            point_hits, overlaps = self._boundary_intersections(
+                boundary, coordinates, ways
+            )
+            local, along_boundary_arms = self._crossings_along_boundary(
+                boundary, ways, overlaps, followed_source_line
+            )
+            nodes, ends, forks = self._crossings_at_contacts(
+                boundary,
+                coordinates,
+                ways,
+                point_hits,
+                along_boundary_arms,
+                shared_forks,
+                local,
+            )
+            junctions.update(nodes)
+            river_ends.update(ends)
+            shared.update(forks)
+            for point, ids in local.items():
+                crossings[point].update(ids)
         indexed_way_ids, _ = self._waterway_index
         result: RiverCrossingReport = {
             'indexed_river_and_stream_ways': len(indexed_way_ids),
@@ -1176,7 +1209,8 @@ class Waterways:
             # channel can leave that river, so skip the stretches the recipe
             # chose here. The check for crossings at individual points still runs.
             if followed_source_line is not None:
-                shared_line = shared_line.difference(followed_source_line)
+                for followed in signed_grid_copies(followed_source_line):
+                    shared_line = shared_line.difference(followed)
                 if shared_line.is_empty:
                     continue
             for index, (upstream, downstream_node) in enumerate(
@@ -1436,6 +1470,10 @@ def rasterize_waterways(
     source_crs = osr.SpatialReference()
     source_crs.ImportFromEPSG(4326)
     source_crs.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    # A projected grid already projects both signs onto the same meridian.
+    # On a geographic raster GDAL assigns an edge to the cell on its right.
+    if grid.transform[0] == -180 and destination.GetSpatialRef().IsGeographic():
+        shapes = [copy for shape in shapes for copy in signed_grid_copies(shape)]
     geometry = pa.array(to_wkb(list(shapes)), type=pa.binary())
     if len(geometry):
         vector, layer = geometry_layer(geometry, source_crs)

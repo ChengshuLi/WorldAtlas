@@ -9,6 +9,7 @@ from pydantic import Field
 from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.geodesy.geojson import validate_geometry
+from worldatlas.geodesy.wgs84 import signed_grid_copies
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import Sources, VectorSelection
 from worldatlas.source_imports.vector.features import read_provider_geometries
@@ -48,25 +49,28 @@ def _outlet_group(
     """
     exits = set()
     groups = set()
-    for way in network.way_ids_intersecting_shapes((lake,)):
+    contacts = (
+        (query, way) for query, ways in network.stream_contacts(lake) for way in ways
+    )
+    for water, way in contacts:
         line = network.way_line(way)
-        wet = line.intersection(lake)
+        wet = line.intersection(water)
         # A way can start on shore or pass through the lake. A grazing
         # contact, a shared bank or repeated crossings cannot prove an exit.
         if (
             not line.is_simple
             or not isinstance(wet, (Point, LineString))
-            or line.intersection(lake.boundary).length > 0
+            or line.intersection(water.boundary).length > 0
             or (isinstance(wet, Point) and not line.boundary.covers(wet))
         ):
             raise ValueError(f'ambiguous lake contact on OSM way {way}')
         end_point = Point(line.coords[-1])
-        if not lake.covers(end_point):
-            if Polygon(lake.exterior).covers(end_point):
+        if not water.covers(end_point):
+            if Polygon(water.exterior).covers(end_point):
                 raise ValueError(f'OSM way {way} ends on a lake island')
             exits.add(way)
         for (start, first), (end, last) in network.iter_way_connection_pairs(way):
-            if not network.way_line(way, start, end).intersects(lake):
+            if not network.way_line(way, start, end).intersects(water):
                 continue
             destinations = assigned.get((first, last), ())
             if len(destinations) != 1:
@@ -79,6 +83,22 @@ def _outlet_group(
     if len(groups) != 1:
         raise ValueError(f'conflicting drainage groups at lake outlet {outlet}')
     return groups.pop()
+
+
+def _lake_queries(bounds: tuple[float, float, float, float]) -> list[Polygon]:
+    """Use the same closed crop for lake selection and rasterization.
+
+    Args:
+        bounds: West, south, east and north in WGS84 degrees.
+
+    Returns:
+        Rectangles covering the crop on both sides of the date line.
+    """
+    return [
+        query
+        for area in rectangles_from_wgs84_bounds(bounds)
+        for query in signed_grid_copies(area)
+    ]
 
 
 def read_lake_destinations(
@@ -105,7 +125,7 @@ def read_lake_destinations(
     """
     if not layers:
         return {}
-    crops = [area for crop in bounds for area in rectangles_from_wgs84_bounds(crop)]
+    crops = [area for crop in bounds for area in _lake_queries(crop)]
     lakes = defaultdict(list)
     for layer in layers:
         geometries = read_provider_geometries(
@@ -150,7 +170,7 @@ def seed_lake_outlets(
     if not lakes:
         return coast
     # A divide can span many crops. Allocate masks only where a lake meets the crop.
-    areas = rectangles_from_wgs84_bounds(grid.geographic_bounds())
+    areas = _lake_queries(grid.geographic_bounds())
     stops = coast
     for group, polygons in lakes.items():
         local = [p for p in polygons if any(p.intersects(area) for area in areas)]

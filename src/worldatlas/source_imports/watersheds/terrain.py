@@ -52,6 +52,18 @@ def native_terrain_coverage(
                 errcheck=True,
             )
         )
+    return geographic_envelope(geographic_bounds)
+
+
+def geographic_envelope(geographic_bounds: Sequence[Bounds]) -> Bounds:
+    """Enclose WGS84 crops with a single non-wrapping vector query.
+
+    Args:
+        geographic_bounds: West, south, east, north in degrees for each crop.
+
+    Returns:
+        The combined bounds, spanning both edges for a wrapped crop.
+    """
     return (
         min(-180 if east < west else west for west, _, east, _ in geographic_bounds),
         min(bounds[1] for bounds in geographic_bounds),

@@ -12,6 +12,7 @@ from pyproj import CRS, Transformer
 from shapely import from_wkb, transform
 from shapely.geometry.base import BaseGeometry
 
+from worldatlas.geodesy.wgs84 import signed_grid_copies, signed_grid_shifts
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.catalog import catalog_sources
@@ -30,7 +31,8 @@ def read_vector_features(
         fields: Names of string or integer attributes to read with each shape.
 
     Yields:
-        Whole feature geometry in WGS84 and the requested attributes, in order.
+        Whole features in the query's longitude frame and their attributes.
+        At 180°, include features touching the opposite copy of the edge.
 
     Raises:
         ValueError: The source lacks a single layer or a coordinate reference.
@@ -44,23 +46,44 @@ def read_vector_features(
         if reference is None:
             raise ValueError('source requires its coordinate reference')
         source_crs = CRS.from_wkt(reference.ExportToWkt())
-        # GDAL expects the spatial filter in the layer's native coordinates.
-        layer.SetSpatialFilterRect(
-            *Transformer.from_crs(wgs84, source_crs, always_xy=True).transform_bounds(
-                *bounds, densify_pts=21, errcheck=True
-            )
+        to_source = Transformer.from_crs(wgs84, source_crs, always_xy=True)
+        # A Pacific-centred projection can return 179° followed by 181°.
+        # Preserve that edge until the whole polygon is on the query grid.
+        to_wgs84 = Transformer.from_crs(
+            source_crs, wgs84, always_xy=True, force_over=True
         )
-        to_wgs84 = Transformer.from_crs(source_crs, wgs84, always_xy=True)
         project = not source_crs.equals(wgs84, ignore_axis_order=True)
-        for feature in layer:
-            geometry = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
-            if project:
-                geometry = transform(  # pyright: ignore[reportCallIssue]
-                    geometry,
-                    to_wgs84.transform,  # pyright: ignore[reportArgumentType]
-                    interleaved=False,
+        west, south, east, north = bounds
+        shifts = tuple(signed_grid_shifts(west, east))
+        seen = set()
+        for shift in shifts:
+            # Only the edge of a shifted envelope can meet signed source data.
+            left = max(-180, west + shift)
+            right = min(180, east + shift)
+            layer.SetSpatialFilterRect(
+                *to_source.transform_bounds(
+                    left, south, right, north, densify_pts=21, errcheck=True
                 )
-            yield geometry, tuple(feature[field] for field in fields)
+            )
+            for feature in layer:
+                # Different longitude windows may hit the same native feature.
+                if len(shifts) > 1:
+                    fid = feature.GetFID()
+                    if fid in seen:
+                        continue
+                    seen.add(fid)
+                geometry = from_wkb(bytes(feature.GetGeometryRef().ExportToWkb()))
+                if project:
+                    geometry = transform(  # pyright: ignore[reportCallIssue]
+                        geometry,
+                        to_wgs84.transform,  # pyright: ignore[reportArgumentType]
+                        interleaved=False,
+                    )
+                values = tuple(feature[field] for field in fields)
+                for part in signed_grid_copies(geometry):
+                    left, _, right, _ = part.bounds
+                    if left <= east and right >= west:
+                        yield part, values
 
 
 def gdal_dataset_path(path: Path | str, member: str | None = None) -> str:
