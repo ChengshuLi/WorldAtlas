@@ -36,6 +36,7 @@ from worldatlas.source_imports.watersheds.boundary import (
 from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.drainage import (
     compute_cell_flow,
+    count_destinations,
     trace_destination_masks,
     unique_destination_labels,
 )
@@ -604,7 +605,9 @@ def _classify_shore(
     """
     ocean = coastal_land.ocean_cells(grid)
     outlets, coastal_labels = basins.classify_coastal_outlets(grid, ocean)
-    unique_seeds = unique_destination_labels(seeds, grid.elevation.shape)
+    unique_seeds = unique_destination_labels(
+        seeds, count_destinations(seeds, grid.elevation.shape)
+    )
     conflict = (
         (unique_seeds >= 0) & (coastal_labels >= 0) & (unique_seeds != coastal_labels)
     )
@@ -673,26 +676,30 @@ def _add_domain_divide(
     )
 
     closed_cells, covered_sinks = _seed_reviewed_destinations(grid, seeds, sinks, heads)
-    outlets, coastal_labels, ocean = None, None, None
-    coast_report: CoastalReport | None = None
-    if drainage.coastal_land is not None:
-        outlets, ocean, coastal_labels, coast_report = _classify_shore(
-            grid, drainage.coastal_land, basins, seeds
-        )
-    flow_outlets = seed_lake_outlets(grid, drainage.lakes, seeds, outlets)
+    coast = (
+        _classify_shore(grid, drainage.coastal_land, basins, seeds)
+        if drainage.coastal_land is not None
+        else None
+    )
+    flow_outlets = seed_lake_outlets(
+        grid, drainage.lakes, seeds, coast.outlets if coast is not None else None
+    )
     seed_seconds = time.monotonic() - step
     step = time.monotonic()
     filled_elevation, flow = compute_cell_flow(grid, closed_cells, outlets=flow_outlets)
     terminals = basins.classify_crop_exits(grid, flow)
-    if coastal_labels is not None and coast_report is not None:
-        assert outlets is not None and ocean is not None
+    coast_report = None
+    if coast is not None:
         coastal_labels, coverage_report = basins.classify_uncovered_outlets(
-            grid, flow, outlets & ~ocean, coastal_labels, seeds
+            grid, flow, coast.outlets & ~coast.ocean, coast.drainage_groups, seeds
         )
+        coast_report = coast.report
         coast_report['source_coverage'] = coverage_report
         # At ocean and shore stops, use the shoreline results in
         # place of the crop-edge lookup, even if the group is unknown.
-        terminals[outlets] = coastal_labels[outlets]
+        terminals[coast.outlets] = coastal_labels[coast.outlets]
+        # Release both coastal label grids before allocating the catchment masks.
+        del coast, coastal_labels
     labels = trace_destination_masks(flow, seeds, terminals)
     drainage_seconds = time.monotonic() - step
     step = time.monotonic()
@@ -705,8 +712,9 @@ def _add_domain_divide(
     )
     for fork in forks:
         fork.exits.update(_fork_exits(fork, network, grid, labels))
+    counts = count_destinations(labels, flow.shape)
     if heads:
-        destinations = unique_destination_labels(labels, flow.shape)
+        destinations = unique_destination_labels(labels, counts)
         for head in heads:
             connections[head.section] = trace_flow_to_stream(
                 grid,
@@ -717,17 +725,14 @@ def _add_domain_divide(
                 head.settings['outside_groups'],
                 head.stream,
             )
-    destination_count = np.zeros(flow.shape, dtype='int64')
-    for cells in labels.values():
-        destination_count += cells
     report: TerrainCropReport = {
         'bounds': bounds,
         'output_bounds': output_bounds,
         'shape': list(flow.shape),
         'bounds_crs': bounds_crs,
         'secondary_cells': grid.secondary_cells,
-        'unknown_cells': int((destination_count == 0).sum()),
-        'shared_drainage_cells': int((destination_count > 1).sum()),
+        'unknown_cells': int((counts == 0).sum()),
+        'shared_drainage_cells': int((counts > 1).sum()),
         'raised_cells': int((filled_elevation > grid.elevation).sum()),
         'max_raise_m': float((filled_elevation - grid.elevation).max()),
         'seeds': seed_report,

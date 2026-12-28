@@ -15,7 +15,9 @@ from worldatlas.source_imports.boundaries.assembly import ResolvedSection, selec
 from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.calculation import _fork_exits, _ReviewedFork
-from worldatlas.source_imports.watersheds.drainage import unique_destination_labels
+from worldatlas.source_imports.watersheds.drainage import (
+    count_destinations, unique_destination_labels,
+)
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways, rasterize_waterway_destinations, rasterize_waterways,
 )
@@ -730,7 +732,8 @@ class WaterwayTests(unittest.TestCase):
         assigned, _ = network.trace_destinations_from_ways({3: ['10'], 9876543210: ['20']})
         seeds, report, way_ids = rasterize_waterway_destinations(network, assigned, grid)
         self.assertEqual(set(way_ids), set(network.way_ids_intersecting_grid_bounds(grid)))
-        np.testing.assert_array_equal(unique_destination_labels(seeds, grid.elevation.shape),
+        counts = count_destinations(seeds, grid.elevation.shape)
+        np.testing.assert_array_equal(unique_destination_labels(seeds, counts),
                                       [[3, 3], [9876543210, 9876543210]])
         self.assertEqual(report['shared_seed_cells'], 0)
 

@@ -45,6 +45,7 @@ from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.boundaries.assembly import SourceCuts, Vertex
 from worldatlas.source_imports.watersheds.basins import Basins
+from worldatlas.source_imports.watersheds.drainage import count_destinations
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     wrap_array_as_raster,
@@ -1537,13 +1538,9 @@ def rasterize_waterway_destinations(
             if group in assigned.get((first, last), ())
         ]
         seeds[group] = rasterize_waterways(lines, grid)
-    # A cell marked for groups 3 and 7 adds one to each group's total
-    # and counts once as a shared cell.
-    count = np.zeros(grid.elevation.shape, dtype='int64')
-    for cells in seeds.values():
-        count += cells
+    counts = count_destinations(seeds, grid.elevation.shape)
     report: WaterwayRasterReport = {
-        'shared_seed_cells': int((count > 1).sum()),
+        'shared_seed_cells': int((counts > 1).sum()),
         'seed_cells': {str(group): int(cells.sum()) for group, cells in seeds.items()},
         'nearby_ways': len(way_ids),
     }

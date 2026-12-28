@@ -415,8 +415,26 @@ def trace_cell_group_labels(
     )
 
 
-def unique_destination_labels(
+def count_destinations(
     memberships: Mapping[int, np.ndarray], shape: tuple[int, int]
+) -> np.ndarray:
+    """Count how many drainage groups each cell reaches.
+
+    Args:
+        memberships: Boolean cell masks by destination group.
+        shape: Grid dimensions in rows and columns, even when no groups exist.
+
+    Returns:
+        A grid of counts sized for the number of groups, regardless of their IDs.
+    """
+    counts = np.zeros(shape, dtype=np.min_scalar_type(len(memberships)))
+    for cells in memberships.values():
+        counts += cells
+    return counts
+
+
+def unique_destination_labels(
+    memberships: Mapping[int, np.ndarray], counts: np.ndarray
 ) -> np.ndarray:
     """Return a group only where exactly one destination is known.
 
@@ -425,17 +443,15 @@ def unique_destination_labels(
 
     Args:
         memberships: Mapping from group IDs to Boolean grids marking their catchments.
-        shape: Row and column dimensions of the output grid.
+        counts: Per-cell counts from count_destinations for these same masks.
 
     Returns:
         A grid of group IDs, with -1 for both unknown and shared drainage.
     """
-    labels = np.full(shape, UNKNOWN, dtype='int64')
-    count = np.zeros(shape, dtype='int64')
+    labels = np.full(counts.shape, UNKNOWN, dtype='int64')
     for group, cells in memberships.items():
         labels[cells] = group
-        count += cells
-    labels[count != 1] = UNKNOWN
+    labels[counts != 1] = UNKNOWN
     return labels
 
 

@@ -6,8 +6,8 @@ import numpy as np
 from pyproj import Geod, Transformer
 
 from worldatlas.source_imports.watersheds.drainage import (
-    cells_draining_to, compute_cell_flow, neighbor_distances_metres, trace_cell_group_labels,
-    trace_destination_masks, unique_destination_labels,
+    cells_draining_to, compute_cell_flow, count_destinations, neighbor_distances_metres,
+    trace_cell_group_labels, trace_destination_masks, unique_destination_labels,
 )
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -24,7 +24,16 @@ class DrainageTests(unittest.TestCase):
             np.testing.assert_array_equal(labels[group], [[True, True, False, False]])
         # The first two cells reach both groups. They cannot be labeled
         # with a single group, so the single-label grid shows -1.
-        np.testing.assert_array_equal(unique_destination_labels(labels, flow.shape), [[-1, -1, -1, -1]])
+        counts = count_destinations(labels, flow.shape)
+        np.testing.assert_array_equal(counts, [[2, 2, 0, 0]])
+        np.testing.assert_array_equal(
+            unique_destination_labels(labels, counts), [[-1, -1, -1, -1]]
+        )
+
+    def test_destination_counts_preserve_empty_grids_and_large_overlaps(self):
+        np.testing.assert_array_equal(count_destinations({}, (1, 2)), [[0, 0]])
+        masks = dict.fromkeys(range(256), np.array([[True, False]]))
+        np.testing.assert_array_equal(count_destinations(masks, (1, 2)), [[256, 0]])
 
     def test_three_real_groups_and_a_shared_seed_do_not_need_consecutive_ids(self):
         flow = np.array([[1, -1, 3, -1, -1]])
