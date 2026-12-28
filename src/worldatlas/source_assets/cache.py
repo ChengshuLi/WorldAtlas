@@ -8,6 +8,7 @@ import zipfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from typing import IO, NamedTuple
 
@@ -96,24 +97,6 @@ def _zip_member(spec: ArchiveMember[R2ObjectPin]) -> tuple[R2ObjectPin, str]:
     ):
         raise ValueError("unsafe ZIP member")
     return archive, member
-
-
-def _check_file(
-    path: Path, digest: str, size: int, checksum: Callable[[Path], str]
-) -> None:
-    """Verify a local file's byte count and SHA-256.
-
-    Args:
-        path: File to verify.
-        digest: Expected lowercase SHA-256.
-        size: Expected number of bytes.
-        checksum: Compute the SHA-256 of the local file.
-
-    Raises:
-        ValueError: The path is not a file or the bytes differ.
-    """
-    if not path.is_file() or path.stat().st_size != size or checksum(path) != digest:
-        raise ValueError(f"source file size or hash mismatch: {path}")
 
 
 class SourceCache:
@@ -257,37 +240,90 @@ class SourceCache:
             The verified path and whether this call fetched bytes from R2.
             Extracting a member from a cached ZIP counts as local reuse.
         """
-        path, digest, size = self._entry(spec)
-        identity = (path, digest, size)
-        if path.exists():
-            stamp = file_stamp(path.stat())
-            if self._verified.get(identity) == stamp:
-                return path, False
-            _check_file(path, digest, size, self._checksum)
-            downloaded = False
-        else:
-            pending_directory = self._pending_download_directory or path.parent
-            for directory in {path.parent, pending_directory}:
-                directory.mkdir(parents=True, exist_ok=True)
-            output = NamedTemporaryFile(
-                dir=pending_directory, prefix="download-", delete=False
-            )
-            pending = Path(output.name)
+        identity = self._entry(spec)
+        path, digest, size = identity
+        downloaded = False
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            downloaded, published = self._publish(spec, path, digest, size)
+            info = path.stat()
+            # Adding and removing a hard link changes only the last stamp field
+            # (ctime). Reuse the checksum only for the file we just published.
+            stamp = file_stamp(info)
+            if published is not None and published[:-1] == stamp[:-1]:
+                self._verified[identity] = stamp
+                return path, downloaded
+
+        if self._verified.get(identity) != file_stamp(info):
             try:
-                with output:
-                    downloaded = self._write(spec, size, output.file)
-                _check_file(pending, digest, size, self._checksum)
-                try:
-                    os.link(pending, path)
-                except FileExistsError:
-                    # Another process created the final file first. Check its
-                    # size and checksum before returning that file.
-                    _check_file(path, digest, size, self._checksum)
-            finally:
-                pending.unlink(missing_ok=True)
-            stamp = file_stamp(path.stat())
-        self._verified[identity] = stamp
+                stamp = self._check_file(path, digest, size, info)
+            except ValueError:
+                # A concurrent publisher may have removed its temporary link
+                # during hashing. Verify the final file once more in that case.
+                current = path.stat()
+                if current.st_nlink >= info.st_nlink:
+                    raise
+                stamp = self._check_file(path, digest, size, current)
+            self._verified[identity] = stamp
         return path, downloaded
+
+    def _check_file(
+        self, path: Path, digest: str, size: int, info: os.stat_result
+    ) -> FileStamp:
+        """Verify a file against its pin and check that it stayed unchanged.
+
+        Args:
+            path: File to verify.
+            digest: Expected lowercase SHA-256.
+            size: Expected number of bytes.
+            info: File metadata from before verification.
+
+        Returns:
+            The verified file's stamp.
+
+        Raises:
+            ValueError: The file differs from the pin or changed during verification.
+        """
+        if (
+            not S_ISREG(info.st_mode)
+            or info.st_size != size
+            or self._checksum(path) != digest
+        ):
+            raise ValueError(f"source file size or hash mismatch: {path}")
+        stamp = file_stamp(info)
+        if file_stamp(path.stat()) != stamp:
+            raise ValueError(f"source changed during verification: {path}")
+        return stamp
+
+    def _publish(
+        self, spec: RemoteFile, path: Path, digest: str, size: int
+    ) -> tuple[bool, FileStamp | None]:
+        """Publish a verified download or ZIP member without replacing another writer.
+
+        Args:
+            spec: Expected file bytes and their R2 or ZIP location.
+            path: Final cache path.
+            digest: Expected lowercase SHA-256.
+            size: Expected number of bytes.
+
+        Returns:
+            Whether we downloaded bytes and the temporary file's verified stamp.
+            A competing writer's file needs its own verification, so its stamp is None.
+        """
+        pending_directory = self._pending_download_directory or path.parent
+        for directory in {path.parent, pending_directory}:
+            directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=pending_directory, prefix="download-") as output:
+            pending = Path(output.name)
+            downloaded = self._write(spec, size, output.file)
+            output.flush()
+            stamp = self._check_file(pending, digest, size, pending.stat())
+            try:
+                os.link(pending, path)
+            except FileExistsError:
+                return downloaded, None
+            return downloaded, stamp
 
     def _download(self, bucket: str, key: str, size: int, output: IO[bytes]) -> None:
         """Stream one R2 object, check its byte count, and record the transfer time.
