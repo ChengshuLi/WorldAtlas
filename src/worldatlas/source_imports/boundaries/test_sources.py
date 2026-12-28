@@ -65,6 +65,22 @@ class SourceGeometryTests(unittest.TestCase):
         line = read_line(sources, dict(source='river', relation='30', role='main_stream'))
         self.assertEqual(list(line.coords), [(0., 0.), (1., 1.), (2., 0.)])
 
+    def test_relation_rejects_incomplete_selected_ways(self):
+        path = self.root / 'river.osm'
+        for refs in ('<nd ref="2"/>', '<nd ref="2"/><nd ref="3"/>'):
+            with self.subTest(refs=refs):
+                path.write_text(
+                    '<osm version="0.6"><node id="1" lon="0" lat="0"/>'
+                    '<node id="2" lon="1" lat="1"/>'
+                    '<way id="10"><nd ref="1"/><nd ref="2"/></way>'
+                    f'<way id="20">{refs}</way>'
+                    '<relation id="30"><member type="way" ref="10" role="main_stream"/>'
+                    '<member type="way" ref="20" role="main_stream"/></relation></osm>'
+                )
+                sources = Sources({'river': path})
+                with self.assertRaisesRegex(ValueError, 'missing nodes'):
+                    read_line(sources, dict(source='river', relation=30, role='main_stream'))
+
     def test_selected_geojson_archive_member_is_read_without_extraction(self):
         archive = self.root / 'provider.zip'
         geometry = {'type': 'LineString', 'coordinates': [[0, 0], [1, 1]]}

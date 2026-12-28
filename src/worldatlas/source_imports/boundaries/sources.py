@@ -676,7 +676,8 @@ class Sources:
             boundary recipe supplies the locations where its own line stops.
 
         Raises:
-            ValueError: The selected members do not form one open, connected chain.
+            ValueError: A selected way is incomplete or the selected members
+                do not form one open, connected chain.
         """
         network = self.read_osm_network([specification['source']])
         _, members = network.relations[str(specification['relation'])]
@@ -685,7 +686,7 @@ class Sources:
         adjacent = {}
         for kind, reference, role in members:
             if kind == 'way' and role == specification['role']:
-                nodes = network.ways[reference].nodes
+                nodes = network.way_node_ids(reference)
                 for first, last in pairwise(nodes):
                     adjacent.setdefault(first, set()).add(last)
                     adjacent.setdefault(last, set()).add(first)
