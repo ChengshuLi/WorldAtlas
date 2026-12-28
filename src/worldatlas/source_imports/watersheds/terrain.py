@@ -250,15 +250,14 @@ class TerrainGrid:
         )
 
     def longitude_reference(self) -> float:
-        """Choose the same longitude turn for all crops of the native grid.
+        """Choose the date-line sign from the crop, independent of other tiles.
 
         Returns:
-            Unwrapped longitude of the original raster's northwest corner.
+            The middle longitude of the crop, or its western edge when the
+            projected bounds wrap and averaging would point toward Greenwich.
         """
-        left, _, _, top, _, _ = self.native_origin or self.transform
-        return Transformer.from_crs(
-            self.crs, 4326, always_xy=True, force_over=True
-        ).transform(left, top, errcheck=True)[0]
+        west, _, east, _ = self.geographic_bounds(force_over=True)
+        return west if east < west else (west + east) / 2
 
     def pixel_positions(self, points: np.ndarray) -> np.ndarray:
         """Project WGS84 vertices onto the native grid before cropping.

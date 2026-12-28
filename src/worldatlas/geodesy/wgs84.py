@@ -275,7 +275,7 @@ def on_native_meridian(point: Sequence[float], reference: float) -> tuple[float,
 
     Args:
         point: Signed WGS84 longitude and latitude in degrees.
-        reference: Longitude of a nearby vertex on the native grid.
+        reference: Longitude from the local terrain crop or a nearby vertex.
 
     Returns:
         The original point with the local spelling of the date line.
@@ -289,7 +289,7 @@ def native_meridian_parts(line: LineString, reference: float) -> Iterator[LineSt
 
     Args:
         line: Continuous line on the signed WGS84 grid.
-        reference: Longitude of the native raster origin.
+        reference: Longitude identifying the local meridian of the terrain crop.
 
     Yields:
         Lines in traversal order. Only edges lying entirely on the opposite

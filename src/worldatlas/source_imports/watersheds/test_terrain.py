@@ -8,11 +8,14 @@ from unittest.mock import patch
 import numpy as np
 from osgeo import gdal
 from pyproj import CRS
+from shapely.geometry import LineString
 
 from worldatlas.geodesy.wgs84 import longitude_in_range
 from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds import terrain
+from worldatlas.source_imports.watersheds.boundary import cell_containing_point
+from worldatlas.source_imports.watersheds.waterways import rasterize_waterways
 from worldatlas.source_imports.watersheds.terrain import (
     prepare_elevation_grid,
     read_native_elevation_crop,
@@ -64,6 +67,19 @@ class TerrainTests(unittest.TestCase):
         path = self.raster('primary.tif', [[1, 2], [3, 4]])
         grid = read_native_elevation_crop([path], [.4, .4, 1.6, 1.6])
         np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
+
+    def test_remote_tile_cannot_move_a_date_line_point_or_stream(self):
+        # A tile centred on 180° extends half a cell beyond the date line.
+        local = self.raster('local.tif', [[1, 2]], (178.5, 1., 0., 1., 0., -1.))
+        remote = self.raster('remote.tif', [[3, 4]], (-45.5, 1., 0., 1., 0., -1.))
+        for files in ([local], [local, remote], [remote, local]):
+            grid = prepare_elevation_grid(files, (179., 0., 180., 1.))
+            for edge in (-180., 180.):
+                with self.subTest(files=files, edge=edge):
+                    self.assertEqual(cell_containing_point(grid, (edge, .5)), (0, 1))
+                    river = LineString([(edge, .75), (edge, .25)])
+                    np.testing.assert_array_equal(rasterize_waterways([river], grid),
+                                                  [[False, True]])
 
     def test_equivalent_hints_on_geographic_rasters_select_the_same_contour(self):
         for code in (4326, 4979, 4269):

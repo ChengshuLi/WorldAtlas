@@ -354,6 +354,23 @@ class WaterwayTests(unittest.TestCase):
             self.assertEqual(np.flatnonzero(full).tolist(), [16, 24, 32])
             np.testing.assert_array_equal(rasterize_waterways([river], crop), full[2:6, :4])
 
+    def test_wide_crop_uses_the_date_line_edge_it_contains(self):
+        # This crop crosses Greenwich and contains +180° but excludes −180°.
+        grid = TerrainGrid(np.zeros((2, 226)), (-45.5, 1., 0., 1., 0., -1.), 'EPSG:4326')
+        for edge in (-180., 180.):
+            self.assertEqual(cell_containing_point(grid, (edge, .5)), (0, 225))
+            line = LineString([(edge, .25), (edge, .75)])
+            np.testing.assert_array_equal(np.argwhere(rasterize_waterways([line], grid)), [[0, 225]])
+
+    def test_polar_crop_places_both_date_line_signs_in_one_cell(self):
+        crs = 'EPSG:3031'
+        x, y = Transformer.from_crs(4326, crs, always_xy=True).transform(180., -85.)
+        grid = TerrainGrid(np.zeros((3, 3)), (x - 1500, 1000., 0., y + 1500, 0., -1000.), crs)
+        for edge in (-180., 180.):
+            self.assertEqual(cell_containing_point(grid, (edge, -85.)), (1, 1))
+            line = LineString([(edge, -85.002), (edge, -84.998)])
+            np.testing.assert_array_equal(np.argwhere(rasterize_waterways([line], grid)), [[1, 1]])
+
     def test_projected_meridian_marks_only_one_column(self):
         # The two signs can round to opposite sides of one native pixel edge.
         crs = 'EPSG:3832'
