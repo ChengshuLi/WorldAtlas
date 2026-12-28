@@ -48,10 +48,9 @@ CREATE TABLE atlas.source_features (
     CONSTRAINT source_features_breaks_check CHECK (section_breaks IS NULL OR (
         geometry->>'type' = 'LineString'
         AND jsonb_typeof(section_breaks) = 'object'
-        AND section_breaks ?& ARRAY['after_edges', 'connector_m', 'sha256']
-        AND section_breaks - ARRAY['after_edges', 'connector_m', 'sha256'] = '{}'::jsonb
+        AND section_breaks ?& ARRAY['after_edges', 'sha256']
+        AND section_breaks - ARRAY['after_edges', 'sha256'] = '{}'::jsonb
         AND jsonb_typeof(section_breaks->'after_edges') = 'array'
-        AND jsonb_typeof(section_breaks->'connector_m') = 'object'
         AND jsonb_typeof(section_breaks->'sha256') = 'string'
         AND section_breaks->>'sha256' ~ '^[0-9a-f]{64}$'
     )),

@@ -2,18 +2,16 @@
 
 from __future__ import annotations
 
-import math
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import cache, cached_property
 from itertools import pairwise
-from typing import TYPE_CHECKING, NamedTuple, TypedDict, cast
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import numpy as np
 from shapely import get_coordinates
-from shapely.geometry import LineString, Point
-from shapely.strtree import STRtree
+from shapely.geometry import LineString
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.geodesy.longitude import (
@@ -26,7 +24,6 @@ from worldatlas.geodesy.longitude import (
     edge_longitude_offset,
     grid_edge_longitude,
     hint_point_copies,
-    match_dateline_sign,
     preserve_section_direction,
     wrap_longitude,
 )
@@ -36,12 +33,7 @@ from worldatlas.geodesy.topology import (
     line_edges,
     line_topology,
 )
-from worldatlas.geodesy.wgs84 import (
-    geodesic_distance,
-    geodesic_distances,
-    geodesic_path_length,
-    sample_geodesic,
-)
+from worldatlas.geodesy.wgs84 import geodesic_distance
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
 if TYPE_CHECKING:
@@ -104,177 +96,20 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
     return chosen
 
 
-class _WaypointAttachments(TypedDict):
-    """Record the part of the old divide replaced by an ordered set of points."""
-
-    first: int
-    last: int
-    points: list[tuple[float, ...]]
-
-
-def _nearest_waypoint_attachments(
-    coordinates: np.ndarray, points: Sequence[Sequence[float]]
-) -> list[_WaypointAttachments]:
-    """Find the initial span of the divide to replace for each waypoint.
+def first_stream_contact(flow: Section, stream: Section) -> Join:
+    """Select the first river contact in downhill order in either traversal direction.
 
     Args:
-        coordinates: Original (longitude, latitude) pairs in line order.
-        points: Reviewed points in their intended order along that line.
+        flow: Ordered terrain centres starting across the divide.
+        stream: Adjacent mapped stream.
 
     Returns:
-        One span per waypoint, with inclusive indices into the original
-        coordinate array. A waypoint on a vertex can use that vertex twice.
-
-    Raises:
-        ValueError: A waypoint is invalid or goes backward along the line.
+        The first contact on or after the first inside cell centre.
     """
-    groups: list[_WaypointAttachments] = []
-    previous = -1
-    for point in points:
-        point = tuple(map(float, point))
-        if (
-            len(point) != 2
-            or not np.isfinite(point).all()
-            or abs(point[0]) > 180
-            or abs(point[1]) > 90
-        ):
-            raise ValueError('waypoints require finite WGS84 coordinates')
-        lengths = geodesic_distances(
-            coordinates[:, 0], coordinates[:, 1], point[0], point[1]
-        )
-        index = int(np.argmin(lengths))
-        if index < previous:
-            raise ValueError('waypoints must follow the ordered divide')
-        previous = index
-        # Keep a waypoint on the same copy of the date line as its native corner.
-        point = match_dateline_sign(point, coordinates[index, 0])
-        # A waypoint already on a saved corner can use that corner for
-        # both attachments. Otherwise start with the neighboring corners.
-        first, last = (
-            (index, index)
-            if tuple(coordinates[index]) == point
-            else (max(0, index - 1), min(len(coordinates) - 1, index + 1))
-        )
-        groups.append({'first': first, 'last': last, 'points': [point]})
-    return groups
-
-
-class WaypointConnector(TypedDict):
-    """Describe a geodesic detour through one or more waypoints on the divide."""
-
-    points: list[list[float]]
-    start: list[float]
-    end: list[float]
-    length_m: float
-
-
-class WaypointConnection(TypedDict):
-    """List the detours added to one boundary section."""
-
-    waypoints: list[WaypointConnector]
-
-
-def route_line_through_waypoints(
-    line: LineString, points: Sequence[Sequence[float]], max_step_m: float
-) -> tuple[LineString, list[WaypointConnector]]:
-    """Make the divide pass through the points named in the recipe.
-
-    Say the divide runs A–B–C–D and we want to pass through P near B.
-    Choose two points on the divide and draw a new stretch through P.
-    If that stretch cuts the old divide farther away, move the
-    attachments outward until the cut falls inside the part being replaced.
-
-    Args:
-        line: The ordered divide line to modify.
-        points: WGS84 waypoints in their intended order along the divide.
-        max_step_m: Maximum spacing between samples on the added geodesics.
-
-    Returns:
-        The connected line and a report of chosen attachments and connector lengths.
-
-    Raises:
-        ValueError: The waypoints are invalid, out of order, or produce a self-crossing line.
-    """
-    if not math.isfinite(max_step_m) or max_step_m <= 0:
-        raise ValueError('positive geodesic spacing is required')
-    coordinates = np.asarray(line.coords)
-    groups = _nearest_waypoint_attachments(coordinates, points)
-    edges = line_edges(coordinates)
-    tree = STRtree(edges)
-
-    def connector(group: _WaypointAttachments) -> list[tuple[float, ...]]:
-        """Join a group of waypoints to their attachments on the divide.
-
-        Args:
-            group: Attachment indices and intermediate points.
-
-        Returns:
-            Longitude and latitude pairs along the sampled connections.
-        """
-        chain = [
-            tuple(coordinates[group['first']]),
-            *group['points'],
-            tuple(coordinates[group['last']]),
-        ]
-        result = [chain[0]]
-        for first, last in pairwise(chain):
-            if first != last:
-                result.extend(sample_geodesic(first, last, max_step_m)[1:])
-        return result
-
-    changed = True
-    while changed:
-        changed = False
-        for group in groups:
-            curve = connector(group)
-            geometry = LineString(curve) if len(curve) > 1 else Point(curve[0])
-            first, last = group['first'], group['last']
-            for index in tree.query(geometry, predicate='intersects'):
-                index = int(index)
-                if first <= index < last:
-                    continue
-                allowed = Point(coordinates[first if index < first else last])
-                if edges[index].intersection(geometry).difference(allowed).is_empty:
-                    continue
-                # Replace the old edge we crossed as well. Leaving it in
-                # place could make the finished line cross itself.
-                group['first'] = min(group['first'], index)
-                group['last'] = max(group['last'], index + 1)
-            changed |= (first, last) != (group['first'], group['last'])
-        merged = []
-        for group in groups:
-            # If two replacements touch or overlap, use one connector
-            # through both sets of waypoints in recipe order.
-            if merged and merged[-1]['last'] >= group['first']:
-                merged[-1]['first'] = min(merged[-1]['first'], group['first'])
-                merged[-1]['last'] = max(merged[-1]['last'], group['last'])
-                merged[-1]['points'].extend(group['points'])
-                changed = True
-            else:
-                merged.append(group)
-        groups = merged
-    result, position = [], 0
-    receipts: list[WaypointConnector] = []
-    for group in groups:
-        curve = connector(group)
-        result.extend(map(tuple, coordinates[position : group['first'] + 1]))
-        result.extend(curve[1:])
-        position = group['last'] + 1
-        receipts.append(
-            {
-                'points': [list(p) for p in group['points']],
-                'start': list(curve[0]),
-                'end': list(curve[-1]),
-                'length_m': geodesic_path_length(curve),
-            }
-        )
-    result.extend(map(tuple, coordinates[position:]))
-    connected = LineString(result)
-    if not connected.is_simple:
-        raise ValueError(
-            'geographic waypoint connections do not form a simple ordered line'
-        )
-    return connected, receipts
+    return min(
+        (j for j in _grid_contacts(flow, stream) if j.positions[0][1].vertex >= 1),
+        key=lambda j: (j.positions[0][1], j.positions[1][1]),
+    )
 
 
 class _LinePosition(NamedTuple):
@@ -306,22 +141,13 @@ def _edge_position(
     return _LinePosition(i, (point[axis] - a[axis]) / (b[axis] - a[axis]))
 
 
-class Waypoints(NamedTuple):
-    """Locate the source points and sampling interval for a divide detour."""
-
-    points: list[tuple[float, float]]
-    max_step_m: float
-
-
 @dataclass
 class Section:
-    """Keep a resolved path with its source name, ring hint or divide waypoints."""
+    """Keep a resolved path with its source name and optional ring hint."""
 
     path: LineString | Divide
     source: str | None = None
     arc_through: Sequence[float] | None = None
-    waypoints: Waypoints | None = None
-    connector_start: int | None = None
     origin: LongitudeOrigin = field(init=False, default=-180)
     offsets: np.ndarray | None = field(init=False, default=None)
     edge_longitude: int | None = field(init=False, default=None)
@@ -438,13 +264,16 @@ def _grid_contacts(first: Section, second: Section) -> Iterator[Join]:
                     yield join
 
 
+type Vertex = tuple[float, ...]
+type SourceCuts = dict[frozenset[Vertex], set[Vertex]]
+
+
 class AssembledLine(NamedTuple):
-    """Return the finished geometry, followed source lines and divide detours."""
+    """Return the finished geometry, followed source lines and join indices."""
 
     geometry: GeoJSONLineString
     followed_sources: list[LineString]
-    connections: dict[str, WaypointConnection]
-    connector_lengths: dict[int, float]
+    source_cuts: SourceCuts
     after_edges: list[int]
 
 
@@ -513,7 +342,7 @@ def _trim_line(
     section: Section,
     first: Join,
     last: Join,
-) -> tuple[list[tuple[float, ...]], _LinePosition, _LinePosition]:
+) -> list[tuple[float, ...]]:
     """Cut a line by source index, retaining the original signed coordinates.
 
     Args:
@@ -522,7 +351,7 @@ def _trim_line(
         last: Ending join.
 
     Returns:
-        Retained vertices and their start and end positions on the original line.
+        Retained vertices in traversal order.
 
     Raises:
         ValueError: An endpoint misses the source, the cut is empty or the arc
@@ -573,40 +402,12 @@ def _trim_line(
     indices = _interior_indices(path, cuts, start, end, through)
     aligned = [start_point, *map(tuple, path.aligned[indices]), end_point]
     if section.origin == -180:
-        return aligned, start, end
+        return aligned
     # Slice the original vertices directly. A shifted float cannot reliably
     # be converted back to the source longitude by subtracting 360.
     raw = path.xy[indices]
     signed = [first.point, *map(tuple, raw), last.point]
-    return preserve_section_direction(signed, aligned), start, end
-
-
-def _connector_length(
-    connector_start: int,
-    points: list[tuple[float, ...]],
-    start: _LinePosition,
-    end: _LinePosition,
-) -> float:
-    """Measure only the connector edges retained in the boundary.
-
-    Args:
-        connector_start: Index of the first connector vertex in source order.
-        points: Clipped coordinates in traversal order.
-        start: Start position on the uncut line.
-        end: End position on the uncut line.
-
-    Returns:
-        Retained length in metres, or zero if the cut excludes the connector.
-    """
-    if connector_start:
-        # Flow paths only connect beyond their last cell center.
-        center = _LinePosition(connector_start)
-        if max(start, end) <= center:
-            return 0.0
-        if min(start, end) < center:
-            pivot = connector_start - min(start, end).vertex
-            points = points[pivot:] if start < end else points[:-pivot]
-    return geodesic_path_length(points)
+    return preserve_section_direction(signed, aligned)
 
 
 def assemble_boundary_line(
@@ -638,25 +439,14 @@ def assemble_boundary_line(
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
     ends = [start, *joins, end]
-    lengths: dict[int, float] = {}
     parts: list[np.ndarray] = []
-    connections: dict[str, WaypointConnection] = {}
-    for index, selected in enumerate(sections):
-        section = selected.path
-        first, last = ends[index], ends[index + 1]
-        if not isinstance(section, LineString):
-            cut = section.shortest_divide_path(first, last)
-            if selected.waypoints:
-                cut, receipts = route_line_through_waypoints(cut, *selected.waypoints)
-                connections[str(index)] = {'waypoints': receipts}
-            points = list(cut.coords)
+    for selected, (first, last) in zip(sections, pairwise(ends), strict=True):
+        if isinstance(selected.path, LineString):
+            parts.append(np.asarray(_trim_line(selected, first, last)))
         else:
-            points, start_position, end_position = _trim_line(selected, first, last)
-            if selected.connector_start is not None:
-                lengths[index] = _connector_length(
-                    selected.connector_start, points, start_position, end_position
-                )
-        parts.append(np.asarray(points))
+            parts.append(
+                get_coordinates(selected.path.shortest_divide_path(first, last))
+            )
 
     # The same join may end one section at +180 and start the next at
     # −180. Let both incident edges establish its sign before deduplication.
@@ -670,7 +460,19 @@ def assemble_boundary_line(
     values = values[np.r_[True, distinct]]
     breaks = counts[1:-1].tolist()
     followed_sources = []
+    source_cuts: SourceCuts = {}
     if for_drainage:
+        # Split matching stream edges at the very same rounded joins. A
+        # second intersection of the saved line with the unsplit stream
+        # can invent a short crossing just before the shared stretch.
+        for i, section in enumerate(sections):
+            if section.source is None:
+                continue
+            for join in ends[i : i + 2]:
+                for line_source, position in join.positions:
+                    if line_source is section.path and position.fraction:
+                        a, b = line_source.coords[position.vertex : position.vertex + 2]
+                        source_cuts.setdefault(frozenset((a, b)), set()).add(join.point)
         followed_sources = [
             LineString(values[a : b + 1])
             for selected, (a, b) in zip(sections, pairwise(counts), strict=True)
@@ -684,4 +486,4 @@ def assemble_boundary_line(
     ):
         raise ValueError('assembled boundary is not a finite simple WGS84 line')
     geometry: GeoJSONLineString = {'type': 'LineString', 'coordinates': values.tolist()}
-    return AssembledLine(geometry, followed_sources, connections, lengths, breaks)
+    return AssembledLine(geometry, followed_sources, source_cuts, breaks)

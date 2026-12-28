@@ -16,16 +16,15 @@ from shapely.geometry import LineString
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.wgs84 import sample_geodesic
+from worldatlas.geodesy.wgs84 import geodesic_path_length, sample_geodesic
 from worldatlas.shared.files import JSONValue, sha256_file
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
     AssembledLine,
     Join,
     Section,
-    WaypointConnection,
-    Waypoints,
     assemble_boundary_line,
+    first_stream_contact,
     section_join,
 )
 from worldatlas.source_imports.boundaries.recipe import (
@@ -44,7 +43,7 @@ from worldatlas.source_imports.shared.sources import acquire_sources
 from worldatlas.source_imports.shared.storage import Feature, save_features
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
-    StreamHeadConnection,
+    FlowPathReport,
 )
 from worldatlas.source_imports.watersheds.calculation import (
     DrainageSettings,
@@ -80,7 +79,7 @@ class BoundaryDetails(TypedDict):
     """Record terrain calculations and connections used by the boundary."""
 
     terrain: dict[str, TerrainAnalysisReport]
-    connections: dict[str, StreamHeadConnection | WaypointConnection]
+    flow_paths: dict[str, FlowPathReport]
     connectors: NotRequired[dict[str, ConnectorReport]]
     source_geometry_seconds: float
 
@@ -192,38 +191,25 @@ def construct_boundary(
     started = time.monotonic()
     sources = Sources(files)
     lines = sources.read_source_lines(line_selections)
-    details: BoundaryDetails = {
-        'terrain': {},
-        'connections': {},
-        'source_geometry_seconds': time.monotonic() - started,
-    }
-
+    source_seconds = time.monotonic() - started
     watersheds = (
         calculate_watersheds(sources, lines, sections, terrains, drainage or {})
         if terrains
         else WatershedSections()
     )
-    details['terrain'] = watersheds.terrain
     phase = time.monotonic()
     assembled, connectors = _assemble_sections(
         sources, lines, watersheds, sections, joins, start, end
     )
     geometry = assembled.geometry
-    for index, (_, receipt) in watersheds.routes.items():
-        details['connections'][str(index)] = {
-            **receipt,
-            'point_snap_m': assembled.connector_lengths[index],
-        }
-    details['connections'].update(assembled.connections)
+    details: BoundaryDetails = {
+        'source_geometry_seconds': source_seconds,
+        'terrain': watersheds.terrain,
+        'flow_paths': {str(i): info for i, (_, info) in watersheds.routes.items()},
+    }
     if connectors:
         details['connectors'] = connectors
-    river_checks = (
-        watersheds.check_crossings(
-            LineString(geometry['coordinates']), assembled.followed_sources
-        )
-        if watersheds.networks
-        else []
-    )
+    river_checks = watersheds.check_crossings(assembled) if watersheds.networks else []
     return geometry, {
         **details,
         'river_checks': river_checks,
@@ -296,17 +282,9 @@ def _assemble_sections(
                 )
             )
         elif 'divide' in section:
-            via = None
-            if 'via' in section and section['via']:
-                via = Waypoints(
-                    [sources.resolve_recipe_point(p, lines) for p in section['via']],
-                    section['max_step_m'],
-                )
-            resolved.append(Section(divides[section['divide']], waypoints=via))
+            resolved.append(Section(divides[section['divide']]))
         elif 'flow' in section:
-            # Vertex zero is the neighboring cell across the divide.
-            curve, receipt = watersheds.routes[index]
-            resolved.append(Section(curve, connector_start=receipt['flow_cells']))
+            resolved.append(Section(watersheds.routes[index][0]))
         else:
             choice = section['geodesic']
             first = resolve_section_point(choice['start']).point
@@ -314,13 +292,17 @@ def _assemble_sections(
             resolved.append(
                 Section(
                     LineString(sample_geodesic(first, last, choice['max_step_m'])),
-                    connector_start=0,
                 )
             )
-    chosen_joins = [
-        section_join(a, b, choice['near'])
-        for (a, b), choice in zip(pairwise(resolved), joins, strict=True)
-    ]
+    chosen_joins = []
+    for i, ((a, b), choice) in enumerate(zip(pairwise(resolved), joins, strict=True)):
+        if i in watersheds.routes and b.source is not None:
+            join = first_stream_contact(a, b)
+        elif i + 1 in watersheds.routes and a.source is not None:
+            join = first_stream_contact(b, a)
+        else:
+            join = section_join(a, b, choice['near'])
+        chosen_joins.append(join)
 
     def endpoint(specification: BoundaryPoint, selected: Section) -> Join:
         """Preserve an explicit endpoint index on the selected source.
@@ -353,12 +335,13 @@ def _assemble_sections(
     connectors: dict[str, ConnectorReport] = {}
     points = assembled.geometry["coordinates"]
     ends = [0, *assembled.after_edges, len(points) - 1]
-    for index, length in assembled.connector_lengths.items():
-        if 'geodesic' in sections[index]:
+    for index, section in enumerate(sections):
+        if 'geodesic' in section:
+            a, b = ends[index : index + 2]
             connectors[str(index)] = {
-                'start': points[ends[index]],
-                'end': points[ends[index + 1]],
-                'length_m': length,
+                'start': points[a],
+                'end': points[b],
+                'length_m': geodesic_path_length(points[a : b + 1]),
             }
     return assembled, connectors
 
@@ -369,26 +352,20 @@ def section_breaks(
     arguments: dict[str, JSONValue],
     checksums: dict[str, str],
 ) -> SectionBreaks:
-    """Fingerprint the section indices and connector lengths recorded during assembly.
+    """Fingerprint the section indices recorded during assembly.
 
     Args:
         geometry: Ordered, unsplit vertices of the assembled line.
-        report: Joins and connection measurements from this construction.
+        report: Joins from this construction.
         arguments: Saved recipe arguments.
         checksums: Verified SHA-256 by source ID.
 
     Returns:
-        Cumulative edge counts, connector lengths and their input fingerprint.
+        Cumulative edge counts and their input fingerprint.
     """
     ends = report['after_edges']
-    lengths = {
-        index: connection['point_snap_m']
-        if 'point_snap_m' in connection
-        else sum(w['length_m'] for w in connection['waypoints'])
-        for index, connection in report['connections'].items()
-    }
-    digest = section_breaks_digest(arguments, checksums, geometry, ends, lengths)
-    return SectionBreaks(after_edges=ends, connector_m=lengths, sha256=digest)
+    digest = section_breaks_digest(arguments, checksums, geometry, ends)
+    return SectionBreaks(after_edges=ends, sha256=digest)
 
 
 def assembled_boundary(

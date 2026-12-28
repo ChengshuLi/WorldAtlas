@@ -23,7 +23,7 @@ BEGIN
  INSERT INTO atlas.source_features (id,geometry,construction_id,section_breaks)
  VALUES ('__geometry','{"type":"LineString","coordinates":[[0,0],[1,1],[2,2]]}',
   '__geometry_recipe',jsonb_build_object('after_edges',jsonb_build_array(1),
-   'connector_m','{}'::jsonb,'sha256',repeat('1',64)));
+   'sha256',repeat('1',64)));
  BEGIN
   UPDATE atlas.source_features
   SET section_breaks=jsonb_set(section_breaks,'{sha256}',repeat('1',64)::jsonb)

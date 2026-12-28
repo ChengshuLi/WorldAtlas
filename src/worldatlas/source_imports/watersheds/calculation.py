@@ -4,18 +4,20 @@ import logging
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import NamedTuple, NotRequired, cast
 
 import numpy as np
 import shapely
-from shapely.geometry import LineString
+from pyproj import Transformer
+from shapely.geometry import LineString, Point, Polygon
 from typing_extensions import TypedDict
 
-from worldatlas.geodesy.longitude import dateline_point_key
 from worldatlas.shared.text import NonEmptyText
+from worldatlas.source_imports.boundaries.assembly import AssembledLine, Vertex
 from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
-    FlowConnection,
+    FlowSettings,
 )
 from worldatlas.source_imports.boundaries.sources import (
     FileSelection,
@@ -25,9 +27,9 @@ from worldatlas.source_imports.boundaries.sources import (
 from worldatlas.source_imports.watersheds.basins import Basins, OutletCoverage
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
-    StreamHeadConnection,
+    FlowPathReport,
     cell_containing_point,
-    connect_divide_to_stream_head,
+    trace_flow_to_stream,
 )
 from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.drainage import (
@@ -180,8 +182,26 @@ class TerrainDivide(NamedTuple):
     """Bundle the calculated divide, stream-head routes and terrain report."""
 
     divide: Divide
-    routes: dict[int, tuple[LineString, StreamHeadConnection]]
+    routes: dict[int, tuple[LineString, FlowPathReport]]
     report: TerrainDivideReport
+
+
+class _ForkExit(NamedTuple):
+    """Locate an outgoing branch crossing a native edge of its fork cell."""
+
+    edge: tuple[Vertex, Vertex]
+    point: Vertex
+    way: str
+
+
+@dataclass
+class _ReviewedFork:
+    """Bind a mapped split and its verified exits to one divide section."""
+
+    section: int
+    node: str
+    groups: dict[str, int]
+    exits: set[_ForkExit] = field(default_factory=set)
 
 
 @dataclass
@@ -189,31 +209,53 @@ class WatershedSections:
     """Collect calculated sections, their measurements and the networks to check."""
 
     divides: dict[str, Divide] = field(default_factory=dict)
-    routes: dict[int, tuple[LineString, StreamHeadConnection]] = field(
-        default_factory=dict
-    )
-    networks: dict[Waterways, dict[str, dict[str, int]]] = field(default_factory=dict)
+    routes: dict[int, tuple[LineString, FlowPathReport]] = field(default_factory=dict)
+    networks: dict[Waterways, list[_ReviewedFork]] = field(default_factory=dict)
     terrain: dict[str, TerrainAnalysisReport] = field(default_factory=dict)
 
-    def check_crossings(
-        self, line: LineString, followed_sources: Sequence[LineString]
-    ) -> list[RiverCrossingReport]:
+    def check_crossings(self, assembled: AssembledLine) -> list[RiverCrossingReport]:
         """Check the finished boundary against each distinct drainage network.
 
         Args:
-            line: Assembled line in signed longitudes.
-            followed_sources: Stretches that deliberately follow published lines.
+            assembled: Signed line with the exact retained sections and source cuts.
 
         Returns:
             River contacts and crossing checks for each network.
         """
-        followed = shapely.union_all(followed_sources) if followed_sources else None
-        return [
-            network.check_boundary_crossings(
-                line, shared_forks=forks, followed_source_line=followed
+        points = assembled.geometry['coordinates']
+        line = LineString(points)
+        ends = [0, *assembled.after_edges, len(points) - 1]
+        followed = (
+            shapely.union_all(assembled.followed_sources)
+            if assembled.followed_sources
+            else None
+        )
+        reports = []
+        for network, forks in self.networks.items():
+            selected = {}
+            exits = {}
+            for fork in forks:
+                a, b = ends[fork.section : fork.section + 2]
+                path = LineString(points[a : b + 1])
+                # Only the declared divide can authorize the contact. A
+                # different section may cross this same stream elsewhere.
+                if path.intersects(Point(network.drainage_nodes[fork.node])):
+                    selected[fork.node] = fork.groups
+                else:
+                    hits = [e for e in fork.exits if path.covers(LineString(e.edge))]
+                    if len(hits) == 1:
+                        selected[fork.node] = fork.groups
+                        exits[hits[0].point, hits[0].way] = fork.node
+            reports.append(
+                network.check_boundary_crossings(
+                    line,
+                    shared_forks=selected,
+                    followed_source_line=followed,
+                    source_cuts=assembled.source_cuts,
+                    fork_exits=exits,
+                )
             )
-            for network, forks in self.networks.items()
-        ]
+        return reports
 
 
 def calculate_watersheds(
@@ -228,7 +270,7 @@ def calculate_watersheds(
     Args:
         sources: Resolver for the recipe's verified files.
         lines: Published lines used to locate reviewed points.
-        sections: Ordered boundary sections, including flow and waypoint choices.
+        sections: Ordered boundary sections, including flow routes and reviewed stream forks.
         terrains: Terrain settings by name.
         drainage: Drainage settings by name.
 
@@ -260,20 +302,13 @@ def calculate_watersheds(
             terrain_drainage = _read_terrain_drainage(
                 sources, settings, destination_settings, crops
             )
-            shared_forks = result.networks.setdefault(terrain_drainage.network, {})
-            shared_forks.update(
-                _selected_shared_forks(
-                    name,
-                    settings['interfaces'],
-                    sections,
-                    sources,
-                    lines,
-                    terrain_drainage,
-                )
+            forks = _selected_shared_forks(
+                name, settings['interfaces'], sections, terrain_drainage
             )
+            result.networks.setdefault(terrain_drainage.network, []).extend(forks)
             network_seconds = time.monotonic() - phase
             divide, routes, terrain_report = _build_terrain_divide(
-                sources, lines, name, settings, crops, terrain_drainage, sections
+                sources, lines, name, settings, crops, terrain_drainage, sections, forks
             )
         result.divides[name] = divide
         result.routes.update(routes)
@@ -373,47 +408,101 @@ def _selected_shared_forks(
     name: str,
     interfaces: Sequence[tuple[int | str, int | str]],
     sections: Sequence[BoundarySection],
-    sources: Sources,
-    lines: Mapping[str, LineString],
     drainage: _TerrainDrainage,
-) -> dict[str, dict[str, int]]:
-    """Find reviewed divide waypoints where a stream drains to both sides.
+) -> list[_ReviewedFork]:
+    """Verify selected OSM nodes against this terrain's drainage network.
 
     Args:
-        name: Terrain name used to select sections that follow this divide.
-        interfaces: Drainage group pairs this terrain is meant to separate.
-        sections: Boundary sections, including any reviewed waypoints.
-        sources: Resolver for OSM nodes named in the recipe.
-        lines: Loaded source lines kept by recipe name.
-        drainage: The terrain's mapped stream network and known destinations.
+        name: Name of this terrain.
+        interfaces: Drainage group pairs separated by this terrain.
+        sections: Boundary sections naming the reviewed fork nodes.
+        drainage: Mapped waterways and their known destinations.
 
     Returns:
-        A mapping from accepted fork node IDs to the group of each immediate
-        downstream node. The final crossing check still checks their geometry.
+        Forks whose two outgoing branches reach the specified distinct basins.
     """
-    network, assigned = drainage.network, drainage.assigned
-    shared_forks = {}
-    # A named fork can be a boundary waypoint if its branches drain to
-    # the two groups we are separating, for example 3 and 7.
-    for section in sections:
+    forks = []
+    for i, section in enumerate(sections):
         if 'divide' not in section or section['divide'] != name:
             continue
-        if 'via' not in section:
-            continue
-        for waypoint in section['via']:
-            if 'node' not in waypoint:
-                continue
-            node = str(waypoint['node'])
-            destinations = network.drainage_groups_by_outgoing_node(node, assigned)
-            groups = set(destinations.values())
-            if (
-                len(groups) == 2
-                and any(groups == set(map(int, pair)) for pair in interfaces)
-                and dateline_point_key(network.drainage_nodes[node])
-                == dateline_point_key(sources.resolve_recipe_point(waypoint, lines))
+        for ident in section.get('reviewed_forks', []):
+            node = str(ident)
+            groups = drainage.network.drainage_groups_by_outgoing_node(
+                node, drainage.assigned
+            )
+            if len(groups) != 2 or not any(
+                set(groups.values()) == set(map(int, pair)) for pair in interfaces
             ):
-                shared_forks[node] = destinations
-    return shared_forks
+                raise ValueError(f'fork {node} must drain to both sides of the divide')
+            forks.append(_ReviewedFork(i, node, groups))
+    return forks
+
+
+def _fork_exits(
+    fork: _ReviewedFork,
+    network: Waterways,
+    grid: TerrainGrid,
+    labels: Mapping[int, np.ndarray],
+) -> set[_ForkExit]:
+    """Find the first native cell edge crossed by each outgoing branch.
+
+    Args:
+        fork: Verified branch destinations at a reviewed node.
+        network: OSM stream network used to seed this divide.
+        grid: Native elevation crop.
+        labels: Drainage destination masks for this crop.
+
+    Returns:
+        Both exits if the fork cell drains to both groups and each branch
+        immediately enters its own group. Ambiguous cells authorize nothing.
+    """
+    point = network.drainage_nodes[fork.node]
+    cell = cell_containing_point(grid, point, required=False)
+    if cell is None:
+        return set()
+    r, c = cell
+    height, width = grid.elevation.shape
+    if not (0 < r < height - 1 and 0 < c < width - 1):
+        return set()
+    if {g for g, mask in labels.items() if mask[cell]} != set(fork.groups.values()):
+        return set()
+    project = Transformer.from_crs(grid.crs, 4326, always_xy=True)
+    corners = [
+        project.transform(*grid.cell_coordinates(i, j, center=False), errcheck=True)
+        for i, j in ((r, c), (r, c + 1), (r + 1, c + 1), (r + 1, c), (r, c))
+    ]
+    polygon = Polygon(corners)
+    if not polygon.contains(Point(point)):
+        return set()
+    neighbors = [(r - 1, c), (r, c + 1), (r + 1, c), (r, c - 1)]
+    # Exclude confluences and cells containing another channel or bend.
+    # With one straight segment for each arm, each can exit only once.
+    incoming = 0
+    exits = {}
+    for way in network.way_ids_intersecting_shapes([polygon]):
+        for start, end in pairwise(network.way_node_ids(way)):
+            branch = LineString(
+                [network.drainage_nodes[start], network.drainage_nodes[end]]
+            )
+            if not branch.intersects(polygon):
+                continue
+            if end == fork.node:
+                incoming += 1
+                continue
+            if start != fork.node or end not in fork.groups or end in exits:
+                return set()
+            for edge, adjacent in zip(pairwise(corners), neighbors, strict=True):
+                side = LineString(edge)
+                if branch.crosses(side) and {
+                    g for g, mask in labels.items() if mask[adjacent]
+                } == {fork.groups[end]}:
+                    crossing = branch.intersection(side)
+                    exits[end] = _ForkExit(edge, tuple(crossing.coords[0]), way)
+    return (
+        set(exits.values())
+        if incoming == 1 and exits.keys() == fork.groups.keys()
+        else set()
+    )
 
 
 class _StreamHead(NamedTuple):
@@ -421,7 +510,8 @@ class _StreamHead(NamedTuple):
 
     section: int
     point: tuple[float, float]
-    settings: FlowConnection
+    settings: FlowSettings
+    stream: LineString
 
 
 def _seed_reviewed_destinations(
@@ -536,11 +626,12 @@ def _add_domain_divide(
     sinks: Sequence[tuple[tuple[float, float], int]],
     heads: Sequence[_StreamHead],
     divide: Divide,
+    forks: Sequence[_ReviewedFork],
 ) -> tuple[
     TerrainCropReport,
     list[str],
     set[int],
-    dict[int, tuple[LineString, StreamHeadConnection]],
+    dict[int, tuple[LineString, FlowPathReport]],
 ]:
     """Find the divide edges and any stream-head routes inside one terrain crop.
 
@@ -553,6 +644,7 @@ def _add_domain_divide(
         sinks: Reviewed (longitude, latitude) pairs with known group IDs.
         heads: Resolved stream heads for this crop.
         divide: Graph to receive the selected edges from this crop.
+        forks: Reviewed nodes to check against this crop’s native cells.
 
     Returns:
         Crop report, OSM ways read in the crop, indices of inland sinks
@@ -609,17 +701,19 @@ def _add_domain_divide(
         output_bounds,
         bounds_crs=bounds_crs,
     )
+    for fork in forks:
+        fork.exits.update(_fork_exits(fork, network, grid, labels))
     if heads:
         destinations = unique_destination_labels(labels, flow.shape)
         for head in heads:
-            connections[head.section] = connect_divide_to_stream_head(
+            connections[head.section] = trace_flow_to_stream(
                 grid,
                 flow,
                 destinations,
                 head.point,
                 int(head.settings['inside_group']),
                 head.settings['outside_groups'],
-                head.settings['max_step_m'],
+                head.stream,
             )
     destination_count = np.zeros(flow.shape, dtype='int64')
     for cells in labels.values():
@@ -653,6 +747,7 @@ def _build_terrain_divide(
     crops: Sequence[ElevationCrop],
     drainage: _TerrainDrainage,
     sections: Sequence[BoundarySection],
+    forks: Sequence[_ReviewedFork],
 ) -> TerrainDivide:
     """Combine edges from one terrain's crops into the divide used by its sections.
 
@@ -664,6 +759,7 @@ def _build_terrain_divide(
         crops: Native cell windows in domain order.
         drainage: Basin coverage and mapped stream destinations.
         sections: Boundary sections using this terrain or another source.
+        forks: Reviewed splits on this terrain.
 
     Returns:
         The graph of eligible edges, stream-head routes by section index,
@@ -682,9 +778,17 @@ def _build_terrain_divide(
                 'a stream-head connection requires one continuous terrain domain'
             )
         route = section['flow']
-        heads.append(
-            _StreamHead(i, sources.resolve_recipe_point(route['point'], lines), route)
-        )
+        adjacent = sections[max(0, i - 1) : i + 2]
+        streams = [lines[s['line']] for s in adjacent if 'line' in s]
+        if len(streams) != 1 or not any('divide' in s for s in adjacent):
+            raise ValueError('flow must join a divide and a published stream')
+        stream = streams[0]
+        point = sources.resolve_recipe_point(route['point'], lines)
+        if point not in (stream.coords[0], stream.coords[-1]):
+            raise ValueError(
+                'flow point must select an endpoint of the adjacent stream'
+            )
+        heads.append(_StreamHead(i, point, route, stream))
     divide, domain_reports, relevant_ways = Divide(), [], set()
     sinks = [
         (sources.resolve_grid_reference(sink['point'], lines), int(sink['group']))
@@ -705,6 +809,7 @@ def _build_terrain_divide(
             sinks,
             heads,
             divide,
+            forks,
         )
         domain_reports.append(crop_report)
         relevant_ways.update(ways)

@@ -155,7 +155,9 @@ class DatabaseContractTests(unittest.TestCase):
             {"start": {"point": [0, 0]}},
             {"end": {"nearest_divide": "ridge", "near": {"point": [1, 1]}}},
             {"sections": [{"unknown": "ridge"}]},
-            {"sections": [{"divide": "ridge", "via": [{"point": [1, 1]}], "max_step_m": 10}]},
+            {"sections": [{"divide": "ridge", "via": [{"source": "raw", "node": 1}], "max_step_m": 10}]},
+            {"sections": [{"flow": {"terrain": "r", "point": {"source":"raw","node":1},
+                                    "inside_group":1, "outside_groups":[2], "max_step_m":10}}]},
         )
         for changes in cases:
             with self.subTest(changes=changes), self.assertRaises(psycopg.errors.CheckViolation):

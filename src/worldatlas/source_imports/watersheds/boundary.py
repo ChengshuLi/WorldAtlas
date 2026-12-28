@@ -19,7 +19,6 @@ from worldatlas.geodesy.longitude import (
 from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     geodesic_distances,
-    sample_geodesic,
 )
 from worldatlas.source_imports.boundaries.assembly import Join
 from worldatlas.source_imports.watersheds.drainage import cells_draining_to
@@ -280,11 +279,10 @@ class Divide:
         return LineString([coordinates[nodes[index]] for index in reversed(path)])
 
 
-class StreamHeadConnection(TypedDict):
+class FlowPathReport(TypedDict):
     """Describe the terrain route from the divide to a mapped stream head."""
 
     flow_cells: int
-    point_snap_m: float
     interface_cells: list[list[int]]
 
 
@@ -369,37 +367,36 @@ def _cells_reachable_from_divide(
     return eligible
 
 
-def connect_divide_to_stream_head(
+def trace_flow_to_stream(
     grid: TerrainGrid,
     flow: np.ndarray,
     labels: np.ndarray,
     point: Sequence[float],
     inside_group: int,
     outside_groups: Sequence[int],
-    max_step_m: float,
-) -> tuple[LineString, StreamHeadConnection]:
-    """Find a route from the divide to the mapped start of a stream.
+    stream: LineString,
+) -> tuple[LineString, FlowPathReport]:
+    """Follow drainage from the divide until it reaches a mapped stream.
 
-    A nearby cell may drain somewhere else. First find the cells water can
-    reach from the chosen divide, then pick the one closest to the mapped
-    stream start. Follow the terrain flow to that cell and connect its center
-    to the exact mapped point.
+    Choose the reachable cell closest to the stream head, then trace the
+    shortest upstream route back to the divide. Continue downstream from
+    that cell only while the path stays in the same drainage group.
 
     Args:
-        grid: Terrain crop and coordinate reference.
-        flow: Grid of downstream cell indices, with -1 at terminals.
-        labels: Grid giving each cell its unique drainage group or -1.
-        point: WGS84 coordinate of the source stream head.
-        inside_group: Destination associated with the stream head.
-        outside_groups: Opposing destinations whose interfaces can start the path.
-        max_step_m: Maximum spacing of points in the geodesic connector, in metres.
+        grid: Native terrain crop.
+        flow: Flat downstream indices by cell, with -1 for terminals.
+        labels: Unique drainage group per cell, or -1 when unresolved.
+        point: Mapped stream head in WGS84 longitude and latitude.
+        inside_group: Destination of the stream.
+        outside_groups: Opposing drainage groups along the divide.
+        stream: Adjacent published line in WGS84 coordinates.
 
     Returns:
-        The path from the divide through the selected flow cells to the stream head,
-        and a report containing the interface cells and connector length.
+        Cell centres bracketing both joins and the traversed terrain cells.
+        Assembly cuts the first and last edges at the actual intersections.
 
     Raises:
-        ValueError: Available flow and labels do not establish a path from the divide.
+        ValueError: No route reaches the stream within its drainage group.
     """
     row, column = cast(tuple[int, int], cell_containing_point(grid, point))
     if labels[row, column] != inside_group:
@@ -454,22 +451,22 @@ def connect_divide_to_stream_head(
                 )
                 candidates.append((cost, index, neighbor))
     # The terminal can be reached from at least one inside cell on the divide.
-    _, index, neighbor = min(candidates)
-    cells = [index]
-    while cells[-1] != terminal:
-        cells.append(int(downstream[cells[-1]]))
-    centers = [center(value) for value in cells]
-    snap = geodesic_distance(centers[-1], point)
-    connector = (
-        sample_geodesic(centers[-1], point, max_step_m) if snap else [tuple(point)]
-    )
-    # Start at the center across the divide so this line meets the divide
-    # edge. Boundary assembly trims the line at that meeting point.
-    # At zero measured distance the source coordinate can still differ
-    # from the cell centre by a rounding step. Keep the exact source endpoint.
-    coordinates = [center(neighbor), *centers[:-1], *connector]
-    return LineString(coordinates), {
-        'flow_cells': len(cells),
-        'point_snap_m': snap,
-        'interface_cells': [list(divmod(index, width)), list(divmod(neighbor, width))],
+    _, start, neighbor = min(candidates)
+    centers = [center(start)]
+    # Only the inside centres can establish a stream contact. The extra
+    # centre across the divide exists solely to locate the starting edge.
+    contact = stream.intersects(Point(centers[0]))
+    index = start
+    while not contact:
+        following = int(downstream[index])
+        if following < 0 or groups[following] != inside_group:
+            raise ValueError(
+                'terrain flow does not meet the stream in its drainage group'
+            )
+        centers.append(center(following))
+        contact = stream.intersects(LineString(centers[-2:]))
+        index = following
+    return LineString([center(neighbor), *centers]), {
+        'flow_cells': len(centers),
+        'interface_cells': [list(divmod(start, width)), list(divmod(neighbor, width))],
     }

@@ -113,17 +113,15 @@ Use `nearest_divide` to start or end at the divide corner nearest a coordinate h
 
 A coordinate hint can choose a corner or crossing. The selected geometry supplies the endpoint. For a crossing, name the section being trimmed in `intersection`. A node or vertex selected from another source must lie on the section. The assembler rejects gaps instead of moving the section to meet an unrelated endpoint.
 
+#### Terrain joins
+
+A `divide` follows the calculated terrain edges. Use [reviewed forks](../watersheds/README.md#river-crossings) to check a mapped stream split without bending the divide through the node.
+
+Place a `flow` section between a divide and a published stream, in either order. For example, `{"flow": {"terrain": "spring", "point": {"source": "streams", "node": 123}, "inside_group": 3, "outside_groups": [1]}}` selects a stream head at an endpoint of the adjacent line. The terrain needs one continuous crop. The importer uses the reachable cell closest to the head to select a downhill route from the divide. It follows that route to its **first intersection** with the stream. The join hint cannot select a later intersection. If the route stops or leaves its drainage group first, the import fails.
+
 #### Connectors
 
-Reject geodesic connectors by default. Exceptions require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). The importer supports three ways to connect sections.
-
-- **Explicit geodesic.** A `geodesic` section joins two selected endpoints. For grids with different resolutions, `nearest_divide` can select a corner on each native grid. The constructor measures the connector and retains both grids.
-- **Stream head.** A `flow` section follows the drainage path and adds a geodesic to the selected source point. The point can lie outside the cell traversed by the flow. The result includes the connector length.
-- **Mapped junction.** To pass through a fork where streams drain to different groups, list its source node in a divide section’s ordered `via` points. Set `max_step_m` for the geodesic connections.
-
-Connector lengths sum the WGS84 distances along the retained edges before any display split. For example, if a flow section ends before the connecting geodesic begins, its saved connector length is zero.
-
-For `via` points, the constructor recalculates and reports the attachment points and lengths on each run. It extends the replaced interval to include any crossings of the divide by the connectors. Overlapping connections preserve the declared point order. Source endpoints and coordinates outside the replaced intervals stay unchanged.
+Reject geodesic connectors by default. Exceptions require [explicit approval from Main](../../../../docs/geography.md#choose-and-document-sources). Only a `geodesic` section can add one. Supply `start`, `end` and `max_step_m` to select the endpoints and maximum vertex spacing in metres. The importer reports the WGS84 length of the retained section before any display split.
 
 ### Crossing the date line
 

@@ -74,7 +74,14 @@ The importer constructs the complete interface between selected drainage groups.
 
 ### River crossings
 
-When the recipe includes a drainage network, the constructor checks the complete line against its mapped rivers before saving. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there. A mapped fork named in a divide section’s `via` can pass when its branches lead to the two groups being separated, one on each side. Explain why the fork was selected in the recipe’s `basis`. The result lists the approved contacts under `shared_drainage_contacts`.
+When the recipe includes a drainage network, the constructor checks the complete line against its mapped rivers before saving. A stream that touches the line and turns back to the same side passes. A stream that follows a calculated stretch and leaves on the opposite side counts as a crossing. If the recipe deliberately uses the river as the boundary, water can join and leave along that shared stretch. Direct crossings still count there.
+
+For a fork confirmed by geographic evidence, list its OSM node ID in the corresponding divide section, for example `{"divide": "ridge", "reviewed_forks": [123]}`. Explain the evidence in the recipe’s `basis`. The drainage network must show two outgoing branches reaching the two groups separated by that divide.
+
+- At an exact fork contact, the outgoing branches must leave on opposite sides.
+- If the divide follows the edge of the native terrain cell containing the fork, that cell must drain to both groups. Each outgoing branch must immediately enter a neighboring cell draining only to its own group. Only the crossing where one branch exits the fork cell is permitted. The importer leaves the divide unchanged.
+
+The report lists accepted forks under `shared_drainage_contacts`. Other crossings still fail, even along the same waterway.
 
 ## Code and tests
 

@@ -84,8 +84,7 @@ Required text uses the [shared nonblank check](../src/worldatlas/shared/README.m
 | Field | Meaning |
 | --- | --- |
 | `after_edges` | Zero-based indices of the join vertices in the saved `LineString`. For example, `[3, 8]` places the first join after three edges and the second five edges later. A single section has `[]`. Crossing the date line adds no join. |
-| `connector_m` | Total connector length in metres for each `flow` section or divide with `via` points, keyed by zero-based section number. The viewer measures standalone `geodesic` sections directly. |
-| `sha256` | Fingerprint of the calculation arguments, input file checksums, geometry, join indices and connector lengths, even for a single section. |
+| `sha256` | Fingerprint of the calculation arguments, input file checksums, geometry and join indices, even for a single section. |
 
 The fingerprint excludes `evidence_sources`, so citation-only edits appear in the next selection without reimporting the boundary. It treats coordinate `-0.0` as `0.0` to match PostgreSQL JSONB and preserves every other coordinate exactly.
 

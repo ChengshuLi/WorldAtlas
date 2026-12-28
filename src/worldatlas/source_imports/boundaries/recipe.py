@@ -30,30 +30,22 @@ class DivideSection(TypedDict, closed=True):
     """Use a terrain divide as calculated."""
 
     divide: NonEmptyText
+    reviewed_forks: NotRequired[list[int | NonEmptyText]]
 
 
-class DivideViaPoints(TypedDict, closed=True):
-    """Follow the terrain divide through reviewed source points."""
-
-    divide: NonEmptyText
-    via: list[SourcePoint]
-    max_step_m: float
-
-
-class FlowConnection(TypedDict, closed=True):
-    """Follow drainage from a divide to the mapped head of a stream."""
+class FlowSettings(TypedDict, closed=True):
+    """Trace drainage from a divide to the adjacent published stream."""
 
     terrain: NonEmptyText
     point: SourcePoint
     inside_group: int | NonEmptyText
     outside_groups: list[int]
-    max_step_m: float
 
 
 class FlowSection(TypedDict, closed=True):
-    """Use a calculated route to a mapped stream head."""
+    """Use a calculated route to the first contact with a mapped stream."""
 
-    flow: FlowConnection
+    flow: FlowSettings
 
 
 class GeodesicConnector(TypedDict, closed=True):
@@ -70,9 +62,7 @@ class GeodesicSection(TypedDict, closed=True):
     geodesic: GeodesicConnector
 
 
-type BoundarySection = (
-    SourceSection | DivideSection | DivideViaPoints | FlowSection | GeodesicSection
-)
+type BoundarySection = SourceSection | DivideSection | FlowSection | GeodesicSection
 
 
 class JoinSelection(TypedDict, closed=True):

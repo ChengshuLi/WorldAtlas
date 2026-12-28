@@ -14,7 +14,7 @@ from worldatlas.source_imports.boundaries.assembly import (
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
     cell_containing_point,
-    connect_divide_to_stream_head,
+    trace_flow_to_stream,
 )
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -232,13 +232,13 @@ class BoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'outside the terrain domain'):
             cell_containing_point(grid, (.1, 0.))
         with self.assertRaisesRegex(ValueError, 'not assigned to its declared drainage group'):
-            connect_divide_to_stream_head(grid, np.array([[-1, -1]]), np.array([[1, 2]]),
-                                          (.005, .005), 2, [1], 20.)
+            trace_flow_to_stream(grid, np.array([[-1, -1]]), np.array([[1, 2]]),
+                                          (.005, .005), 2, [1], LineString([(.015,.005),(.016,0)]))
 
     def test_upstream_cells_of_another_group_are_not_stream_head_candidates(self):
         grid = TerrainGrid(np.zeros((1, 3)), (0., .01, 0., .01, 0., -.01), 'EPSG:4326')
-        curve, report = connect_divide_to_stream_head(grid, np.array([[1, -1, 1]]), np.array([[1, 2, 3]]),
-                                                      (.015, .005), 2, [1], 20.)
+        curve, report = trace_flow_to_stream(grid, np.array([[1, -1, 1]]), np.array([[1, 2, 3]]),
+                                                      (.015, .005), 2, [1], LineString([(.015,.005),(.016,0)]))
         self.assertEqual(report['interface_cells'], [[0, 1], [0, 0]])
         self.assertEqual(tuple(curve.coords[-1]), (.015, .005))
 
@@ -246,44 +246,35 @@ class BoundaryTests(unittest.TestCase):
         grid = TerrainGrid(np.zeros((2, 4)), (0.0, 0.01, 0.0, 0.02, 0.0, -0.01), 'EPSG:4326')
         groups = np.array([[1, 2, 3, 2], [1, 2, 2, 2]])
         flow = np.array([[-1, 2, 3, -1], [-1, 6, 7, 3]])
-        line, report = connect_divide_to_stream_head(
-            grid, flow, groups, (0.035, 0.015), 2, [1], 100.0
+        line, report = trace_flow_to_stream(
+            grid, flow, groups, (0.035, 0.015), 2, [1], LineString([grid.cell_coordinates(0,3),(.04,.02)])
         )
         self.assertEqual(report['interface_cells'], [[1, 1], [1, 0]])
         self.assertNotIn(grid.cell_coordinates(0, 2), line.coords)
 
-    def test_stream_head_connection_is_built_directly_from_flow_and_exact_source_point(self):
-        grid = TerrainGrid(np.zeros((3, 3)), (44., .001, 0., 43., 0., -.001), 'EPSG:4326')
-        labels = np.array([[1, 2, 2], [1, 2, 2], [1, 2, 2]])
-        flow = np.full((3, 3), -1)
-        flow.ravel()[[1, 4, 7]] = [4, 7, 8]
-        point = (44.00251, 42.99751)
-        curve, report = connect_divide_to_stream_head(grid, flow, labels, point, 2, [1], .5)
-        self.assertEqual(tuple(curve.coords[-1]), point)
-        self.assertEqual(report['flow_cells'], 2)
-        self.assertGreater(report['point_snap_m'], 0)
-        divide = Divide()
-        divide.add_catchment_edges(grid, {group: labels == group for group in (1, 2)}, [(1, 2)])
-        join = section_join(Section(divide), Section(curve), point)
-        self.assertAlmostEqual(join.point[0], 44.001)
+    def test_stream_contact_cannot_cross_a_drainage_group_or_bridge_a_gap(self):
+        grid = TerrainGrid(
+            np.zeros((1, 4)), (0.0, 0.01, 0.0, 0.01, 0.0, -0.01), 'EPSG:4326'
+        )
+        flow = np.array([[-1, 2, 3, -1]])
+        stream = LineString([(0.016, 0.008), (0.017, 0.007)])
+        for last in (2, 3):
+            with self.assertRaisesRegex(ValueError, 'does not meet'):
+                trace_flow_to_stream(
+                    grid,
+                    flow,
+                    np.array([[1, 2, 2, last]]),
+                    stream.coords[0],
+                    2,
+                    [1],
+                    stream,
+                )
 
     def test_head_connection_does_not_guess_a_route_when_no_upstream_divide_exists(self):
         grid = TerrainGrid(np.zeros((3, 3)), (44., .001, 0., 43., 0., -.001), 'EPSG:4326')
         labels = np.full((3, 3), 2)
         with self.assertRaisesRegex(ValueError, 'no source-backed divide'):
-            connect_divide_to_stream_head(grid, np.full((3, 3), -1), labels, (44.0015, 42.9985), 2, [1], 1.)
-
-    def test_source_point_cell_need_not_be_traversed_by_raster_flow(self):
-        grid = TerrainGrid(np.zeros((3, 3)), (44., .001, 0., 43., 0., -.001), 'EPSG:4326')
-        labels = np.array([[1, 2, 2], [1, 2, 2], [1, 2, 2]])
-        flow = np.full((3, 3), -1)
-        flow.ravel()[[1, 4]] = [4, 7]
-        point = (44.0025, 42.9975)
-        curve, receipt = connect_divide_to_stream_head(grid, flow, labels, point, 2, [1], 1.)
-        self.assertEqual(tuple(curve.coords[-1]), point)
-        self.assertGreater(receipt['point_snap_m'], 0)
-        self.assertEqual(receipt['flow_cells'], 1)
-
+            trace_flow_to_stream(grid, np.full((3, 3), -1), labels, (44.0015, 42.9985), 2, [1], LineString([(44.,43.),(44.,42.)]))
 
 if __name__ == '__main__':
     unittest.main()

@@ -41,6 +41,7 @@ from worldatlas.geodesy.longitude import (
 )
 from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.source_assets.archives import archive_member
+from worldatlas.source_imports.boundaries.assembly import SourceCuts, Vertex
 from worldatlas.source_imports.watersheds.basins import Basins
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
@@ -232,6 +233,27 @@ def rectangles_from_wgs84_bounds(
     # A search from 179°E to 179°W needs two narrow strips next to 180°.
     # One box between those numbers would run through 0° instead.
     return (box(west, south, 180, north), box(-180, south, east, north))
+
+
+def _split_source_edges(stream: LineString, cuts: SourceCuts) -> LineString:
+    """Insert assembled joins only where both stream edge endpoints match.
+
+    Args:
+        stream: Original mapped stream in either traversal direction.
+        cuts: Join coordinates indexed by original source edge.
+
+    Returns:
+        The stream for this crossing check. The source network stays unchanged.
+    """
+    points = list(stream.coords)
+    result = [points[0]]
+    for a, b in pairwise(points):
+        edge = frozenset((a, b))
+        joins = cuts.get(edge)
+        if joins:
+            result.extend(sorted(joins - edge, key=lambda p: math.dist(a, p)))
+        result.append(b)
+    return LineString(result)
 
 
 def _line_points_before_and_after(
@@ -885,6 +907,8 @@ class Waterways:
         *,
         shared_forks: Mapping[str, dict[str, int]] | None = None,
         followed_source_line: BaseGeometry | None = None,
+        source_cuts: SourceCuts | None = None,
+        fork_exits: Mapping[tuple[Vertex, str], str] | None = None,
     ) -> RiverCrossingReport:
         """Check whether water crosses the finished boundary.
 
@@ -897,6 +921,8 @@ class Waterways:
             geometry: The finished boundary line in WGS84 longitude and latitude.
             shared_forks: Map from each selected fork's OSM node ID to the
                 drainage group of each immediate downstream OSM node.
+            source_cuts: Interior joins keyed by the original published edge.
+            fork_exits: Verified (crossing, way) pairs mapped to reviewed fork IDs.
             followed_source_line: Assembled portions that deliberately follow
                 a mapped source line. A river can receive and release water
                 on both sides of a reach chosen as the boundary.
@@ -916,7 +942,7 @@ class Waterways:
         for boundary, ways in self.stream_contacts(copies_on_signed_grid(geometry)):
             coordinates = np.asarray(boundary.coords)
             point_hits, overlaps = self._boundary_intersections(
-                boundary, coordinates, ways
+                boundary, coordinates, ways, source_cuts
             )
             local, along_boundary_arms = self._crossings_along_boundary(
                 boundary, ways, overlaps, followed_source_line
@@ -928,6 +954,7 @@ class Waterways:
                 point_hits,
                 along_boundary_arms,
                 shared_forks,
+                fork_exits or {},
                 local,
             )
             junctions.update(nodes)
@@ -956,7 +983,11 @@ class Waterways:
         return result
 
     def _boundary_intersections(
-        self, geometry: LineString, coordinates: np.ndarray, ways: Collection[str]
+        self,
+        geometry: LineString,
+        coordinates: np.ndarray,
+        ways: Collection[str],
+        source_cuts: SourceCuts | None,
     ) -> tuple[dict[tuple[float, ...], set[str]], dict[str, list[LineString]]]:
         """Separate individual meeting points from stretches shared with the boundary.
 
@@ -964,6 +995,7 @@ class Waterways:
             geometry: Finished boundary line.
             coordinates: Longitude and latitude pairs of the boundary vertices.
             ways: OSM way IDs whose lines meet the boundary.
+            source_cuts: Interior joins on the selected source edges.
 
         Returns:
             Ways by isolated contact coordinate and shared stretches by way ID.
@@ -975,9 +1007,10 @@ class Waterways:
         point_hits = defaultdict(set)
         overlaps = defaultdict(list)
         for ident in ways:
-            for part in _intersection_parts(
-                geometry.intersection(self.way_line(ident))
-            ):
+            stream = self.way_line(ident)
+            if source_cuts:
+                stream = _split_source_edges(stream, source_cuts)
+            for part in _intersection_parts(geometry.intersection(stream)):
                 if part.geom_type == 'LineString':
                     overlaps[ident].append(part)
                 else:
@@ -1033,6 +1066,7 @@ class Waterways:
         point_hits: Mapping[tuple[float, ...], set[str]],
         along_boundary_arms: set[tuple[str, str, str, bool]],
         shared_forks: Mapping[str, dict[str, int]],
+        fork_exits: Mapping[tuple[Vertex, str], str],
         crossings: dict[tuple[float, ...], set[str]],
     ) -> tuple[set[str], set[str], dict[str, list[int]]]:
         """Check whether water changes sides at an individual contact point.
@@ -1048,6 +1082,7 @@ class Waterways:
             point_hits: Way IDs by point where they meet the boundary.
             along_boundary_arms: Branches covered by the shared-stretch check.
             shared_forks: Reviewed outgoing destinations keyed by fork node ID.
+            fork_exits: Verified contacts on outgoing branches at native cell edges.
             crossings: Crossings by coordinate, updated in place.
 
         Returns:
@@ -1082,7 +1117,13 @@ class Waterways:
                     river, np.asarray(river.coords), point
                 )
                 if side(entry) * side(exit) == -1:
-                    crossings[point].add(ident)
+                    # A fork exit covers one exact contact on one outgoing
+                    # branch. Other crossings of the same way still fail.
+                    node = fork_exits.get((point, ident))
+                    if node is None:
+                        crossings[point].add(ident)
+                    else:
+                        shared[node] = sorted(set(shared_forks[node].values()))
 
             for node, branches in arms[point].items():
                 incoming, outgoing = set(), {}

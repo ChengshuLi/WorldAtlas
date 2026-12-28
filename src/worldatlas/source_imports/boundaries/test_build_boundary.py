@@ -31,9 +31,7 @@ from worldatlas.source_imports.boundaries.build_boundary import (
     construct_boundary,
     section_breaks,
 )
-from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.run_import import run_import
-from worldatlas.source_imports.watersheds.calculation import calculate_watersheds
 from worldatlas.source_imports.watersheds.terrain import ElevationCrop
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
 
@@ -160,13 +158,10 @@ class ConstructionTests(unittest.TestCase):
         geometry = dict(type='LineString', coordinates=[
             [179, 1], [-180, 2], [-179, 3], [-178, 3], [-177, 4],
         ])
-        report = dict(after_edges=[1, 2], connections={
-            '0': {'point_snap_m': 15.0},
-            '1': {'waypoints': [{'length_m': 2.5}, {'length_m': 3.0}]},
-        })
-        breaks = section_breaks(geometry, report, {}, {})
+        breaks = section_breaks(geometry, {'after_edges': [1, 2]}, {}, {})
         self.assertEqual(breaks['after_edges'], [1, 2])
-        self.assertEqual(breaks['connector_m'], {'0': 15.0, '1': 5.5})
+        self.assertEqual(set(breaks), {'after_edges', 'sha256'})
+
     def test_numeric_and_text_waterway_reversals_produce_the_same_result(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
@@ -226,24 +221,11 @@ class ConstructionTests(unittest.TestCase):
                              '<tag k="waterway" v="stream"/></way></osm>')
             files['river'] = river
             recipe['drainage']['local']['waterways'] = ['river']
-            fork, _ = reference_vertices(files, recipe, [[.001, .003], [.001, .005]])
-            recipe['sections'][1].update(via=[fork], max_step_m=10.)
+            a,b = reference_vertices(files, recipe, [[.001, .003], [.003, .003]])
+            recipe.update(sections=[{'geodesic': {'start':a, 'end':b,'max_step_m': 10.}}],
+                          joins=[], start=a, end=b)
             with self.assertRaisesRegex(ValueError, 'boundary crosses a river or stream'):
                 build_fixture(recipe, files)
-
-    def test_divide_waypoints_need_no_stored_attachment_coordinates(self):
-        with tempfile.TemporaryDirectory() as directory:
-            files, recipe = fixtures(Path(directory))
-            points = [[.0032, .004], [.0028, .002]]
-            recipe['sections'][1].update(
-                via=reference_vertices(files, recipe, points), max_step_m=10.
-            )
-            geometry, report = build_fixture(recipe, files)
-            coordinates = geometry['coordinates']
-            self.assertEqual(coordinates[0], [.001, .005])
-            self.assertEqual(coordinates[-1], [.005, .001])
-            self.assertLess(coordinates.index(points[0]), coordinates.index(points[1]))
-            self.assertIn('waypoints', report['connections']['1'])
 
     def test_divide_can_pass_through_a_fork_with_distinct_destinations(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -259,13 +241,66 @@ class ConstructionTests(unittest.TestCase):
             files['river'] = river
             drainage = recipe['drainage']['local']
             drainage.update(waterways=['river'], waterway_groups={'3': [20], '100': [30]})
-            recipe['sections'][1].update(via=[{'source': 'river', 'node': 2}], max_step_m=10.)
+            recipe['sections'][1].update(reviewed_forks=[2])
             geometry, report = build_fixture(recipe, files)
             self.assertIn([.003, .003], geometry['coordinates'])
             self.assertEqual(report['river_checks'][0]['shared_drainage_contacts'], [{'node': '2', 'groups': [3, 100]}])
             drainage['waterway_groups'] = {'3': [20, 30]}
-            _, report = build_fixture(recipe, files)
-            self.assertEqual(report['river_checks'][0]['shared_drainage_contacts'], [])
+            with self.assertRaisesRegex(ValueError, 'must drain to both sides'):
+                build_fixture(recipe, files)
+
+    def test_reviewed_fork_preserves_the_native_divide_in_both_directions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            original, _ = build_fixture(recipe, files)
+            river = Path(directory) / 'fork.osm'
+            river.write_text(
+                '<osm version="0.6">'
+                '<node id="1" lon=".0033" lat=".0055"/>'
+                '<node id="2" lon=".0032" lat=".0035"/>'
+                '<node id="3" lon=".001" lat=".0034"/>'
+                '<node id="4" lon=".005" lat=".0032"/>'
+                '<way id="10"><nd ref="1"/><nd ref="2"/>'
+                '<tag k="waterway" v="stream"/></way>'
+                '<way id="20"><nd ref="2"/><nd ref="3"/>'
+                '<tag k="waterway" v="stream"/></way>'
+                '<way id="30"><nd ref="2"/><nd ref="4"/>'
+                '<tag k="waterway" v="stream"/></way></osm>'
+            )
+            files["river"] = river
+            recipe["drainage"]["local"].update(
+                waterways=["river"], waterway_groups={"3": [20], "100": [30]}
+            )
+            with self.assertRaisesRegex(ValueError, "boundary crosses"):
+                build_fixture(recipe, files)
+            recipe["sections"][1]["reviewed_forks"] = [2]
+            for step in (1, -1):
+                geometry, report = build_fixture(recipe, files)
+                self.assertEqual(
+                    geometry["coordinates"], original["coordinates"][::step]
+                )
+                self.assertNotIn("connectors", report)
+                self.assertEqual(
+                    report["river_checks"][0]["shared_drainage_contacts"],
+                    [{"node": "2", "groups": [3, 100]}],
+                )
+                recipe["start"], recipe["end"] = recipe["end"], recipe["start"]
+                recipe["sections"].reverse()
+                recipe["joins"].reverse()
+
+            # A second channel in the same cell makes the exit ambiguous.
+            river.write_text(
+                river.read_text().replace(
+                    "</osm>",
+                    '<node id="5" lon=".0036" lat=".0036"/>'
+                    '<node id="6" lon=".0037" lat=".0037"/>'
+                    '<way id="40"><nd ref="5"/><nd ref="6"/>'
+                    '<tag k="waterway" v="stream"/></way></osm>',
+                )
+            )
+            recipe["drainage"]["local"]["waterway_groups"]["100"].append(40)
+            with self.assertRaisesRegex(ValueError, "boundary crosses"):
+                build_fixture(recipe, files)
 
     def test_drainage_and_both_domains_share_one_open_elevation_tile(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -336,41 +371,49 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'closed drainage destination conflicts'):
                 build_fixture(recipe, files)
 
-    def test_each_flow_section_resolves_its_point_once_for_seeding_and_routing(self):
+    def test_flow_reaches_the_published_stream_in_both_directions(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
-            sources = Sources(files)
-            points = [(.0045, .0035), (.0045, .0025)]
-            lines = {'heads': LineString(points)}
-            sections = [{'flow': {'terrain': 'ridge', 'point': {'line': 'heads', 'vertex': i},
-                                  'inside_group': 100, 'outside_groups': [3], 'max_step_m': 30.}}
-                        for i in range(2)]
-            with patch.object(sources, 'resolve_recipe_point', wraps=sources.resolve_recipe_point) as resolve:
-                result = calculate_watersheds(sources, lines, sections, recipe['terrains'], recipe['drainage'])
-            self.assertEqual(resolve.call_count, 2)
-            self.assertEqual([result.routes[i][0].coords[-1] for i in range(2)], points)
-
-    def test_boundary_can_use_a_stream_head_and_explicit_geodesic_connector(self):
-        with tempfile.TemporaryDirectory() as directory:
-            files, recipe = fixtures(Path(directory))
-            points = [[.0045, .0035], [.0055, .0035]]
-            point, last = reference_vertices(files, recipe, points)
-            head = {'terrain': 'ridge', 'point': point, 'inside_group': 100,
-                    'outside_groups': [3], 'max_step_m': 30.}
+            head, end = reference_vertices(
+                files, recipe, [[0.0041, 0.0038], [0.0053, 0.003]]
+            )
+            flow = {
+                'terrain': 'ridge',
+                'point': head,
+                'inside_group': 100,
+                'outside_groups': [3],
+            }
+            start = {'nearest_divide': 'ridge', 'near': [0.003, 0.005]}
             recipe.update(
-                sections=[{'divide': 'ridge'}, {'flow': head},
-                          {'geodesic': {'start': point, 'end': last, 'max_step_m': 30.}}],
-                joins=[{'near': [.003, .0035]}, {'near': points[0]}],
-                start={'nearest_divide': 'ridge', 'near': [.003, .005]}, end=last,
+                sections=[{'divide': 'ridge'}, {'flow': flow}, {'line': 'reference'}],
+                joins=[{'near': [0.003, 0.0035]}, {'near': [0.0041, 0.0038]}],
+                start=start,
+                end=end,
             )
             geometry, report = build_fixture(recipe, files)
-            self.assertIn(points[0], geometry['coordinates'])
-            self.assertEqual(geometry['coordinates'][-1], points[1])
-            self.assertGreater(report['connections']['1']['flow_cells'], 0)
-            self.assertEqual(report['connectors']['2']['start'], points[0])
+            self.assertAlmostEqual(report['joins'][1][0], 0.00455)
+            self.assertAlmostEqual(report['joins'][1][1], 0.0035)
+            self.assertNotIn([0.0041, 0.0038], geometry['coordinates'])
+            self.assertNotIn('connectors', report)
+            self.assertEqual(report['flow_paths']['1']['flow_cells'], 3)
+            recipe['sections'].reverse()
+            recipe['joins'].reverse()
+            recipe.update(start=end, end=start)
+            self.assertEqual(
+                build_fixture(recipe, files)[0]['coordinates'],
+                geometry['coordinates'][::-1],
+            )
+            flow['point'] = {'line': 'before', 'vertex': 0}
+            with self.assertRaisesRegex(ValueError, 'endpoint of the adjacent stream'):
+                build_fixture(recipe, files)
+            recipe['sections'][0] = {'divide': 'ridge'}
+            with self.assertRaisesRegex(ValueError, 'flow must join'):
+                build_fixture(recipe, files)
             domains = recipe['terrains']['ridge']['domains']
-            domains.append({'bounds': [0, .003, .006, .006]})
-            with self.assertRaisesRegex(ValueError, 'requires one continuous terrain domain'):
+            domains.append({'bounds': [0, 0.003, 0.006, 0.006]})
+            with self.assertRaisesRegex(
+                ValueError, 'requires one continuous terrain domain'
+            ):
                 build_fixture(recipe, files)
 
     def test_disconnected_terrain_does_not_constrain_a_published_section(self):
@@ -492,33 +535,6 @@ class ConstructionTests(unittest.TestCase):
                     selection = dict(single, start=vertices[start], end=vertices[end])
                     geometry, _ = build_fixture(selection, files)
                     self.assertEqual(geometry['coordinates'], ordered)
-
-    def test_flow_measurements_follow_the_retained_connector(self):
-        with tempfile.TemporaryDirectory() as directory:
-            files, recipe = fixtures(Path(directory))
-            # Use the exact longitude of the last cell centre.
-            x = 4.5 * .001
-            offsets = [[x, .0039], [.004, .0035], [x, .0037]]
-            head, early, partial = reference_vertices(files, recipe, offsets)
-            flow = {'terrain': 'ridge', 'point': head, 'inside_group': 100,
-                    'outside_groups': [3], 'max_step_m': 100.}
-            recipe.update(sections=[{'divide': 'ridge'}, {'flow': flow}],
-                          joins=[{'near': [.003, .0035]}],
-                          start={'nearest_divide': 'ridge', 'near': [.003, .005]})
-            for last, latitude in ((early, .0035), (partial, .0037), (head, .0039)):
-                recipe['end'] = last
-                geometry, report = build_fixture(recipe, files)
-                length = geodesic_distance((x, .0035), (x, latitude))
-                self.assertEqual(section_breaks(geometry, report, {}, {})['connector_m'], {'1': length})
-                self.assertEqual(report['connections']['1']['point_snap_m'], length)
-            recipe['start'], recipe['end'] = recipe['end'], recipe['start']
-            recipe['sections'].reverse()
-            geometry, report = build_fixture(recipe, files)
-            self.assertEqual(section_breaks(geometry, report, {}, {})['connector_m'], {'0': length})
-            recipe.update(sections=[{'flow': flow}], joins=[], start=head, end=partial)
-            geometry, report = build_fixture(recipe, files)
-            self.assertEqual(report['connections']['0']['point_snap_m'],
-                             geodesic_distance((x, .0039), (x, .0037)))
 
     def test_shifted_longitudes_keep_exact_joins_and_reject_gaps(self):
         a, b = -100.10000000000002, -100.1
@@ -1072,9 +1088,9 @@ class StorageTests(unittest.TestCase):
         ends = [geometry['coordinates'].index(join) for join in report['joins']]
         self.assertEqual(len(ends), 2)
         key = hashlib.sha256(
-            compact_json_bytes([self.recipe, pins, geometry, ends, {}])
+            compact_json_bytes([self.recipe, pins, geometry, ends])
         ).hexdigest()
-        self.assertEqual(breaks, dict(after_edges=ends, connector_m={}, sha256=key))
+        self.assertEqual(breaks, dict(after_edges=ends, sha256=key))
 
         self.recipe.update(
             sections=[{'line': 'before'}], joins=[], end={'line': 'before', 'vertex': 1}
@@ -1085,7 +1101,6 @@ class StorageTests(unittest.TestCase):
             'SELECT section_breaks FROM atlas.source_features'
         ).fetchone()[0]
         self.assertEqual(single['after_edges'], [])
-        self.assertEqual(single['connector_m'], {})
         self.assertNotEqual(single['sha256'], breaks['sha256'])
 
     def test_published_front_and_bank_rejoin_without_terrain(self):
@@ -1124,7 +1139,6 @@ class StorageTests(unittest.TestCase):
         ).fetchone()
         self.assertEqual(geometry["coordinates"], [[0, 0], [1, 0], [2, 1], [3, 0], [4, 0]])
         self.assertEqual(breaks["after_edges"], [1, 3])
-        self.assertEqual(breaks["connector_m"], {})
 
     def vector_recipe(self, lines):
         """Pin a fixture file and select its lines in order."""
@@ -1337,7 +1351,7 @@ class StorageTests(unittest.TestCase):
             'SELECT geometry, section_breaks FROM atlas.source_features'
         ).fetchone()
         pins = {'__watershed_edges': hashlib.sha256(raw).hexdigest()}
-        saved = compact_json_bytes([self.recipe, pins, geometry, [1], {}])
+        saved = compact_json_bytes([self.recipe, pins, geometry, [1]])
         self.assertEqual(breaks['sha256'], hashlib.sha256(saved).hexdigest())
 
     def test_repeat_and_edit_recipe_preserve_geometry_and_sources(self):

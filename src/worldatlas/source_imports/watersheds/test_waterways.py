@@ -11,8 +11,10 @@ import osmium
 from pyproj import Transformer
 from shapely.geometry import LineString, box
 
+from worldatlas.source_imports.boundaries.assembly import Section, section_join
 from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
+from worldatlas.source_imports.watersheds.calculation import _fork_exits, _ReviewedFork
 from worldatlas.source_imports.watersheds.drainage import unique_destination_labels
 from worldatlas.source_imports.watersheds.waterways import (
     Waterways, rasterize_waterway_destinations, rasterize_waterways,
@@ -90,6 +92,60 @@ class WaterwayTests(unittest.TestCase):
             self.assertEqual(result['crossings'], [])
             self.assertEqual(result['junction_contacts'], ['2'])
             self.assertEqual(result['shared_drainage_contacts'], [{'node': '2', 'groups': [3, 7]}])
+
+    def test_fork_exits_require_the_same_cell_and_distinct_single_destinations(self):
+        nodes = (
+            self.node(7, 2.5, 4.9)
+            + self.node(1, 2.4, 4.5)
+            + self.node(2, 2.5, 2.5)
+            + self.node(3, 0.5, 2.4)
+            + self.node(4, 4.5, 2.4)
+        )
+        ways = self.way(10, [7, 1, 2, 3]) + self.way(20, [2, 4])
+
+        def read(extra=""):
+            return Waterways([self.write("fork.osm", nodes + ways + extra)])
+
+        network = read()
+        fork = _ReviewedFork(0, "2", {"3": 1, "4": 2})
+        grid = TerrainGrid(
+            np.zeros((5, 5)), (0.0, 1.0, 0.0, 5.0, 0.0, -1.0), "EPSG:4326"
+        )
+        cols = np.indices((5, 5))[1]
+        labels = {1: cols <= 2, 2: cols >= 2}
+        exits = _fork_exits(fork, network, grid, labels)
+        self.assertEqual({e.way for e in exits}, {"10", "20"})
+        self.assertFalse(_fork_exits(fork, network, grid, {1: cols < 2, 2: cols >= 2}))
+        self.assertFalse(_fork_exits(fork, network, grid, {1: cols <= 3, 2: cols >= 2}))
+        extra = self.node(5, 2.1, 1.1) + self.node(6, 2.2, 4.1) + self.way(30, [5, 6])
+        self.assertFalse(_fork_exits(fork, read(extra), grid, labels))
+        for west in (0.5, 2.0, 5.0):
+            crop = TerrainGrid(
+                grid.elevation, (west, 1.0, 0.0, 5.0, 0.0, -1.0), grid.crs
+            )
+            self.assertFalse(_fork_exits(fork, network, crop, labels))
+
+    def test_river_join_uses_the_same_vertex_on_both_copies_of_a_cut_edge(self):
+        # The intersection is not representable exactly in binary. Using
+        # the original unsplit edge produces a spurious point crossing.
+        a, b = (59.4185198, 54.7035941), (59.4178659, 54.7027828)
+        c, d = (
+            (59.41833333333334, 54.70333333333333),
+            (59.41791666666667, 54.70305555555556),
+        )
+        river = LineString([a, b])
+        q = section_join(Section(LineString([c, d])), Section(river), a).point
+        nodes = self.node(1, *a) + self.node(2, *b)
+        network = Waterways([self.write("head.osm", nodes + self.way(10, [1, 2]))])
+        for step in (1, -1):
+            boundary = LineString([c, q, b][::step])
+            report = network.check_boundary_crossings(
+                boundary,
+                followed_source_line=LineString([q, b]),
+                source_cuts={frozenset((b, a)): {q}},
+            )
+            self.assertFalse(report["crossings"])
+            self.assertEqual(list(network.way_line(10).coords), [a, b])
 
     def test_tributary_at_the_crossing_does_not_exempt_the_main_channel(self):
         nodes = (self.node(1, 0, 2) + self.node(2, 0, 0) +

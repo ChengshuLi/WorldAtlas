@@ -1,4 +1,4 @@
-"""Check section joins, waypoint routes, longitude grids and finished lines."""
+"""Check section joins, longitude grids and finished lines."""
 
 import unittest
 from fractions import Fraction
@@ -14,21 +14,12 @@ from worldatlas.source_imports.boundaries.assembly import (
     Join,
     Section,
     assemble_boundary_line,
-    route_line_through_waypoints,
     section_join,
 )
 from worldatlas.source_imports.watersheds.boundary import Divide
 
 
 class AssemblyTests(unittest.TestCase):
-    def test_waypoint_at_either_spelling_of_a_native_corner_adds_no_detour(self):
-        for x in (-180., 180.):
-            line = LineString([(x, 0.), (x, 1.), (x * .99, 1.)])
-            for y in (0., 1.):
-                result, receipts = route_line_through_waypoints(line, [(-x, y)], 10000.)
-                self.assertEqual(list(result.coords), list(line.coords))
-                self.assertEqual(receipts[0]['length_m'], 0.)
-
     def test_contact_keeps_its_edge_when_rounding_places_it_beside_a_vertex(self):
         # The crossing is just past the bend. Its longitude rounds back to
         # the bend, so the rounded point is closer to the preceding edge.
@@ -78,57 +69,6 @@ class AssemblyTests(unittest.TestCase):
         for order in (1, -1):
             with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
                 section_join(*[Section(Divide()), Section(graph)][::order], (0., 0.))
-
-    def test_waypoint_connections_keep_endpoints_and_declared_points(self):
-        line = LineString([(i * .001, 0.) for i in range(10)])
-        points = [(.002, .0002), (.006, -.0002)]
-        result, receipts = route_line_through_waypoints(line, points, 20.)
-        coordinates = list(result.coords)
-        self.assertEqual(coordinates[0], line.coords[0])
-        self.assertEqual(coordinates[-1], line.coords[-1])
-        self.assertLess(coordinates.index(points[0]), coordinates.index(points[1]))
-        self.assertIn((.004, 0.), coordinates)
-        self.assertEqual(len(receipts), 2)
-        self.assertTrue(result.is_simple)
-
-    def test_a_waypoint_already_at_a_divide_vertex_keeps_the_line_unchanged(self):
-        line = LineString([(0., 0.), (.001, 0.), (.002, 0.)])
-        result, receipts = route_line_through_waypoints(line, [(.001, 0.)], 20.)
-        self.assertEqual(list(result.coords), list(line.coords))
-        self.assertEqual(receipts[0]['length_m'], 0.)
-
-    def test_overlapping_waypoint_connections_keep_both_points_in_order(self):
-        line = LineString([(i * .001, 0.) for i in range(6)])
-        points = [(.0022, .0001), (.0028, .0002)]
-        result, receipts = route_line_through_waypoints(line, points, 20.)
-        coordinates = list(result.coords)
-        self.assertLess(coordinates.index(points[0]), coordinates.index(points[1]))
-        self.assertEqual(len(receipts), 1)
-        self.assertTrue(result.is_simple)
-
-    def test_attachments_expand_to_enclose_crossings_of_the_source_route(self):
-        line = LineString([(0., 0.), (.004, 0.), (.004, .004), (0., .004),
-                           (0., .002), (.003, .002), (.003, .001), (.001, .001)])
-        point = (.002, -.0001)
-        result, receipts = route_line_through_waypoints(line, [point], 20.)
-        self.assertTrue(result.is_simple)
-        self.assertIn(point, result.coords)
-        self.assertEqual(receipts[0]['start'], [0., 0.])
-        self.assertEqual(result.coords[-1], line.coords[-1])
-
-    def test_out_of_order_or_invalid_waypoints_are_reported(self):
-        line = LineString([(i * .001, 0.) for i in range(6)])
-        with self.assertRaisesRegex(ValueError, 'ordered divide'):
-            route_line_through_waypoints(line, [(.004, .0001), (.001, .0001)], 20.)
-        with self.assertRaisesRegex(ValueError, 'finite WGS84'):
-            route_line_through_waypoints(line, [(0., 91.)], 20.)
-        with self.assertRaisesRegex(ValueError, 'positive geodesic'):
-            route_line_through_waypoints(line, [(.002, .0001)], 0.)
-
-    def test_waypoint_cannot_double_back_beyond_a_fixed_boundary_endpoint(self):
-        line = LineString([(0., 0.), (.001, 0.), (.002, 0.)])
-        with self.assertRaisesRegex(ValueError, 'simple ordered line'):
-            route_line_through_waypoints(line, [(.004, 0.)], 20.)
 
     def test_repeated_source_coordinates_do_not_create_zero_length_output_segments(self):
         source = LineString([(0., 0.), (.01, 0.), (.01, 0.), (.02, .01)])

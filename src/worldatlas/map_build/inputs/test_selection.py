@@ -204,7 +204,7 @@ class SelectionTests(unittest.TestCase):
             start=dict(line="first", vertex=0), end=dict(line="last", vertex=1),
         )
         # Deliberately stale review data. Map compilation only uses the line.
-        breaks = dict(after_edges=[9], connector_m={}, sha256="0" * 64)
+        breaks = dict(after_edges=[9], sha256="0" * 64)
         with self.writer.transaction():
             self.writer.execute(
                 "INSERT INTO atlas.construction_records(id,method,arguments,basis) "
