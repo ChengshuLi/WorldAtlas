@@ -79,9 +79,17 @@ Required text uses the [shared nonblank check](../src/worldatlas/shared/README.m
 
 `source_features` has three required columns: `id`, `geometry`, `construction_id`. Geometry is GeoJSON using WGS84 longitude first, latitude second, in degrees. Database checks validate types, nesting, coordinate ranges and polygon closure. Importers also check geometric validity. Provider feature selectors remain in construction settings rather than being copied into output rows.
 
-Every `assembled_boundary` stores `section_breaks` in the same transaction as the geometry. A single section has an empty `after_edges` array and still carries a fingerprint. Each `after_edges` value is the zero-based vertex index of a join in the saved `LineString`. A date-line crossing leaves the source edge intact. For example, `[3, 8]` puts the first break after three edges and the next five edges later. `connector_m` records the length in metres of the connector portion of a `flow` or `via` section by zero-based section number. For a standalone `geodesic` the entire section is the connector, so the viewer measures it directly. The SHA-256 covers the calculation arguments, input file checksums, geometry, breaks and lengths. Changing only `evidence_sources` updates citations in the next selection without requiring a boundary reimport. The fingerprint treats coordinate `-0.0` as `0.0` to match PostgreSQL JSONB. All other coordinates remain exact.
+The importer saves `section_breaks` and the geometry in one transaction for every `assembled_boundary`. Other features omit `section_breaks`.
 
-Map builds preserve these measurements in the frozen selection. Missing or stale measurements do not block map calculation. Before displaying sections, the review viewer checks them against the saved recipe, source checksums and geometry. If measurements for an assembled boundary are missing, invalid or stale, [reimport the affected construction](../src/worldatlas/source_imports/README.md#run-one-construction) and build a fresh selection. Other features omit `section_breaks`.
+| Field | Meaning |
+| --- | --- |
+| `after_edges` | Zero-based indices of the join vertices in the saved `LineString`. For example, `[3, 8]` places the first join after three edges and the second five edges later. A single section has `[]`. Crossing the date line adds no join. |
+| `connector_m` | Total connector length in metres for each `flow` section or divide with `via` points, keyed by zero-based section number. The viewer measures standalone `geodesic` sections directly. |
+| `sha256` | Fingerprint of the calculation arguments, input file checksums, geometry, join indices and connector lengths, even for a single section. |
+
+The fingerprint excludes `evidence_sources`, so citation-only edits appear in the next selection without reimporting the boundary. It treats coordinate `-0.0` as `0.0` to match PostgreSQL JSONB and preserves every other coordinate exactly.
+
+Map builds preserve these measurements in the frozen selection. Missing or stale measurements do not block map calculation. Before displaying sections, the review viewer checks them against the saved recipe, source checksums and geometry. If measurements are missing, invalid or stale, [reimport the affected construction](../src/worldatlas/source_imports/README.md#run-one-construction) and build a fresh selection.
 
 ### Entities and rules
 
