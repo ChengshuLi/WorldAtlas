@@ -4,11 +4,15 @@
 
 Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-Main assigns each worker a parent and target level using the approved build’s IDs. Integration can renumber children, so Main checks each branch against the approved hierarchy when setting up a new level. Keep the base build and physical grid fixed across passes.
+### Who owns what
 
-For parallel work, compare proposals with a representative division at the same level. Match the scale of geographic distinctions without imposing a common child count.
+- **Main** coordinates work across parents, maintains shared tools and independently reviews and integrates the results. At the start of a level, Main supplies the approved base build, physical grid, parent IDs and target level. Integration can renumber children, so Main checks each worker branch against the approved hierarchy.
+- **Each worker** owns the geography inside its assigned parent through handoff. Choose sources, edit the rules on your branch, build the map, inspect it and correct errors. Keep the approved parent and physical grid fixed. Resolve routine choices yourself and keep progress in your chat. Bring issues that require shared changes to Main and continue unaffected work.
+- **The user** [approves the integrated map](data-strategy.md#research-cell-review-publication-and-rivers) before publication or use as the base for the next level.
 
-The worker owns the parent through handoff. Run worker commands through `WorldAtlas-work/analysis/tools/run-worker.py` to access the [assigned Neon branch and shared catalog](../database/README.md#geography-worker-access). Resolve routine choices within the agreed plan and keep progress in the worker chat. Bring shared blockers to Main early and continue unaffected work.
+The instructions below address the worker unless they name Main. Run branch and catalog commands through `WorldAtlas-work/analysis/tools/run-worker.py` using the [assigned connections](../database/README.md#geography-worker-access).
+
+### Work in three phases
 
 Number reviewable passes consecutively from 1 across all three phases, including after a base or importer change. Trials and visual rerenders do not advance the pass number.
 
@@ -16,11 +20,13 @@ Number reviewable passes consecutively from 1 across all three phases, including
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which distinctions belong one level down. Challenge any large remainder that groups unrelated features. Test whether the hardest proposed boundary has a credible source before committing to the split.
 
+   Main compares proposals across parents using a representative division at the same level. Aim for comparable geographic distinctions without imposing a common child count.
+
 2. **Initial division.** Once the child count, names and broad extents are settled, follow the [subdivision recipe](#subdivision-recipe) to assign land and water.
 
-   At a new level, Main verifies that the first parent and its expected checks appear in the combined viewer. Main also merges that parent’s exported records into a local copy of the approved base to test the target level and confirm that each rule still points to the intended child after renumbering. Fix shared problems while other workers explore options. Compare neighboring divisions for differences in scale and mismatched edges before local refinements.
+   Main verifies that the combined viewer shows the first parent and its expected checks, then merges that parent’s exported records into a local copy of the approved base. Main verifies the target level and rule targets after renumbering, fixes shared problems early and compares neighboring divisions for mismatched edges.
 
-3. **Refinement.** [Review the complete division](#review-the-map-and-the-cells), correct geographic errors and simplify the rules. If a better physical explanation changes which children belong together, revisit the proposal before refining more segments. Main checks progress in the worker chats. When successive attempts stall on the same choice, Main independently examines the alternatives and identifies what evidence would settle it.
+3. **Refinement.** [Review the complete division](#review-the-map-and-the-cells), correct geographic errors and simplify the rules. If a better physical explanation changes which children belong together, revisit the proposal before refining more segments. Main follows progress in the worker chats. When attempts stall, Main independently compares the alternatives and identifies the next test or decision. You apply any correction and review the result in your next pass.
 
 ### Choose what separates the children
 
@@ -42,7 +48,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 1. **Match the geography.** Choose a name that describes the area the division actually covers. Check what it includes and leaves out.
 2. **Prefer established usage.** Use the conventional geographic name and directional terms when they fit the extent.
-3. **Make each name clear and unambiguous on its own.** Read it with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. During exploration, Main checks existing and proposed names together in a worldwide list at the same level. Recheck additions and renames at integration.
+3. **Make each name clear and unambiguous on its own.** Read it with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. Main checks existing and proposed names together in a worldwide list at the same level during exploration and rechecks additions and renames at integration.
 4. **Keep it short.** Choose the shortest name that meets the first three principles.
 
 ### Subdivision recipe
@@ -76,7 +82,7 @@ If none fits, revisit the boundary and its sources. Do not preassign inland isla
 
 ## Choose and document sources
 
-1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Before a saved import, the worker [registers or reuses each file](../src/worldatlas/source_assets/README.md#register-a-raw-source) and cites the returned ID. A local file alone cannot support a handoff. Ask Main for a [missing dataset](../src/worldatlas/source_assets/README.md#add-a-dataset).
+1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Before a saved import, [register or reuse each file](../src/worldatlas/source_assets/README.md#register-a-raw-source) and cite the returned ID. A local file alone cannot support a handoff. If the dataset is missing, ask Main to [register it and synchronize the branches](../src/worldatlas/source_assets/README.md#add-a-dataset).
 
 2. **Compare complete routes.** Try a continuous source arc or a shared edge of basin groups before stitching short segments. Group repeated problems by cause and test a replacement across the affected stretches. Compare alternatives at the same scale. Prefer fewer sources and segments for equally good geography. Explain where you draw the line through a gradual transition.
 
@@ -94,9 +100,9 @@ Match the [dataset and source IDs](../src/worldatlas/source_assets/README.md#dat
 
 For a [vector selection](../src/worldatlas/source_imports/vector/README.md#vector-selections), verify that the chosen ID matches exactly one feature in the layer. If a Shapefile lacks a unique attribute, use `@fid` for the native feature ID and recheck it when the file changes.
 
-The viewer uses the three lookup columns to suggest defaults. Verify the job, edition, coverage and physical feature. If an expected default fails to match, compare the saved source ID and checksum with the [shared catalog](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Check the selected layer and each file’s role in the recipe. Correct catalog or classification errors before considering a different route. A shared publisher alone cannot establish a match.
+The viewer uses the three lookup columns to suggest defaults. Verify the job, edition, coverage and physical feature. If an expected default fails to match, compare the saved source ID and checksum with the [shared catalog](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Check the selected layer and each file’s role in the recipe. Correct mistakes in your selection or notes. Send errors in shared catalog records or viewer logic to Main. A shared publisher alone cannot establish a match.
 
-When editing the table, keep job IDs stable and separate alternative code spans with commas. A `*` matches any sequence of characters. A dash skips the archive filename check.
+Main maintains this table, keeps job IDs stable and separates alternative code spans with commas. A `*` matches any sequence of characters. A dash skips the archive filename check.
 
 | Job ID | Default source | Dataset ID in Neon and R2 | Source ID pattern | Archive filename | Job and selection guidance |
 | --- | --- | --- | --- | --- | --- |
@@ -189,6 +195,10 @@ Confirm suggested defaults, resolve unrated uses and record each source exceptio
 
 ### Hand off the verified pass
 
-1. **Worker.** Incorporate accepted corrections into a numbered build and its viewer. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. For integration, write the receipt described under **Hand off one parent** in `WorldAtlas-work/README.md`. Post the parent ID, pass number, official base, run path and [selection and map checksums](../src/worldatlas/map_build/README.md#check-a-handoff) in the worker chat.
-2. **Main.** Verify [source records against the shared catalog](../database/README.md#geography-worker-access). Resolve conflicting versions of shared constructions and features across worker branches during integration. Use `--combine` to review worker pages for the same level and base. Match the expected parents and passes to the handoffs. Independently inspect shared edges, previously reported locations and stretches the worker did not flag. Challenge remaining exceptions against the strongest alternatives. The combined page shows worker builds. Review the [integrated candidate](../src/worldatlas/map_releases/README.md#stage-a-preview) itself before seeking approval.
-3. **After an upstream change.** Main identifies affected parents and supplies the updated base. If an importer calculation changes, [replay affected constructions](../src/worldatlas/source_imports/README.md#run-one-construction) even when the recipe text is unchanged. Workers rebuild and review affected divisions in hierarchy order. Separate inherited changes from changes within each parent. Follow the [map approval policy](data-strategy.md#research-cell-review-publication-and-rivers) before advancing to the next level.
+1. **The worker submits the verified pass.** Incorporate accepted corrections into a numbered build and its viewer. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. For integration, write the receipt described under **Hand off one parent** in `WorldAtlas-work/README.md`. Post the parent ID, pass number, official base, run path and [selection and map checksums](../src/worldatlas/map_build/README.md#check-a-handoff) in the worker chat.
+2. **Main reviews the worker builds.** Use `--combine` for the same level and base. Match the displayed parents and passes to the expected handoffs. Independently inspect shared edges, previously reported locations and stretches the worker did not flag. Challenge remaining exceptions against the strongest alternatives. Return geographic corrections to the responsible worker for a revised pass.
+3. **Main integrates the verified passes.** Verify [source records against the shared catalog](../database/README.md#geography-worker-access) and resolve conflicts across branches. Check the combined map against each handoff after translating worker IDs. Review the [integrated candidate](../src/worldatlas/map_releases/README.md#stage-a-preview) before presenting it to the user for approval.
+
+### After an upstream change
+
+Main identifies the affected parents and coordinates the update in hierarchy order. Main handles World → Continent and supplies workers with the updated base for each level. When an importer calculation changes, the owner of each affected division [reruns the relevant imports](../src/worldatlas/source_imports/README.md#run-one-construction) even if the recipe text is unchanged. Workers rebuild and review their assigned divisions, separating inherited changes from changes within each parent.

@@ -18,7 +18,7 @@ Choose permanent text IDs when you first save a record, including during an expe
 | `geographic_rule_targets` | The child within a rule, plus the place if several labels select that child | `south-atlantic-angola-seafloor-target` |
 
 - **Keep work history out of IDs.** Use pass numbers in run directories and handoffs. Omit worker names, branch names, release tags such as `v91` and `rc3`, and temporary labels such as `trial`, `pilot`, `round3` and `recheck`. Keep meaningful numbers such as `18s` for 18°S.
-- **Reuse the record for the same purpose.** Check existing IDs and [which recipe produces each feature](../src/worldatlas/source_imports/README.md#run-one-construction). Keep the ID when refining the same boundary. If two alternatives must coexist, name the geographic distinction, such as the north bank and the main channel. Never give two recipes the same output feature ID.
+- **Reuse records for the same purpose.** Check [which recipe produces each feature](../src/worldatlas/source_imports/README.md#run-one-construction). Keep the recipe and feature IDs when refining the same boundary. If one rule follows a river’s main channel and another follows its north bank, give the two lines distinct feature IDs. A recipe can produce several features, but each feature belongs to one recipe.
 
 Use the separate conventions for [dataset and raw source IDs](../src/worldatlas/source_assets/README.md#datasets-and-sources) and [geographic display names](../docs/geography.md#name-the-divisions).
 
