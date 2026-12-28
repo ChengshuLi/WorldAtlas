@@ -44,7 +44,7 @@ from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
     select_vector_part,
 )
-from worldatlas.source_imports.watersheds.terrain import prepare_elevation_grid
+from worldatlas.source_imports.watersheds.terrain import open_elevation_crops
 from worldatlas.source_imports.watersheds.waterways import Waterways
 
 
@@ -633,10 +633,9 @@ class Sources:
         """
         if 'contour' in part:
             contour = part['contour']
-            grid = prepare_elevation_grid(
-                [self.files[raster] for raster in contour['rasters']],
-                contour['bounds'],
-            )
+            paths = [self.files[raster] for raster in contour['rasters']]
+            with open_elevation_crops(paths, [(contour['bounds'], 4326)]) as (crop,):
+                grid = crop.read()
             return trace_elevation_contour(
                 grid,
                 contour['elevation_m'],

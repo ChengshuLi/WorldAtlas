@@ -32,6 +32,7 @@ from worldatlas.source_imports.boundaries.build_boundary import (
     section_breaks,
 )
 from worldatlas.source_imports.run_import import run_import
+from worldatlas.source_imports.watersheds.terrain import ElevationCrop
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
 
 
@@ -203,9 +204,7 @@ class ConstructionTests(unittest.TestCase):
             # Both requests include the same first column of the elevation grid.
             for west in (0., .0005):
                 bounds[0] = west
-                with self.subTest(west=west), patch(
-                    'worldatlas.source_imports.watersheds.calculation.prepare_elevation_grid'
-                ) as terrain:
+                with self.subTest(west=west), patch.object(ElevationCrop, 'read_native') as terrain:
                     with self.assertRaisesRegex(ValueError, 'unresolved downstream route'):
                         build_fixture(recipe, files)
                     terrain.assert_not_called()
@@ -265,6 +264,17 @@ class ConstructionTests(unittest.TestCase):
             drainage['waterway_groups'] = {'3': [20, 30]}
             _, report = build_fixture(recipe, files)
             self.assertEqual(report['river_checks'][0]['shared_drainage_contacts'], [])
+
+    def test_drainage_and_both_domains_share_one_open_elevation_tile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            expected, _ = build_fixture(recipe, files)
+            recipe['terrains']['ridge']['domains'] = [
+                {'bounds': [0, .003, .006, .006]}, {'bounds': [0, 0, .006, .003]}]
+            with patch.object(gdal, 'Open', wraps=gdal.Open) as opened:
+                actual, _ = build_fixture(recipe, files)
+            self.assertEqual(actual, expected)
+            self.assertEqual(sum(call.args[0] == str(files['dem']) for call in opened.call_args_list), 1)
 
     def test_closed_sink_is_applied_only_to_domains_that_contain_it(self):
         with tempfile.TemporaryDirectory() as directory:

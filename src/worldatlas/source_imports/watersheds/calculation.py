@@ -41,10 +41,10 @@ from worldatlas.source_imports.watersheds.lakes import (
     seed_lake_outlets,
 )
 from worldatlas.source_imports.watersheds.terrain import (
+    ElevationCrop,
     TerrainGrid,
     geographic_envelope,
-    native_terrain_bounds,
-    prepare_elevation_grid,
+    open_elevation_crops,
 )
 from worldatlas.source_imports.watersheds.waterways import (
     DrainageReport,
@@ -251,19 +251,30 @@ def calculate_watersheds(
         if not domains:
             raise ValueError('terrain requires at least one analysis domain')
 
-        terrain_drainage = _read_terrain_drainage(
-            sources, settings, destination_settings
-        )
-        shared_forks = result.networks.setdefault(terrain_drainage.network, {})
-        shared_forks.update(
-            _selected_shared_forks(
-                name, settings['interfaces'], sections, sources, lines, terrain_drainage
+        # Drainage also samples basin and river vectors in the signed grid.
+        if any(domain['bounds'][0] >= domain['bounds'][2] for domain in domains):
+            raise ValueError('a native terrain divide requires increasing bounds')
+        primary = [sources.resolve_raster_path(item) for item in settings['primary']]
+        windows = ((domain['bounds'], domain.get('crs', 4326)) for domain in domains)
+        with open_elevation_crops(primary, windows) as crops:
+            terrain_drainage = _read_terrain_drainage(
+                sources, settings, destination_settings, crops
             )
-        )
-        network_seconds = time.monotonic() - phase
-        divide, routes, terrain_report = _build_terrain_divide(
-            sources, lines, name, settings, terrain_drainage, sections
-        )
+            shared_forks = result.networks.setdefault(terrain_drainage.network, {})
+            shared_forks.update(
+                _selected_shared_forks(
+                    name,
+                    settings['interfaces'],
+                    sections,
+                    sources,
+                    lines,
+                    terrain_drainage,
+                )
+            )
+            network_seconds = time.monotonic() - phase
+            divide, routes, terrain_report = _build_terrain_divide(
+                sources, lines, name, settings, crops, terrain_drainage, sections
+            )
         result.divides[name] = divide
         result.routes.update(routes)
         result.terrain[name] = {
@@ -291,13 +302,15 @@ def _read_terrain_drainage(
     sources: Sources,
     terrain_settings: TerrainSettings,
     drainage_settings: DrainageSettings,
+    crops: Sequence[ElevationCrop],
 ) -> _TerrainDrainage:
     """Load the basin map and find where each mapped stream drains.
 
     Args:
         sources: Verified files named by the recipe.
-        terrain_settings: Elevation sources, domains, and optional land polygons.
+        terrain_settings: Terrain settings with optional land polygons.
         drainage_settings: Basin selections, stream sources, and known destinations.
+        crops: Native cell windows that the drainage data must cover.
 
     Returns:
         Shoreline and basins covering the crops, the stream network, and known
@@ -306,16 +319,9 @@ def _read_terrain_drainage(
     Raises:
         ValueError: A stream that affects a crop has an unresolved route.
     """
-    domains = terrain_settings['domains']
-    # Drainage also samples basin and river vectors in the signed grid.
-    if any(domain['bounds'][0] >= domain['bounds'][2] for domain in domains):
-        raise ValueError('a native terrain divide requires increasing bounds')
     # A stream in the outer part of an edge cell can seed the divide even
     # when it lies outside the requested bounds. Check each crop separately.
-    geographic_bounds = native_terrain_bounds(
-        [sources.resolve_raster_path(item) for item in terrain_settings['primary']],
-        ((domain['bounds'], domain.get('crs', 4326)) for domain in domains),
-    )
+    geographic_bounds = [crop.geographic_bounds() for crop in crops]
     bounds = geographic_envelope(geographic_bounds)
     coastal_land = None
     if 'coastal_land' in terrain_settings:
@@ -524,6 +530,7 @@ def _add_domain_divide(
     lines: Mapping[str, LineString],
     settings: TerrainSettings,
     domain: TerrainDomain,
+    crop: ElevationCrop,
     drainage: _TerrainDrainage,
     sinks: Sequence[tuple[tuple[float, float], int]],
     stream_head_sections: Sequence[tuple[int, FlowConnection]],
@@ -541,6 +548,7 @@ def _add_domain_divide(
         lines: Loaded source lines used to resolve intersection points.
         settings: Terrain inputs and group pairs.
         domain: The crop bounds and optional smaller bounds for output edges.
+        crop: The native cell window for this domain.
         drainage: Basin and stream destinations used to label where cells drain.
         sinks: Reviewed (longitude, latitude) pairs with known group IDs.
         stream_head_sections: Section index and recipe for each stream-head route.
@@ -558,14 +566,11 @@ def _add_domain_divide(
     output_bounds = domain.get('output_bounds')
     bounds_crs = domain.get('crs', 4326)
     tick = time.monotonic()
-    grid = prepare_elevation_grid(
-        [sources.resolve_raster_path(item) for item in settings['primary']],
-        bounds,
+    grid = crop.read(
         [sources.resolve_raster_path(item) for item in settings.get('secondary', [])],
         sources.resolve_raster_path(settings['height_offset'])
         if 'height_offset' in settings
         else None,
-        bounds_crs=bounds_crs,
     )
     terrain_seconds = time.monotonic() - tick
     step = time.monotonic()
@@ -646,6 +651,7 @@ def _build_terrain_divide(
     lines: Mapping[str, LineString],
     name: str,
     settings: TerrainSettings,
+    crops: Sequence[ElevationCrop],
     drainage: _TerrainDrainage,
     sections: Sequence[BoundarySection],
 ) -> TerrainDivide:
@@ -656,6 +662,7 @@ def _build_terrain_divide(
         lines: Loaded source lines used to locate intersection points.
         name: Terrain name referred to by boundary sections.
         settings: Terrain crops, group pairs, and optional stopping points.
+        crops: Native cell windows in domain order.
         drainage: Basin coverage and mapped stream destinations.
         sections: Boundary sections using this terrain or another source.
 
@@ -686,12 +693,13 @@ def _build_terrain_divide(
     covered_sinks = set()
 
     connections = {}
-    for domain in settings['domains']:
+    for domain, crop in zip(settings['domains'], crops, strict=True):
         crop_report, ways, covered, routes = _add_domain_divide(
             sources,
             lines,
             settings,
             domain,
+            crop,
             drainage,
             sinks,
             stream_head_sections,

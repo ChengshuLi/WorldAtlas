@@ -1,6 +1,7 @@
 """Read the source's grid of heights and fill gaps from another elevation map."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from math import ulp
 from pathlib import Path
@@ -315,9 +316,12 @@ def _published_grid(tile: gdal.Dataset) -> tuple[_GridAxis, _GridAxis] | None:
     return _GridAxis(left, width), _GridAxis(top, -height)
 
 
+type _Tile = tuple[gdal.Dataset, int, int]
+
+
 def _native_grid(
     datasets: Sequence[gdal.Dataset], reference: CRS
-) -> tuple[_GridAxis, _GridAxis, list[tuple[int, int]]]:
+) -> tuple[_GridAxis, _GridAxis, list[_Tile]]:
     """Locate each tile on the shared native grid before cropping.
 
     Args:
@@ -325,7 +329,7 @@ def _native_grid(
         reference: Coordinate system of the first raster.
 
     Returns:
-        Horizontal and vertical axes and each tile's (row, column) offset.
+        Horizontal and vertical axes and (dataset, row, column) for each tile.
     """
     transforms = [tile.GetGeoTransform() for tile in datasets]
     if not np.isfinite(transforms).all() or any(
@@ -343,7 +347,7 @@ def _native_grid(
     else:
         x, y = declared
 
-    offsets = []
+    tiles = []
     for tile, transform, axes in zip(datasets, transforms, declarations, strict=True):
         if CRS.from_user_input(tile.GetProjection()) != reference:
             raise ValueError('primary tiles must share one native grid and CRS')
@@ -358,8 +362,8 @@ def _native_grid(
                 raise ValueError('primary tiles must share one native grid and CRS')
             column = x.tile_offset(left)
             row = y.tile_offset(top)
-        offsets.append((row, column))
-    return x, y, offsets
+        tiles.append((tile, row, column))
+    return x, y, tiles
 
 
 def _crop_window(
@@ -430,87 +434,122 @@ def _geographic_bounds(
     ).transform_bounds(*bounds, densify_pts=21, errcheck=True)
 
 
-def native_terrain_bounds(
-    primary: Sequence[str | Path], domains: Iterable[tuple[Bounds, int | str]]
-) -> list[Bounds]:
-    """Find each crop's WGS84 bounds before loading elevation values.
+@dataclass(frozen=True)
+class ElevationCrop:
+    """Keep a native cell window for drainage checks and subsequent height reads."""
 
-    Args:
-        primary: Aligned elevation tiles in compositing order.
-        domains: Requested west, south, east and north limits and their CRSs.
+    tiles: Sequence[_Tile]
+    crs: str
+    x: _GridAxis
+    y: _GridAxis
+    start: tuple[int, int]
+    stop: tuple[int, int]
+    period: int
 
-    Returns:
-        One rectangle per crop including the full edge cells.
-    """
-    if not primary:
-        raise ValueError('source tiles and finite analysis bounds are required')
-    datasets = [gdal.Open(str(path)) for path in primary]
-    reference = CRS.from_user_input(datasets[0].GetProjection())
-    x, y, _ = _native_grid(datasets, reference)
-    crops = []
-    for bounds, crs in domains:
-        (r0, c0), (r1, c1), _ = _crop_window(x, y, reference, bounds, crs)
+    def geographic_bounds(self) -> Bounds:
+        """Find the WGS84 bounds without reading heights.
+
+        Returns:
+            A rectangle including the full edge cells.
+        """
+        r0, c0 = self.start
+        r1, c1 = self.stop
         edges = (
-            float(x.edge(c0)),
-            float(y.edge(r1)),
-            float(x.edge(c1)),
-            float(y.edge(r0)),
+            float(self.x.edge(c0)),
+            float(self.y.edge(r1)),
+            float(self.x.edge(c1)),
+            float(self.y.edge(r0)),
         )
-        crops.append(_geographic_bounds(reference, edges))
-    return crops
+        return _geographic_bounds(self.crs, edges)
+
+    def read_native(self) -> TerrainGrid:
+        """Copy native cells, taking the last usable height in tile order.
+
+        For a WGS84 crop across 180°, continue east from the west edge
+        without interpolation.
+
+        Returns:
+            The primary heights with NaN for missing values.
+        """
+        x, y = self.x, self.y
+        row0, col0 = self.start
+        row1, col1 = self.stop
+        elevation = np.full((row1 - row0, col1 - col0), np.nan, dtype='float64')
+        for dataset, row, column in self.tiles:
+            row -= row0
+            column -= col0
+            _copy_native_tile(dataset, row, column, elevation)
+            if self.period:
+                # A single global file can contribute to both ends of the crop.
+                _copy_native_tile(dataset, row, column + self.period, elevation)
+        return TerrainGrid(
+            elevation,
+            (float(x.edge(col0)), x.step, 0.0, float(y.edge(row0)), 0.0, y.step),
+            self.crs,
+            native_origin=(x.origin, x.step, 0.0, y.origin, 0.0, y.step),
+            window_offset=self.start,
+        )
+
+    def read(
+        self,
+        secondary: Sequence[str | Path] = (),
+        height_offset: str | Path | None = None,
+    ) -> TerrainGrid:
+        """Read native cells and fill gaps only where primary heights are missing.
+
+        Args:
+            secondary: Optional raster paths supplying missing heights.
+            height_offset: Raster of offsets in metres to add to secondary heights.
+
+        Returns:
+            The grid with finite heights and a count of filled cells.
+
+        Raises:
+            ValueError: Some cells still lack a finite height.
+        """
+        grid = self.read_native()
+        missing = ~np.isfinite(grid.elevation)
+        remaining = grid.secondary_cells = int(np.count_nonzero(missing))
+        if remaining and secondary:
+            values = _align_height_rasters(secondary, grid)
+            if height_offset is not None:
+                values += _align_height_rasters([height_offset], grid)
+            grid.elevation[missing] = values[missing]
+            remaining = int(np.count_nonzero(~np.isfinite(grid.elevation)))
+        if remaining:
+            raise ValueError(f'elevation sources leave {remaining} missing cells')
+        return grid
 
 
-def read_native_elevation_crop(
-    paths: Sequence[str | Path],
-    bounds: tuple[float, float, float, float],
-    *,
-    bounds_crs: int | str | CRS = 4326,
-) -> TerrainGrid:
-    """Crop aligned source tiles without changing their cell positions or values.
-
-    If the crop limits already use the source grid's coordinates, use
-    those limits directly. In an overlap, take the last usable height in
-    the tile list. For a WGS84 crop across 180°, give a positive west
-    and negative east longitude. The result uses continuous longitudes
-    eastward from the west edge, with no interpolation at the date line.
+@contextmanager
+def open_elevation_crops(
+    primary: Sequence[str | Path], domains: Iterable[tuple[Bounds, int | str | CRS]]
+) -> Iterator[list[ElevationCrop]]:
+    """Open the aligned tiles once and locate each domain on their shared grid.
 
     Args:
-        paths: Aligned primary raster dataset paths, in compositing order.
-        bounds: West, south, east, and north limits in the bounds coordinate reference.
-        bounds_crs: Coordinate reference of those limits, WGS84 by default.
+        primary: Native raster paths in compositing order.
+        domains: West, south, east and north limits and their coordinate systems.
 
-    Returns:
-        The native grid window, with missing heights represented by NaN.
+    Yields:
+        One window per domain. Read heights inside the context, one crop at a time.
 
     Raises:
         ValueError: The requested bounds or primary tile grid is invalid.
     """
-    if not paths:
+    if not primary:
         raise ValueError('source tiles and finite analysis bounds are required')
-    datasets = [gdal.Open(str(path)) for path in paths]
-    crs = datasets[0].GetProjection()
-    reference = CRS.from_user_input(crs)
-    x, y, offsets = _native_grid(datasets, reference)
-    origin = (x.origin, x.step, 0.0, y.origin, 0.0, y.step)
-    (row0, col0), (row1, col1), period = _crop_window(
-        x, y, reference, bounds, bounds_crs
-    )
-    transform = (float(x.edge(col0)), x.step, 0.0, float(y.edge(row0)), 0.0, y.step)
-    elevation = np.full((row1 - row0, col1 - col0), np.nan, dtype='float64')
-    for dataset, (row, column) in zip(datasets, offsets, strict=True):
-        row -= row0
-        column -= col0
-        _copy_native_tile(dataset, row, column, elevation)
-        if period:
-            # A single global file can contribute to both ends of the crop.
-            _copy_native_tile(dataset, row, column + period, elevation)
-    return TerrainGrid(
-        elevation,
-        transform,
-        crs,
-        native_origin=origin,
-        window_offset=(row0, col0),
-    )
+    with ExitStack() as stack:
+        datasets = [stack.enter_context(gdal.Open(str(path))) for path in primary]
+        crs = datasets[0].GetProjection()
+        reference = CRS.from_user_input(crs)
+        x, y, tiles = _native_grid(datasets, reference)
+        yield [
+            ElevationCrop(
+                tiles, crs, x, y, *_crop_window(x, y, reference, bounds, bounds_crs)
+            )
+            for bounds, bounds_crs in domains
+        ]
 
 
 def _copy_native_tile(
@@ -585,44 +624,3 @@ def _align_height_rasters(paths: Sequence[str | Path], grid: TerrainGrid) -> np.
         dstNodata=np.nan,
     )
     return values
-
-
-def prepare_elevation_grid(
-    primary: Sequence[str | Path],
-    bounds: tuple[float, float, float, float],
-    secondary: Sequence[str | Path] = (),
-    height_offset: str | Path | None = None,
-    *,
-    bounds_crs: int | str | CRS = 4326,
-) -> TerrainGrid:
-    """Read primary terrain and fill gaps from secondary terrain.
-
-    Two maps can measure height from different zero levels. If the second
-    map says 100 m and its offset here is +3 m, the height we use is 103 m.
-    Keep the primary map's heights wherever they already exist.
-
-    Args:
-        primary: Aligned native raster paths in compositing order.
-        bounds: West, south, east, and north limits for the crop.
-        secondary: Optional raster paths supplying missing heights.
-        height_offset: Optional raster of offsets in metres to add to secondary heights.
-        bounds_crs: Coordinate reference of the requested bounds.
-
-    Returns:
-        The primary grid with finite heights and a count of filled cells.
-
-    Raises:
-        ValueError: The combined terrain sources leave cells without a finite height.
-    """
-    grid = read_native_elevation_crop(primary, bounds, bounds_crs=bounds_crs)
-    missing = ~np.isfinite(grid.elevation)
-    grid.secondary_cells = int(missing.sum())
-    if missing.any() and secondary:
-        values = _align_height_rasters(secondary, grid)
-        if height_offset is not None:
-            values += _align_height_rasters([height_offset], grid)
-        grid.elevation[missing] = values[missing]
-    remaining = int((~np.isfinite(grid.elevation)).sum())
-    if remaining:
-        raise ValueError(f'elevation sources leave {remaining} missing cells')
-    return grid

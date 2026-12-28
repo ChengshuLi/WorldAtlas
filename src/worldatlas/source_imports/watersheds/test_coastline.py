@@ -14,7 +14,7 @@ from worldatlas.source_imports.watersheds.coastline import CoastalLand
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     geographic_envelope,
-    native_terrain_bounds,
+    open_elevation_crops,
 )
 
 
@@ -57,15 +57,11 @@ class CoastalLandTests(TestCase):
             ) as elevation:
                 elevation.SetProjection(CRS.from_epsg(3832).to_wkt())
                 elevation.SetGeoTransform(grid.transform)
-            crops = native_terrain_bounds(
+            with open_elevation_crops(
                 [Path(directory) / 'dem.tif'], [((left, bottom, right, top), 3832)]
-            )
-            self.assertEqual(crops, [grid.geographic_bounds()])
-            extent = geographic_envelope(crops)
+            ) as (crop,):
+                self.assertEqual(crop.geographic_bounds(), grid.geographic_bounds())
+                extent = geographic_envelope([crop.geographic_bounds()])
             self.assertEqual((extent[0], extent[2]), (-180, 180))
             coast = CoastalLand(path, extent)
             np.testing.assert_array_equal(coast.ocean_cells(grid), [[False, True, True, False]])
-
-    def test_coverage_requires_a_primary_elevation_grid(self):
-        with self.assertRaisesRegex(ValueError, 'source tiles'):
-            native_terrain_bounds([], [((0., 0., 1., 1.), 4326)])
