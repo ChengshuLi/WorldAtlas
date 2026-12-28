@@ -70,29 +70,6 @@ class Join:
     positions: list[tuple[LineString, _LinePosition]] = field(default_factory=list)
 
 
-def choose_intersection_join(
-    left: LineString | Divide, right: LineString | Divide, near: Sequence[float]
-) -> Join:
-    """Pick the meeting point closest to the coordinate given in the recipe.
-
-    A line can cross a divide twice. The nearby coordinate tells us which
-    crossing to use. If it lands inside a divide edge, save the exact
-    point and the edge so the route can start there.
-
-    Args:
-        left: First source line or divide graph.
-        right: Second source line or divide graph.
-        near: WGS84 point used to choose among the intersections.
-
-    Returns:
-        The chosen point and its edge on each participating divide.
-
-    Raises:
-        ValueError: The two sections have no intersection.
-    """
-    return section_join(Section(left), Section(right), near)
-
-
 def section_join(first: Section, second: Section, near: Sequence[float]) -> Join:
     """Choose a join between two independently resolved sections.
 
@@ -102,7 +79,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
         near: Signed WGS84 hint for choosing a meeting point.
 
     Returns:
-        The nearest crossing or shared segment endpoint and its divide edges.
+        The nearest contact and its position on each line or divide edge.
 
     Raises:
         ValueError: The two sections have no intersection.
@@ -471,6 +448,67 @@ class AssembledLine(NamedTuple):
     after_edges: list[int]
 
 
+def _interior_indices(
+    path: PlanarPath,
+    cuts: PlanarPath,
+    start: _LinePosition,
+    end: _LinePosition,
+    through: Sequence[float] | None,
+) -> np.ndarray:
+    """Select the original vertices strictly between two cuts in traversal order.
+
+    Args:
+        path: Source vertices with their longitude offsets.
+        cuts: The two endpoints on the same grid, in traversal order.
+        start: First cut along the requested route.
+        end: Last cut along the requested route.
+        through: Optional hint choosing one of the two arcs on a ring.
+
+    Returns:
+        Indices into the source, excluding both cuts.
+    """
+    if start == end:
+        if through is not None:
+            raise ValueError('arc_through requires two distinct points on a ring')
+        raise ValueError('boundary section has coincident or invalid joins')
+    low, high = sorted((start, end))
+    left = low.vertex + 1
+    right = high.vertex + int(bool(high.fraction))
+    step = 1 if start < end else -1
+    direct = np.arange(left, right)[::step]
+    if through is None:
+        return direct
+
+    # The other arc goes the opposite way around the ring. Include the
+    # closing vertex only once, even when a cut falls inside an edge.
+    around = np.r_[right : len(path.xy), 1:left][::-step]
+
+    def arc(indices: np.ndarray) -> PlanarPath:
+        """Bracket the selected vertices with the same two endpoints.
+
+        Args:
+            indices: Interior vertices in traversal order.
+
+        Returns:
+            The complete arc on the source grid.
+        """
+        vertices = np.vstack((cuts.xy[0], path.xy[indices], cuts.xy[1]))
+        if cuts.offsets is None and path.offsets is None:
+            return PlanarPath(vertices)
+        offsets = np.zeros(len(vertices), dtype=int)
+        if cuts.offsets is not None:
+            offsets[[0, -1]] = cuts.offsets
+        if path.offsets is not None:
+            offsets[1:-1] = path.offsets[indices]
+        return PlanarPath(vertices, offsets)
+
+    first, second = arc(direct), arc(around)
+    chosen = nearest_line(
+        (first, second), hint_point_copies(through), 'arc for arc_through'
+    )
+    return direct if chosen is first else around
+
+
 def _trim_line(
     section: Section,
     first: Join,
@@ -484,7 +522,7 @@ def _trim_line(
         last: Ending join.
 
     Returns:
-        Retained vertices and the two cut positions in source order.
+        Retained vertices and their start and end positions on the original line.
 
     Raises:
         ValueError: An endpoint misses the source, the cut is empty or the arc
@@ -492,9 +530,6 @@ def _trim_line(
     """
     source = cast(LineString, section.path)
     path = section.coordinates()
-    xy = path.aligned
-
-    origin = section.origin
     start_point = section.point_on_grid(first.point)
     end_point = section.point_on_grid(last.point)
     through = section.arc_through
@@ -504,7 +539,10 @@ def _trim_line(
             edge_longitude_offset(end_point[0], last.point[0]),
         ]
     )
-    cuts = PlanarPath(np.asarray([first.point, last.point], dtype=float), cut_offsets)
+    cuts = PlanarPath(
+        np.asarray([first.point, last.point], dtype=float),
+        cut_offsets if cut_offsets.any() else None,
+    )
 
     def position(join: Join, point: ExactPoint) -> _LinePosition:
         """Locate a cut on the same plane as the section.
@@ -532,55 +570,14 @@ def _trim_line(
             raise ValueError('arc_through requires a ring')
     start = position(first, cuts.point(0))
     end = position(last, cuts.point(1))
-    low, high = sorted((start, end))
-    # Include only vertices strictly between the two exact join points.
-    left = low.vertex + 1
-    right = high.vertex + int(bool(high.fraction))
-    indices = np.arange(left, right)
-    if through is not None:
-        if start == end:
-            raise ValueError('arc_through requires two distinct points on a ring')
-        # Both arcs share the same cuts, including off-vertex intersections.
-        lo, hi = (0, 1) if start < end else (1, 0)
-        around = np.concatenate((np.arange(right, len(xy)), np.arange(1, left)))
-
-        def arc_path(a: int, interior: np.ndarray, b: int) -> PlanarPath:
-            """Bracket the interior source vertices with both cuts.
-
-            Args:
-                a: Starting cut index.
-                interior: Source indices between the cuts, in ring order.
-                b: Ending cut index.
-
-            Returns:
-                Arc on the same grid as the source.
-            """
-            vertices = np.vstack((cuts.xy[a], path.xy[interior], cuts.xy[b]))
-            offsets = (
-                path.offsets[interior]
-                if path.offsets is not None
-                else np.zeros(len(interior), dtype=int)
-            )
-            return PlanarPath(vertices, np.r_[cut_offsets[a], offsets, cut_offsets[b]])
-
-        direct = arc_path(lo, indices, hi)
-        other = arc_path(hi, around, lo)
-        arc = nearest_line(
-            (direct, other), hint_point_copies(through), 'arc for arc_through'
-        )
-        if arc is other:
-            indices = around[::-1]
-    elif start == end:
-        raise ValueError('boundary section has coincident or invalid joins')
-    if start > end:
-        indices = indices[::-1]
-    if origin == -180:
-        return [start_point, *map(tuple, xy[indices]), end_point], start, end
+    indices = _interior_indices(path, cuts, start, end, through)
+    aligned = [start_point, *map(tuple, path.aligned[indices]), end_point]
+    if section.origin == -180:
+        return aligned, start, end
     # Slice the original vertices directly. A shifted float cannot reliably
     # be converted back to the source longitude by subtracting 360.
     raw = path.xy[indices]
     signed = [first.point, *map(tuple, raw), last.point]
-    aligned = [start_point, *map(tuple, xy[indices]), end_point]
     return preserve_section_direction(signed, aligned), start, end
 
 

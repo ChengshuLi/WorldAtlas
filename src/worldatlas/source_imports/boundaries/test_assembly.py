@@ -14,7 +14,6 @@ from worldatlas.source_imports.boundaries.assembly import (
     Join,
     Section,
     assemble_boundary_line,
-    choose_intersection_join,
     route_line_through_waypoints,
     section_join,
 )
@@ -43,11 +42,11 @@ class AssemblyTests(unittest.TestCase):
                 vertices = [head, bend, (end[0], -.25), *suffix]
                 for order in (1, -1):
                     bank = LineString(vertices[::order])
-                    join = choose_intersection_join(bank, cap, bend)
+                    parts = [Section(bank), Section(cap)]
+                    join = section_join(*parts, bend)
                     self.assertEqual(join.point[0], x)
                     self.assertLess(join.point[1], 0)
                     # The same selection can end the route or join two sections.
-                    parts = [Section(bank), Section(cap)]
                     cut = assemble_boundary_line(parts[:1], [], Join(head), join)
                     expected = [list(head), list(bend), list(join.point)]
                     self.assertEqual(cut.geometry['coordinates'], expected)
@@ -78,7 +77,7 @@ class AssemblyTests(unittest.TestCase):
         graph.edges = {((0, 0), (1, 0))}
         for order in (1, -1):
             with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-                choose_intersection_join(*[Divide(), graph][::order], (0., 0.))
+                section_join(*[Section(Divide()), Section(graph)][::order], (0., 0.))
 
     def test_waypoint_connections_keep_endpoints_and_declared_points(self):
         line = LineString([(i * .001, 0.) for i in range(10)])
@@ -157,10 +156,11 @@ class AssemblyTests(unittest.TestCase):
             b = LineString([(x, -1), (x, 1)])
             for points in (path, path[::-1]):
                 a = LineString(points)
-                join = choose_intersection_join(a, b, (1, 0))
+                sections = [Section(a), Section(b)]
+                join = section_join(*sections, (1, 0))
                 first = Join((start, 0), vertex=points.index((start, 0)))
                 result = assemble_boundary_line(
-                    [Section(a), Section(b)], [join], first, Join((x, 1)),
+                    sections, [join], first, Join((x, 1)),
                 )
                 self.assertEqual(
                     result.geometry['coordinates'], [[start, 0], [1, 0], [x, 0], [x, 1]],
@@ -266,10 +266,10 @@ class AssemblyTests(unittest.TestCase):
                 point = (sign * 179.5, .5)
                 b = LineString([point, (point[0], 2.)])
                 for left, right in ((a, b), (b, a)):
-                    self.assertEqual(choose_intersection_join(left, right, point).point, point)
+                    self.assertEqual(section_join(Section(left), Section(right), point).point, point)
                 gap = LineString([(point[0], np.nextafter(.5, 1.)), (point[0], 2.)])
                 with self.assertRaisesRegex(ValueError, 'no source-supported'):
-                    choose_intersection_join(a, gap, point)
+                    section_join(Section(a), Section(gap), point)
 
     def test_independent_grids_preserve_exact_intersections_in_both_directions(self):
         # At latitude 0 the two sources are a units apart. At latitude 1
@@ -305,7 +305,7 @@ class AssemblyTests(unittest.TestCase):
             [(178., -.25), (179., .25)],
         ):
             with self.assertRaisesRegex(ValueError, 'no source-supported'):
-                choose_intersection_join(a, LineString(b), (180., .5))
+                section_join(Section(a), Section(LineString(b)), (180., .5))
 
     def test_fixed_terrain_and_published_line_share_the_same_meridian(self):
         for side in (-180., 180.):
@@ -317,7 +317,7 @@ class AssemblyTests(unittest.TestCase):
             for source in (side, -side):
                 bank = LineString([(source, 1.), (source, 2.)])
                 # A named endpoint intersection uses the same alignment as a join.
-                contact = choose_intersection_join(bank, divide, (-side, 1.))
+                contact = section_join(Section(bank), Section(divide), (-side, 1.))
                 self.assertEqual(contact.point, corner)
                 self.assertEqual(contact.edges[divide], ((0, 0), (0, 1)))
                 for step in (1, -1):
@@ -335,7 +335,7 @@ class AssemblyTests(unittest.TestCase):
             # A one-step gap in latitude must remain a gap.
             gap = LineString([(-side, np.nextafter(1., 2.)), (-side, 2.)])
             with self.assertRaisesRegex(ValueError, 'no source-supported'):
-                choose_intersection_join(divide, gap, corner)
+                section_join(Section(divide), Section(gap), corner)
 
     def test_native_divide_uses_only_the_retained_side_of_a_crossing(self):
         for sign in (-1, 1):
@@ -413,7 +413,7 @@ class AssemblyTests(unittest.TestCase):
         ])
         offset = LineString([(-180, 1.001), (-179, 2)])
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(left, offset, (180, 1))
+            section_join(Section(left), Section(offset), (180, 1))
 
     def test_greenwich_join_uses_the_same_meridian_for_both_sources(self):
         west = LineString([(359, 0), (360, 1)])
@@ -426,7 +426,7 @@ class AssemblyTests(unittest.TestCase):
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-1, 0], [0, 1], [1, 2]]})
         offset = LineString([(0, 1.001), (1, 2)])
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(west, offset, (0, 1))
+            section_join(Section(west), Section(offset), (0, 1))
 
     def test_cross_date_line_then_follow_greenwich_in_either_direction(self):
         for sign in (1, -1):
@@ -474,6 +474,16 @@ class AssemblyTests(unittest.TestCase):
                         self.assertEqual(result['coordinates'], [
                             [mid, 0], [near, 0], [near, 2], [mid, 2],
                         ])
+
+    def test_ring_touches_date_line_and_both_cuts_use_the_opposite_sign(self):
+        for side in (-1, 1):
+            seam, inland = 180 * side, 179 * side
+            ring = [(seam, 0), (inland, 0), (inland, 2), (seam, 2), (seam, 0)]
+            section = Section(LineString(ring), arc_through=(inland, 1))
+            line = assemble_boundary_line(
+                [section], [], Join((-seam, 0)), Join((-seam, 2)),
+            )
+            self.assertEqual(line.geometry['coordinates'], list(map(list, ring[:-1])))
 
     def test_sloping_ring_ties_are_independent_of_grid_and_traversal(self):
         # Reflection about 180 degrees makes the distances identical. Switching
@@ -531,9 +541,9 @@ class AssemblyTests(unittest.TestCase):
     def test_crossing_cannot_invent_a_greenwich_intersection(self):
         line = LineString([(179, 0), (-179, 1)])
         with self.assertRaisesRegex(ValueError, 'no source-supported'):
-            choose_intersection_join(line, LineString([(-1, 1), (1, 1)]), (0, 1))
+            section_join(Section(line), Section(LineString([(-1, 1), (1, 1)])), (0, 1))
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(line, Divide(), (180, 0))
+            section_join(Section(line), Section(Divide()), (180, 0))
 
     def test_invalid_latitude_and_uncut_longitude_discontinuity_are_rejected(self):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:
@@ -550,20 +560,22 @@ class AssemblyTests(unittest.TestCase):
             self.assertTrue(all(geodesic_distance(a, b) <= 20.000001 for a, b in zip(points, points[1:])))
 
     def test_missing_source_intersection_is_reported(self):
+        first = Section(LineString([(0, 0), (1, 0)]))
+        second = Section(LineString([(0, 1), (1, 1)]))
         with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
-            choose_intersection_join(LineString([(0, 0), (1, 0)]), LineString([(0, 1), (1, 1)]), (.5, .5))
+            section_join(first, second, (.5, .5))
 
     def test_multiple_intersections_include_the_ends_of_shared_stretches(self):
-        first = LineString([(0, 0), (4, 0)])
-        second = LineString([(0, 1), (1, -1), (2, 0), (3, 0), (4, 1)])
-        self.assertEqual(choose_intersection_join(first, second, (.5, 0.)).point, (.5, 0.))
-        self.assertEqual(choose_intersection_join(first, second, (3., 0.)).point, (3., 0.))
+        first = Section(LineString([(0, 0), (4, 0)]))
+        second = Section(LineString([(0, 1), (1, -1), (2, 0), (3, 0), (4, 1)]))
+        self.assertEqual(section_join(first, second, (.5, 0.)).point, (.5, 0.))
+        self.assertEqual(section_join(first, second, (3., 0.)).point, (3., 0.))
 
     def test_join_hint_can_select_an_interior_vertex_from_either_source(self):
-        a = LineString([(0, 0), (2, 0), (4, 0)])
-        b = LineString([(1, 0), (3, 0), (5, 0)])
+        a = Section(LineString([(0, 0), (2, 0), (4, 0)]))
+        b = Section(LineString([(1, 0), (3, 0), (5, 0)]))
         for x in (1, 2, 3, 4):
-            self.assertEqual(choose_intersection_join(a, b, (x + .1, 0)).point, (x, 0))
+            self.assertEqual(section_join(a, b, (x + .1, 0)).point, (x, 0))
 
     def test_distinct_source_indices_cannot_form_a_zero_length_section(self):
         path = LineString([(0,0),(0,0),(1,0)])

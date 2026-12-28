@@ -9,7 +9,7 @@ from worldatlas.source_imports.boundaries.assembly import (
     Join,
     Section,
     assemble_boundary_line,
-    choose_intersection_join,
+    section_join,
 )
 from worldatlas.source_imports.watersheds.boundary import (
     Divide,
@@ -76,8 +76,11 @@ class BoundaryTests(unittest.TestCase):
 
     def test_connected_pieces_and_loop_are_routed_between_actual_joins(self):
         graph = self.graph()
-        first = choose_intersection_join(graph, LineString([(0., -.01), (0., .01)]), (0., 0.))
-        last = choose_intersection_join(graph, LineString([(.02, -.01), (.02, .02)]), (.02, 0.))
+        divide = Section(graph)
+        before = Section(LineString([(0., -.01), (0., .01)]))
+        after = Section(LineString([(.02, -.01), (.02, .02)]))
+        first = section_join(divide, before, (0., 0.))
+        last = section_join(divide, after, (.02, 0.))
         route = graph.shortest_divide_path(first, last)
         self.assertEqual(list(route.coords), [(0., 0.), (.01, 0.), (.02, 0.)])
 
@@ -88,7 +91,7 @@ class BoundaryTests(unittest.TestCase):
         vertical.coordinates = {(0, 0): (.005, -.01), (1, 0): (.005, .02),
                                 (0, 1): (.015, -.01), (1, 1): (.015, .02)}
         vertical.edges = {west_edge, east_edge}
-        join = choose_intersection_join(horizontal, vertical, (.015, 0.))
+        join = section_join(Section(horizontal), Section(vertical), (.015, 0.))
         self.assertEqual(join.point, (.015, 0.))
         self.assertEqual(join.edges, {horizontal: ((0, 1), (0, 2)), vertical: east_edge})
 
@@ -96,8 +99,11 @@ class BoundaryTests(unittest.TestCase):
         graph = Divide()
         graph.coordinates = {(0, 0): (.01, 0.), (0, 1): (0., 0.)}
         graph.edges = {((0, 0), (0, 1))}
-        first = choose_intersection_join(graph, LineString([(.007, -.01), (.007, .01)]), (.007, 0.))
-        last = choose_intersection_join(graph, LineString([(.002, -.01), (.002, .01)]), (.002, 0.))
+        divide = Section(graph)
+        before = Section(LineString([(.007, -.01), (.007, .01)]))
+        after = Section(LineString([(.002, -.01), (.002, .01)]))
+        first = section_join(divide, before, (.007, 0.))
+        last = section_join(divide, after, (.002, 0.))
         self.assertEqual(list(graph.shortest_divide_path(first, last).coords), [(.007, 0.), (.002, 0.)])
 
     def test_disconnected_divide_is_not_joined_with_an_invented_segment(self):
@@ -196,9 +202,13 @@ class BoundaryTests(unittest.TestCase):
         graph = self.graph()
         before = LineString([(-.01, -.01), (0., 0.), (0., .01)])
         after = LineString([(.02, -.01), (.02, 0.), (.03, .01)])
-        joins = [choose_intersection_join(before, graph, (0., 0.)), choose_intersection_join(graph, after, (.02, 0.))]
+        sections = [Section(before), Section(graph), Section(after)]
+        joins = [
+            section_join(sections[0], sections[1], (0., 0.)),
+            section_join(sections[1], sections[2], (.02, 0.)),
+        ]
         geometry = assemble_boundary_line(
-            [Section(before), Section(graph), Section(after)], joins,
+            sections, joins,
             Join((-.01, -.01)), Join((.03, .01)),
         ).geometry
         self.assertEqual(geometry['coordinates'][0], [-.01, -.01])
@@ -254,7 +264,7 @@ class BoundaryTests(unittest.TestCase):
         self.assertGreater(report['point_snap_m'], 0)
         divide = Divide()
         divide.add_catchment_edges(grid, {group: labels == group for group in (1, 2)}, [(1, 2)])
-        join = choose_intersection_join(divide, curve, point)
+        join = section_join(Section(divide), Section(curve), point)
         self.assertAlmostEqual(join.point[0], 44.001)
 
     def test_head_connection_does_not_guess_a_route_when_no_upstream_divide_exists(self):

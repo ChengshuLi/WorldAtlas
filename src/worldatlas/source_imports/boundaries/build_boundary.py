@@ -26,7 +26,6 @@ from worldatlas.source_imports.boundaries.assembly import (
     WaypointConnection,
     Waypoints,
     assemble_boundary_line,
-    choose_intersection_join,
     section_join,
 )
 from worldatlas.source_imports.boundaries.recipe import (
@@ -280,9 +279,9 @@ def _assemble_sections(
             )
         if 'intersection' in specification:
             first, second = specification['intersection']
-            return choose_intersection_join(
-                lines_and_divides[first],
-                lines_and_divides[second],
+            return section_join(
+                Section(lines_and_divides[first]),
+                Section(lines_and_divides[second]),
                 specification['near'],
             )
         return Join(sources.resolve_recipe_point(specification, lines))
