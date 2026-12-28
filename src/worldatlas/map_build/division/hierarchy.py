@@ -210,7 +210,7 @@ def assemble_ownership(
     grid: Grid,
     world: Path,
     local_results: dict[int, Path],
-    compiled: dict[int, CompiledDivision],
+    depths: dict[int, int],
     directory: Path,
 ) -> LayerReport:
     """Write one ownership grid with the deepest assigned owner of each cell.
@@ -229,9 +229,8 @@ def assemble_ownership(
     Args:
         grid: Dimensions shared by all layer files.
         world: World division output, covering every grid cell.
-        local_results: Verified local grid directories keyed by parent ID,
-            in ancestor-first order.
-        compiled: Divisions keyed by parent ID, including World (ID 0).
+        local_results: Verified local grid directories keyed by parent ID.
+        depths: Scheduling depth of each parent, with World at zero.
         directory: New directory for ``rows.u32le``, ``runs.u32le``, and
             ``report.json``.
 
@@ -239,13 +238,6 @@ def assemble_ownership(
         Layer report dictionary with the output directory, total run count,
         bounds of assigned cells, and cell counts by owner ID.
     """
-    # Continents and oceans are one level below World. The parent has a
-    # depth by the time we reach its division because its ancestor came first.
-    depths = {child: 1 for child in compiled[0].children_by_id}
-    for parent in local_results:
-        for child in compiled[parent].children_by_id:
-            depths[child] = depths[parent] + 1
-
     # The report gives the first occupied row and the row after the last one.
     # Sort by first row so each result enters the list of active grids once.
     results = sorted(
@@ -655,12 +647,15 @@ class HierarchyDivision:
         )
 
     def assemble_parent_results(
-        self, parent_receipts: dict[str, ParentDivisionReceipt]
+        self,
+        parent_receipts: dict[str, ParentDivisionReceipt],
+        depths: dict[int, int],
     ) -> DivisionReport:
         """Combine the finished parent results and report the ownership grid.
 
         Args:
             parent_receipts: Completed division receipts keyed by parent ID.
+            depths: Scheduling depth of each parent, with World at zero.
 
         Returns:
             The finished ownership directory and each parent's receipt.
@@ -687,7 +682,7 @@ class HierarchyDivision:
                     self.grid,
                     world_ownership_directory,
                     local_ownership_directories,
-                    self.compiled_divisions,
+                    depths,
                     assembled_ownership_directory,
                 ),
                 [
@@ -783,7 +778,7 @@ class HierarchyDivision:
                 for job, receipt in zip(jobs, receipts, strict=True)
             )
 
-        division_report = self.assemble_parent_results(parent_receipts)
+        division_report = self.assemble_parent_results(parent_receipts, depths)
         division_report_path = self.division_directory / "report.json"
         if not division_report_path.exists():
             write_json(

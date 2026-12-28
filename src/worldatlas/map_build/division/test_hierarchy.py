@@ -16,7 +16,6 @@ from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer, patch_rows
 from worldatlas.map_build.core.rle import ROW_WINDOW_INDEX, open_grid, open_row_index
 from worldatlas.map_build.division.contracts import (
-    CompiledDivision,
     OPERATION_REQUIREMENTS,
     RuleIndex,
 )
@@ -1040,27 +1039,18 @@ class HierarchyTests(unittest.TestCase):
             }
             for name, rows in layers.items():
                 write_layer(root / name, grid, rows)
-            compiled = {
-                key: CompiledDivision(dict.fromkeys(children, {}), [])
-                for key, children in (
-                    (0, [101, 202, 303, 404]),
-                    (101, [711]),
-                    (202, [815, 816]),
-                    (404, [417]),
-                    (711, [719]),
-                )
-            }
             result = assemble_ownership(
                 grid,
                 root / "world",
                 {
+                    # A descendant can appear before its parent.
+                    711: root / "nested",
                     101: root / "west",
                     202: root / "east",
                     404: root / "empty",
-                    711: root / "nested",
                 },
-                compiled,
-                root / "result",
+                depths={0: 0, 101: 1, 202: 1, 404: 1, 711: 2},
+                directory=root / "result",
             )
             with open_grid(result["directory"], grid) as data:
                 ends, owners = data.row(2)
