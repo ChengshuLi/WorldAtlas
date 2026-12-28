@@ -1,6 +1,5 @@
 """Provide verified local copies of R2 objects and files derived from them."""
 
-import hashlib
 import os
 import re
 import shutil
@@ -9,22 +8,22 @@ import zipfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
+from stat import S_ISREG
 from tempfile import NamedTemporaryFile
 from typing import IO, NamedTuple
 
 from worldatlas.shared import r2
-from worldatlas.shared.files import SHA256_PATTERN
+from worldatlas.shared.files import SHA256_PATTERN, FileStamp, file_stamp, sha256_file
 from worldatlas.shared.text import is_nonblank
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_assets.pins import ArchiveMember, R2ObjectPin, RemoteFile
 
 
 class Download(NamedTuple):
-    """An R2 transfer's clock readings and whether it received all bytes."""
+    """Monotonic clock readings for one R2 transfer."""
 
     started: float
     ended: float
-    completed: bool
 
 
 def _fingerprint(spec: RemoteFile) -> tuple[str, int]:
@@ -100,27 +99,6 @@ def _zip_member(spec: ArchiveMember[R2ObjectPin]) -> tuple[R2ObjectPin, str]:
     return archive, member
 
 
-def _check_file(path: Path, digest: str, size: int) -> None:
-    """Verify a local file's byte count and SHA-256.
-
-    Args:
-        path: File to verify.
-        digest: Expected lowercase SHA-256.
-        size: Expected number of bytes.
-
-    Raises:
-        ValueError: The path is not a file or the bytes differ.
-    """
-    if path.is_file():
-        with path.open("rb") as stream:
-            if (
-                os.fstat(stream.fileno()).st_size == size
-                and hashlib.file_digest(stream, "sha256").hexdigest() == digest
-            ):
-                return
-    raise ValueError(f"source file size or hash mismatch: {path}")
-
-
 class SourceCache:
     """Reuse verified files across runs and skip repeat verification within one run.
 
@@ -132,6 +110,10 @@ class SourceCache:
         self,
         directory: Path,
         *,
+        checksum: Callable[[Path], str] = sha256_file,
+        on_publish: Callable[[Path, FileStamp, str], None] = (
+            lambda _path, _stamp, _digest: None
+        ),
         check_cancelled: Callable[[], None] = lambda: None,
         pending_download_directory: Path | None = None,
         measure_download: Callable[[str], AbstractContextManager[None]] = (
@@ -142,6 +124,9 @@ class SourceCache:
 
         Args:
             directory: Root directory for cached files.
+            checksum: Compute or reuse the SHA-256 of an existing cache file.
+            on_publish: Receive the final path, stamp and verified SHA-256 when
+                this cache publishes a new file.
             check_cancelled: Callback that raises if a download should stop.
             pending_download_directory: Optional directory on the cache filesystem
                 for incomplete files. It is created only on a cache miss.
@@ -153,7 +138,9 @@ class SourceCache:
         self._check_cancelled = check_cancelled
         self._measure_download = measure_download
         self.downloads: list[Download] = []
-        self._verified: set[tuple[Path, str, int]] = set()
+        self._checksum = checksum
+        self._on_publish = on_publish
+        self._verified: dict[tuple[Path, str, int], FileStamp] = {}
 
     @property
     def client(self) -> r2.R2Client:
@@ -214,28 +201,31 @@ class SourceCache:
             path = self.directory / digest / Path(key).name
         return path, digest, size
 
-    def _write(self, spec: RemoteFile, size: int, output: IO[bytes]) -> None:
+    def _write(self, spec: RemoteFile, size: int, output: IO[bytes]) -> bool:
         """Write a whole R2 object or extract one member of a verified ZIP.
 
         Args:
             spec: The requested object's or member's pin.
             size: Expected byte count.
             output: Open temporary file to receive the bytes.
+
+        Returns:
+            Whether this call downloaded the object or its containing archive.
         """
         if "archive" not in spec:
             bucket, key = _location(spec)
             self._download(bucket, key, size, output)
-            return
+            return True
 
         archive, member = _zip_member(spec)
-        with zipfile.ZipFile(self.acquire(archive)) as packed:
+        path, downloaded = self.acquire_with_status(archive)
+        with zipfile.ZipFile(path) as packed:
             with packed.open(archive_member(packed, member)) as source:
                 shutil.copyfileobj(source, output, 1 << 20)
+        return downloaded
 
     def acquire(self, spec: RemoteFile) -> Path:
         """Reuse or fetch one complete R2 object or requested ZIP member.
-
-        Publish a new file only after its size and checksum pass verification.
 
         Args:
             spec: Expected file bytes and their R2 or ZIP location.
@@ -243,34 +233,111 @@ class SourceCache:
         Returns:
             The verified local file path.
         """
-        path, digest, size = self._entry(spec)
-        identity = (path, digest, size)
-        if identity in self._verified:
-            return path
-        if path.exists():
-            _check_file(path, digest, size)
-        else:
-            pending_directory = self._pending_download_directory or path.parent
-            for directory in {path.parent, pending_directory}:
-                directory.mkdir(parents=True, exist_ok=True)
-            output = NamedTemporaryFile(
-                dir=pending_directory, prefix="download-", delete=False
-            )
-            pending = Path(output.name)
-            try:
-                with output:
-                    self._write(spec, size, output.file)
-                _check_file(pending, digest, size)
-                try:
-                    os.link(pending, path)
-                except FileExistsError:
-                    # Another process created the final file first. Check its
-                    # size and checksum before returning that file.
-                    _check_file(path, digest, size)
-            finally:
-                pending.unlink(missing_ok=True)
-        self._verified.add(identity)
+        path, _ = self.acquire_with_status(spec)
         return path
+
+    def acquire_with_status(self, spec: RemoteFile) -> tuple[Path, bool]:
+        """Acquire a verified file and report whether this call downloaded it.
+
+        Args:
+            spec: Expected file bytes and their R2 or ZIP location.
+
+        Returns:
+            The verified path and whether this call fetched bytes from R2.
+            Extracting a member from a cached ZIP counts as local reuse.
+        """
+        identity = self._entry(spec)
+        path, digest, size = identity
+        downloaded = False
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            downloaded, published = self._publish(spec, path, digest, size)
+            info = path.stat()
+            # Adding and removing a hard link changes only the last stamp field
+            # (ctime). Reuse the checksum only for the file we just published.
+            stamp = file_stamp(info)
+            if published is not None and published[:-1] == stamp[:-1]:
+                self._on_publish(path, stamp, digest)
+                self._verified[identity] = stamp
+                return path, downloaded
+
+        if self._verified.get(identity) != file_stamp(info):
+            try:
+                stamp = self._check_file(path, digest, size, info, self._checksum)
+            except ValueError:
+                # A concurrent publisher may have removed its temporary link
+                # during hashing. Verify the final file once more in that case.
+                current = path.stat()
+                if current.st_nlink >= info.st_nlink:
+                    raise
+                stamp = self._check_file(path, digest, size, current, self._checksum)
+            self._verified[identity] = stamp
+        return path, downloaded
+
+    @staticmethod
+    def _check_file(
+        path: Path,
+        digest: str,
+        size: int,
+        info: os.stat_result,
+        checksum: Callable[[Path], str],
+    ) -> FileStamp:
+        """Verify a file against its pin and check that it stayed unchanged.
+
+        Args:
+            path: File to verify.
+            digest: Expected lowercase SHA-256.
+            size: Expected number of bytes.
+            info: File metadata from before verification.
+            checksum: Compute or reuse the file's SHA-256.
+
+        Returns:
+            The verified file's stamp.
+
+        Raises:
+            ValueError: The file differs from the pin or changed during verification.
+        """
+        if (
+            not S_ISREG(info.st_mode)
+            or info.st_size != size
+            or checksum(path) != digest
+        ):
+            raise ValueError(f"source file size or hash mismatch: {path}")
+        stamp = file_stamp(info)
+        if file_stamp(path.stat()) != stamp:
+            raise ValueError(f"source changed during verification: {path}")
+        return stamp
+
+    def _publish(
+        self, spec: RemoteFile, path: Path, digest: str, size: int
+    ) -> tuple[bool, FileStamp | None]:
+        """Publish a verified download or ZIP member without replacing another writer.
+
+        Args:
+            spec: Expected file bytes and their R2 or ZIP location.
+            path: Final cache path.
+            digest: Expected lowercase SHA-256.
+            size: Expected number of bytes.
+
+        Returns:
+            Whether we downloaded bytes and the temporary file's verified stamp.
+            A competing writer's file needs its own verification, so its stamp is None.
+        """
+        pending_directory = self._pending_download_directory or path.parent
+        for directory in {path.parent, pending_directory}:
+            directory.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(dir=pending_directory, prefix="download-") as output:
+            pending = Path(output.name)
+            downloaded = self._write(spec, size, output.file)
+            output.flush()
+            # Only the final path and stamp are useful to other workers.
+            stamp = self._check_file(pending, digest, size, pending.stat(), sha256_file)
+            try:
+                os.link(pending, path)
+            except FileExistsError:
+                return downloaded, None
+            return downloaded, stamp
 
     def _download(self, bucket: str, key: str, size: int, output: IO[bytes]) -> None:
         """Stream one R2 object, check its byte count, and record the transfer time.
@@ -287,7 +354,6 @@ class SourceCache:
         """
         self._check_cancelled()
         started = time.monotonic()
-        completed = False
         try:
             with self._measure_download(key), self.client.open(bucket, key) as remote:
                 if remote.size_bytes is not None and remote.size_bytes != size:
@@ -302,6 +368,5 @@ class SourceCache:
                     remaining -= len(chunk)
                 if remaining or remote.body.read(1):
                     raise ValueError("R2 source file size or hash mismatch")
-            completed = True
         finally:
-            self.downloads.append(Download(started, time.monotonic(), completed))
+            self.downloads.append(Download(started, time.monotonic()))

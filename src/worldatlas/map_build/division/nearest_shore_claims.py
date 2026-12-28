@@ -1,7 +1,7 @@
 """Write claims for land components and water cells using their nearest shores."""
 
 from collections.abc import Collection, Iterator, Set
-from itertools import accumulate, chain, groupby
+from itertools import accumulate, groupby
 from pathlib import Path
 
 import numpy as np
@@ -13,10 +13,8 @@ from worldatlas.map_build.core.layers import (
     merge_rows,
     patch_rows,
     write_layer,
-    write_run_rows,
 )
-from worldatlas.map_build.core.rle import complete_row, overlay
-from worldatlas.map_build.division.areas import owner_spans, write_single_owner_claims
+from worldatlas.map_build.division.areas import owner_spans
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.execution.runtime import task_scratch
@@ -36,25 +34,9 @@ def eligible_land_component_ids(scope: Scope) -> set[int]:
     Returns:
         Set of physical component IDs.
     """
-    components = scope.physical_component_grid("land")
-    component_ids = set()
-    for y in scope.assignment_row_range:
-        parts = components.row(y)
-        if not len(parts):
-            continue
-        component_runs = complete_row(
-            scope.grid.width,
-            np.column_stack((parts[:, :2], parts[:, 2] + np.uint32(1))),
-        )
-        _, _, (eligible, row_component_ids) = overlay(
-            scope.eligible_cell_runs_for_row(y), component_runs
-        )
-        component_ids.update(
-            int(component_id) - 1
-            for component_id in np.unique(
-                row_component_ids[(eligible != 0) & (row_component_ids != 0)]
-            )
-        )
+    component_ids: set[int] = set()
+    for runs in scope.eligible_land_runs.values():
+        component_ids.update(runs[:, 2].tolist())
     return component_ids
 
 
@@ -88,27 +70,13 @@ def write_nearest_land_component_claims(
             component_ids_to_assign=query_component_ids,
         )
 
-    def component_claim_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        """Emit the chosen owner for each eligible part of a component.
-
-        Yields:
-            (row, run_ends, owner_entity_ids) covering the whole row.
-            Owner 0 marks cells the rule does not claim.
-        """
-        for y in scope.assignment_row_range:
-            claimed = complete_row(
-                scope.grid.width,
-                owner_spans(land_components.row(y), component_ids, owner_entity_ids),
-            )
-            _, ends, (eligible, owned) = overlay(
-                scope.eligible_cell_runs_for_row(y), claimed
-            )
-            claim_entity_ids = np.where(eligible != 0, owned, 0)
-            if claim_entity_ids.any():
-                yield y, ends.astype(np.uint32, copy=False), claim_entity_ids
-
-    return write_run_rows(
-        directory / "claims", scope.grid, component_claim_rows(), trim_empty_rows=True
+    return write_layer(
+        directory / "claims",
+        scope.grid,
+        (
+            (y, owner_spans(runs, component_ids, owner_entity_ids))
+            for y, runs in scope.eligible_land_runs.items()
+        ),
     )
 
 
@@ -159,7 +127,7 @@ def _shore_search_mask_for_window(
 
 
 def iter_shore_search_masks(
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
     column_windows: tuple[tuple[int, int], ...],
 ) -> Iterator[list[tuple[tuple[int, int, int, int], np.ndarray]]]:
     """Make small Boolean rectangles for the nearest-shore search.
@@ -176,20 +144,10 @@ def iter_shore_search_masks(
         Each mask is a 2-D bool array marking eligible cells inside its bounds.
     """
     for _, batch_rows in groupby(eligible_rows, key=lambda row: row[0] // 64):
-        eligible_batch_rows = list(batch_rows)
-        row_numbers = np.asarray(
-            [row for row, _ in eligible_batch_rows], dtype=np.int64
-        )
-        row_offsets = np.fromiter(
-            accumulate((len(spans) for _, spans in eligible_batch_rows), initial=0),
-            dtype=np.intp,
-        )
-        spans = np.asarray(
-            list(
-                chain.from_iterable(row_spans for _, row_spans in eligible_batch_rows)
-            ),
-            dtype=np.uint32,
-        ).reshape(-1, 3)
+        rows, parts = zip(*batch_rows)
+        row_numbers = np.asarray(rows, dtype=np.int64)
+        row_offsets = np.fromiter(accumulate(map(len, parts), initial=0), dtype=np.intp)
+        spans = np.concatenate(parts)
         search_windows = []
         for window_start, window_end in column_windows:
             if (
@@ -201,9 +159,27 @@ def iter_shore_search_masks(
         yield search_windows
 
 
+def _single_owner_rows(
+    eligible_rows: Iterator[tuple[int, np.ndarray]], target: int
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Label eligible water spans without changing the shared input arrays.
+
+    Args:
+        eligible_rows: Sorted rows of (start column, exclusive end column, 1) spans.
+        target: The only eligible shore owner.
+
+    Yields:
+        Row number and a copy of its spans labelled with the target child.
+    """
+    for y, spans in eligible_rows:
+        claims = spans.copy()
+        claims[:, 2] = target
+        yield y, claims
+
+
 def write_nearest_water_cell_claims(
     grid: Grid,
-    eligible_rows: Iterator[tuple[int, list[tuple[int, int, int]]]],
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
     reference_cells: OwnedShoreRuns,
     distance_limit: float | None = None,
     *,
@@ -231,11 +207,13 @@ def write_nearest_water_cell_claims(
     Raises:
         ValueError: The prepared cells cannot be assigned.
     """
-    shore_owner_entity_ids = (
-        reference_cells.shore_owner_entity_ids
-        if eligible_shore_owner_entity_ids is None
-        else tuple(sorted(eligible_shore_owner_entity_ids))
-    )
+    shore_owner_entity_ids = reference_cells.shore_owner_entity_ids
+    if eligible_shore_owner_entity_ids is not None:
+        requested = set(eligible_shore_owner_entity_ids)
+        missing = requested.difference(shore_owner_entity_ids)
+        if missing:
+            raise ValueError(f"missing participant shore for entity {min(missing)}")
+        shore_owner_entity_ids = tuple(sorted(requested))
     if not shore_owner_entity_ids:
         if distance_limit is None:
             raise ValueError("selected cells have no eligible reference shores")
@@ -243,21 +221,17 @@ def write_nearest_water_cell_claims(
         return write_layer(directory, grid, ())
     if len(shore_owner_entity_ids) == 1 and distance_limit is None:
         # Every eligible cell goes to the sole owner, so skip the distance search.
-        return write_single_owner_claims(
-            grid, eligible_rows, shore_owner_entity_ids[0], directory
+        return write_layer(
+            directory,
+            grid,
+            _single_owner_rows(eligible_rows, shore_owner_entity_ids[0]),
         )
     reference_indexes = reference_cells.indexes
-    try:
-        shore_indexes = {
-            entity_id: reference_indexes[entity_id]
-            for entity_id in shore_owner_entity_ids
-        }
-    except KeyError as error:
-        raise ValueError(
-            f"missing participant shore for entity {error.args[0]}"
-        ) from error
+    shore_indexes = {
+        entity_id: reference_indexes[entity_id] for entity_id in shore_owner_entity_ids
+    }
 
-    def iter_claim_rows() -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+    def iter_claim_rows() -> Iterator[tuple[int, np.ndarray]]:
         """Process the eligible windows and merge their assigned spans in row order.
 
         Yields:

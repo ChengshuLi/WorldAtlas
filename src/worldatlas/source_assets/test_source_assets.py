@@ -67,8 +67,83 @@ class DownloadTest(unittest.TestCase):
         path = self.cache.path(self.source)
         path.parent.mkdir(parents=True)
         path.write_bytes(self.raw)
-        self.assertEqual(self.cache.acquire(self.source), path)
+        self.assertEqual(self.cache.acquire_with_status(self.source), (path, False))
         self.cache.close()
+        self.connect.assert_not_called()
+
+    def test_replaced_local_file_requires_a_new_check(self):
+        path = self.cache.acquire(self.source)
+        replacement = self.directory / "other"
+        replacement.write_bytes(b"x" * len(self.raw))
+        replacement.replace(path)
+        with self.assertRaisesRegex(ValueError, "size or hash"):
+            self.cache.acquire(self.source)
+
+    def test_replacement_after_link_does_not_inherit_download_verification(self):
+        link = os.link
+
+        def replace_after_link(pending, final):
+            link(pending, final)
+            other = self.directory / "other"
+            other.write_bytes(b"x" * len(self.raw))
+            other.replace(final)
+
+        with patch.object(os, "link", side_effect=replace_after_link):
+            with self.assertRaises(ValueError):
+                self.cache.acquire(self.source)
+        with self.assertRaisesRegex(ValueError, "size or hash"):
+            self.cache.acquire(self.source)
+        self.assertFalse(list(self.directory.rglob("download-*")))
+
+    def test_replacement_during_verification_is_rejected(self):
+        path = self.cache.path(self.source)
+        path.parent.mkdir()
+        link = os.link
+
+        def competing_publish(pending, final):
+            final.write_bytes(self.raw)
+            link(pending, final)
+
+        def replace_after_read(current):
+            digest = cache.sha256_file(current)
+            if current == path:
+                other = self.directory / "other"
+                other.write_bytes(b"x" * len(self.raw))
+                other.replace(current)
+            return digest
+
+        for existing in (True, False):
+            if existing:
+                path.write_bytes(self.raw)
+            source_cache = SourceCache(self.directory, checksum=replace_after_read)
+            self.addCleanup(source_cache.close)
+            with self.subTest(existing=existing), patch.object(
+                os, "link", side_effect=competing_publish
+            ):
+                with self.assertRaises(ValueError):
+                    source_cache.acquire(self.source)
+                with self.assertRaisesRegex(ValueError, "size or hash"):
+                    source_cache.acquire(self.source)
+            path.unlink()
+
+    def test_publisher_removing_temporary_link_during_verification(self):
+        path = self.cache.path(self.source)
+        path.parent.mkdir()
+        pending = self.directory / "download"
+        pending.write_bytes(self.raw)
+        os.link(pending, path)
+
+        def verify(current):
+            if pending.exists():
+                pending.unlink()
+                raise ValueError("file changed while hashing")
+            return cache.sha256_file(current)
+
+        checksum = Mock(side_effect=verify)
+        source_cache = SourceCache(self.directory, checksum=checksum)
+        self.assertEqual(source_cache.acquire_with_status(self.source), (path, False))
+        self.assertEqual(source_cache.acquire(self.source), path)
+        self.assertEqual(checksum.call_count, 2)
         self.connect.assert_not_called()
 
     def test_remote_reads_reuse_one_client(self):
@@ -100,10 +175,11 @@ class DownloadTest(unittest.TestCase):
             yield get
 
     def test_download_and_reuse(self):
-        path = self.cache.acquire(self.source)
+        path, downloaded = self.cache.acquire_with_status(self.source)
+        self.assertTrue(downloaded)
         self.assertEqual(path.read_bytes(), self.raw)
         self.storage.get_object.assert_called_once_with(Bucket='test', Key='source.zip')
-        self.assertEqual(self.cache.acquire(self.source), path)
+        self.assertEqual(self.cache.acquire_with_status(self.source), (path, False))
         self.assertEqual(self.storage.get_object.call_count, 1)
 
     def test_cache_cancellation_stops_a_zip_archive_download(self):
@@ -124,32 +200,35 @@ class DownloadTest(unittest.TestCase):
         self.assertFalse(source_cache.path(self.source).exists())
         self.assertFalse(source_cache.path(member).exists())
         self.assertFalse(list(self.directory.rglob('download-*')))
-        self.assertFalse(source_cache.downloads[-1].completed)
+        self.assertEqual(len(source_cache.downloads), 1)
         self.storage.get_object.return_value = {'Body': io.BytesIO(self.raw)}
         check.side_effect = None
-        self.assertEqual(source_cache.acquire(self.source).read_bytes(), self.raw)
-        self.assertEqual([transfer.completed for transfer in source_cache.downloads], [False, True])
+        path, downloaded = source_cache.acquire_with_status(self.source)
+        self.assertTrue(downloaded)
+        self.assertEqual(path.read_bytes(), self.raw)
+        self.assertEqual(len(source_cache.downloads), 2)
 
     def test_download_time_excludes_verification_and_cached_reuse(self):
         clock = [0.0]
-        original = cache._check_file
 
         def retrieve(**kwargs):
             clock[0] += 3.0
             return {'Body': io.BytesIO(self.raw)}
 
-        def verify(path, digest, size):
+        original = cache.sha256_file
+
+        def verify(path):
             clock[0] += 7.0
-            original(path, digest, size)
+            return original(path)
 
         self.storage.get_object.side_effect = retrieve
         with (
             patch.object(cache.time, 'monotonic', side_effect=lambda: clock[0]),
-            patch.object(cache, '_check_file', side_effect=verify),
+            patch.object(cache, 'sha256_file', side_effect=verify),
         ):
             self.cache.acquire(self.source)
             self.cache.acquire(self.source)
-        self.assertEqual(self.cache.downloads, [(0.0, 3.0, True)])
+        self.assertEqual(self.cache.downloads, [(0.0, 3.0)])
         self.assertEqual(clock[0], 10.0)
 
     def test_reject_corrupt_download_and_remove_partial(self):
@@ -203,7 +282,9 @@ class DownloadTest(unittest.TestCase):
 
             with self.subTest(valid=valid), patch.object(cache.os, 'link', side_effect=competing_publish):
                 if valid:
-                    self.assertEqual(source_cache.acquire(self.source), destination)
+                    self.assertEqual(
+                        source_cache.acquire_with_status(self.source), (destination, True)
+                    )
                 else:
                     with self.assertRaisesRegex(ValueError, 'size or hash'):
                         source_cache.acquire(self.source)
@@ -242,12 +323,16 @@ class DownloadTest(unittest.TestCase):
                 calls = []
                 with self.fake_r2({"sources/archive.zip": buffer.getvalue()}, calls):
                     cache = self.cache
+                    member, downloaded = cache.acquire_with_status(pin)
+                    self.assertTrue(downloaded)
                     path = cache.acquire(archive)
-                    member = cache.acquire(pin)
                     self.assertNotEqual(member, path)
                     self.assertEqual(member.read_bytes(), payload)
                     self.assertEqual(path.read_bytes(), buffer.getvalue())
                     self.assertEqual(cache.acquire(pin), member)
+                    member.unlink()
+                    self.assertEqual(cache.acquire_with_status(pin), (member, False))
+                    self.assertEqual(member.read_bytes(), payload)
                 self.assertEqual(calls, ["sources/archive.zip"])
 
     def test_invalid_zip_members_are_never_published_to_cache(self):

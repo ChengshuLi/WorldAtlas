@@ -12,6 +12,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from worldatlas.map_build import compare as command
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import write_layer
@@ -28,7 +30,7 @@ class CompareCommandTests(unittest.TestCase):
         self.run.mkdir()
         self.grid = Grid(4, 1, 90)
         final = self.run / "final"
-        write_layer(final, self.grid, [(0, [(0, 3, 1), (3, 4, 2)])])
+        write_layer(final, self.grid, [(0, np.array([(0, 3, 1), (3, 4, 2)]))])
         self.selection = {
             "geography": {
                 "category_bindings": [
@@ -66,7 +68,7 @@ class CompareCommandTests(unittest.TestCase):
         self.output = self.root / "diff"
         self.remote = {}
         baseline = self.root / "baseline"
-        write_layer(baseline, self.grid, [(0, [(0, 4, 10)])])
+        write_layer(baseline, self.grid, [(0, np.array([(0, 4, 10)]))])
         self.streams = []
         for name in ("rows", "runs"):
             path = baseline / f"{name}.u32le"

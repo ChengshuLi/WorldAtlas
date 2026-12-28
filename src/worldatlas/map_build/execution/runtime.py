@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import os
 import shutil
 import subprocess
@@ -10,7 +11,7 @@ import sys
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import contextmanager
+from contextlib import closing, contextmanager, suppress
 from functools import partial
 from multiprocessing.reduction import DupFd
 from pathlib import Path
@@ -35,7 +36,9 @@ from worldatlas.map_build.execution.timing import (
 )
 from worldatlas.shared.files import (
     FilePin,
+    FileStamp,
     JSONValue,
+    file_stamp,
     json_bytes,
     pin_file,
     pin_file_bytes,
@@ -96,28 +99,65 @@ def save_or_verify_settings(path: Path, settings: JSONValue) -> FilePin:
 class RunFilePins:
     """Remember file checksums while their filesystem identity is unchanged."""
 
-    def __init__(self) -> None:
-        """Start an empty checksum cache for one build attempt."""
-        self._checksums: dict[Path, tuple[tuple[int, int, int, int, int], str]] = {}
-
-    @staticmethod
-    def _file_stamp(stat: os.stat_result) -> tuple[int, int, int, int, int]:
-        """Identify the file and the last changes to its bytes or metadata.
+    def __init__(self, source_checks: Path | None = None) -> None:
+        """Start a checksum cache for one build attempt.
 
         Args:
-            stat: File metadata returned by the operating system.
+            source_checks: Existing directory shared by workers checking large
+                input files. Omit it to cache checksums in this process only.
+        """
+        self._source_checks = source_checks
+        self._checksums: dict[Path, tuple[FileStamp, str]] = {}
+
+    def record_published_source(
+        self, path: Path, stamp: FileStamp, digest: str
+    ) -> None:
+        """Share a verified download or ZIP member under its final file stamp.
+
+        Args:
+            path: Final cache path.
+            stamp: File identity confirmed by the publisher.
+            digest: SHA-256 computed before publication.
+
+        Raises:
+            ValueError: The file changed before the digest could be shared.
+        """
+        self._checksums[path] = (stamp, digest)
+        # Use the same stamp check and worker lock as an ordinary source read.
+        if self.source_digest(path) != digest:
+            raise ValueError(f"source changed during publication: {path}")
+
+    def source_digest(self, path: Path) -> str:
+        """Read each unchanged source once across workers in this attempt.
+
+        Args:
+            path: Local source file.
 
         Returns:
-            Device, inode, size, modification time and change time. Both times
-            use the full nanosecond values reported by the operating system.
+            SHA-256 of the file, shared only while its identity stays the same.
+
+        Raises:
+            ValueError: The file changed during verification.
         """
-        return (
-            stat.st_dev,
-            stat.st_ino,
-            stat.st_size,
-            stat.st_mtime_ns,
-            stat.st_ctime_ns,
-        )
+        if self._source_checks is None:
+            return self.pin(path)["sha256"]
+        stamp = file_stamp(path.stat())
+        record = self._source_checks / "-".join(map(str, stamp))
+        # Lock only this source. A worker interrupted mid-write can leave a
+        # partial digest, so only reuse complete records.
+        with record.open("a+b") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            stream.seek(0)
+            digest = stream.read()
+            missing = len(digest) != hashlib.sha256().digest_size
+            if missing:
+                digest = bytes.fromhex(self.pin(path)["sha256"])
+            if file_stamp(path.stat()) != stamp:
+                raise ValueError(f"source changed during verification: {path}")
+            if missing:
+                stream.truncate(0)
+                stream.write(digest)
+            return digest.hex()
 
     def pin(self, path: Path | str) -> FilePin:
         """Record a file's checksum, rehashing it whenever it changes.
@@ -135,12 +175,12 @@ class RunFilePins:
         before = path.stat()
         if not S_ISREG(before.st_mode):
             raise ValueError(f"not a file: {path}")
-        stamp = self._file_stamp(before)
+        stamp = file_stamp(before)
         previous = self._checksums.get(path)
         if previous is not None and previous[0] == stamp:
             return {"path": str(path), "sha256": previous[1]}
         checksum = sha256_file(path)
-        if self._file_stamp(path.stat()) != stamp:
+        if file_stamp(path.stat()) != stamp:
             raise ValueError(f"file changed while hashing: {path}")
         self._checksums[path] = (stamp, checksum)
         return {"path": str(path), "sha256": checksum}
@@ -412,7 +452,10 @@ class Checkpoints:
         self.run_directory = (
             self.root.parent if parent is None else parent.run_directory
         )
-        self.files = RunFilePins() if parent is None else parent.files
+        self.source_checks = (
+            self.run_directory / "attempts" / build_attempt_id / "source-checks"
+        )
+        self.files = RunFilePins(self.source_checks) if parent is None else parent.files
         self.root.mkdir(exist_ok=True)
 
     def _task_checkpoint_directory(self, name: str) -> Path:
@@ -673,7 +716,10 @@ class RunAttempt(NamedTuple):
     completed_checkpoints: list[TaskReceipt]
 
 
-def open_run_attempt(root: Path, *, resume: bool, run_lock: RunLock) -> RunAttempt:
+@contextmanager
+def open_run_attempt(
+    root: Path, *, resume: bool, run_lock: RunLock
+) -> Generator[RunAttempt]:
     """Verify the old journal and open it for a new attempt.
 
     Args:
@@ -681,9 +727,8 @@ def open_run_attempt(root: Path, *, resume: bool, run_lock: RunLock) -> RunAttem
         resume: Whether to verify and continue the earlier run.
         run_lock: Held lock that the coordinator shares with its workers.
 
-    Returns:
-        The attempt directory, open timer, checkpoint store, and earlier
-        completion records. The caller closes the timer after use.
+    Yields:
+        The attempt directory, timer, checkpoint store and earlier completion records.
     """
     attempt_id = uuid.uuid4().hex
     checkpoints = Checkpoints(root / "checkpoints", attempt_id)
@@ -694,10 +739,15 @@ def open_run_attempt(root: Path, *, resume: bool, run_lock: RunLock) -> RunAttem
     attempts.mkdir(mode=0o700, exist_ok=resume)
     attempt_directory = attempts / attempt_id
     attempt_directory.mkdir()
-    timing = Timing.open_run(attempt_directory, resume=resume)
-    return RunAttempt(
-        attempt_directory, timing, checkpoints, run_lock, completed_checkpoints
-    )
+    checkpoints.source_checks.mkdir(mode=0o700)
+    try:
+        with closing(Timing.open_run(attempt_directory, resume=resume)) as timing:
+            yield RunAttempt(
+                attempt_directory, timing, checkpoints, run_lock, completed_checkpoints
+            )
+    finally:
+        with suppress(FileNotFoundError):
+            shutil.rmtree(checkpoints.source_checks)
 
 
 def save_attempt_code_snapshot(attempt_directory: Path) -> None:

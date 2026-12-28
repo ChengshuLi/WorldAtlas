@@ -83,7 +83,8 @@ class ConnectedScopes(unittest.TestCase):
                     grid,
                     root / "physical",
                     root / "calculation",
-                    division_workers=1,
+                    rule_workers=1,
+                    tile_workers=1,
                     compiled=RuleIndex(geo).compile(0),
                     shared_reuse_inputs={"land_owner_order": [101, 807]},
                     saved_rule_group_receipts={},
@@ -107,9 +108,9 @@ class ConnectedScopes(unittest.TestCase):
         grid = Grid(8, 2, 45)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            write_layer(root / "physical", grid, [(0, [(0, 3, 17), (3, 8, 1)])])
-            write_layer(root / "parent", grid, [(0, [(0, 7, 1)])])
-            write_layer(root / "snapshot", grid, [(0, [(0, 2, 101), (5, 6, 807)])])
+            write_layer(root / "physical", grid, [(0, np.array([(0, 3, 17), (3, 8, 1)]))])
+            write_layer(root / "parent", grid, [(0, np.array([(0, 7, 1)]))])
+            write_layer(root / "snapshot", grid, [(0, np.array([(0, 2, 101), (5, 6, 807)]))])
             with open_test_scope_grids(root, grid) as data:
                 for physical_class, unassigned_only, expected in (
                     ("mixed", False, [(0, 7)]),
@@ -139,13 +140,13 @@ class ConnectedScopes(unittest.TestCase):
             write_layer(
                 root / "physical",
                 grid,
-                [(y, [(0, 12, 1)]) for y in (1, 2, 4, 5)],
+                [(y, np.array([(0, 12, 1)])) for y in (1, 2, 4, 5)],
             )
-            write_layer(root / "parent", grid, [(y, [(0, 12, 1)]) for y in range(1, 6)])
+            write_layer(root / "parent", grid, [(y, np.array([(0, 12, 1)])) for y in range(1, 6)])
             write_layer(
                 root / "snapshot",
                 grid,
-                [(1, [(0, 12, 101)]), (2, [(1, 11, 101)]), (5, [(0, 12, 101)])],
+                [(1, np.array([(0, 12, 101)])), (2, np.array([(1, 11, 101)])), (5, np.array([(0, 12, 101)]))],
             )
             output = root / "eligible"
             with open_test_scope_grids(root, grid) as data:

@@ -14,13 +14,15 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import TypeAdapter
 from osgeo import gdal, ogr
-from shapely import contains_xy, from_wkb
+from shapely import box, contains_xy, from_wkb, to_wkb
+from worldatlas.geodesy.ogr import PolygonStrips
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.inputs.configuration import WaterSettings
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.physical import water as build
 from worldatlas.shared.text import UNICODE_WHITESPACE
 from worldatlas.map_build.physical import water_batch
+from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.map_build.physical.water_batch import WaterBatch
 from worldatlas.shared.files import sha256_file
 
@@ -317,7 +319,7 @@ class WaterShardTests(unittest.TestCase):
             gdal.Open(str(out / 'water.tif')).ReadAsArray(), expected
         )
 
-    def test_point_shortcut_matches_ogr_for_endianness_dimensions_and_nonfinite_values(
+    def test_point_status_matches_ogr_for_endianness_dimensions_and_nonfinite_values(
         self,
     ):
         out = self.path / 'point-kernel'
@@ -356,33 +358,61 @@ class WaterShardTests(unittest.TestCase):
                 self.assertEqual(failed, 0 if expected == 2 else None)
                 self.assertEqual(int(raster.ReadAsArray().sum()), 0)
 
-    def test_finite_points_bypass_ogr_and_failed_batches_release_parsed_geometry(self):
+    def test_standard_points_and_lines_use_batch_decoding(self):
         kernel = WaterBatch()
         raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         raster.SetGeoTransform((-180, 45, 0, 90, 0, -45))
-        points = [struct.pack('<BIdd', 1, 1, 1.0, 2.0), struct.pack('>BIdd', 0, 1, -3.0, 4.0)]
+        line = ogr.CreateGeometryFromWkt('LINESTRING (0 0, 1 2)')
+        point = ogr.CreateGeometryFromWkt('POINT (1 2)')
+        records = [
+            bytes(shape.ExportToWkb(order))
+            for order in (ogr.wkbXDR, ogr.wkbNDR)
+            for shape in (line, point)
+        ]
         with mock.patch.object(
-            ogr, 'CreateGeometryFromWkb', side_effect=AssertionError('finite point was parsed')
+            ogr, 'CreateGeometryFromWkb', side_effect=AssertionError('per-row decode')
         ):
             status, failed = kernel.burn(
-                raster, pa.array(points), [1, 1], Grid(8, 4, 45), 4
+                raster, pa.array(records), [1] * 4, Grid(8, 4, 45), 4
             )
-        self.assertEqual(status.tolist(), [3, 3])
+        self.assertEqual(status.tolist(), [3] * 4)
         self.assertIsNone(failed)
+        self.assertFalse(raster.ReadAsArray().any())
+
+    def test_line_status_preserves_gdal_interpretation_and_first_failure(self):
+        # GDAL can read a one-vertex line even though GEOS cannot. A truncated
+        # line is malformed, and records after it must remain skipped.
+        single = struct.pack('<BIIdd', 1, ogr.wkbLineString, 1, 1.0, 2.0)
+        line = bytes(ogr.CreateGeometryFromWkt('LINESTRING (0 0, 1 2)').ExportToWkb())
+        empty = struct.pack('>BII', 0, ogr.wkbLineString, 0)
+        for bad in (line[:-1], empty, b'\x02' + line[1:]):
+            with self.subTest(bad=bad):
+                geometry = pa.array([None, single, line, bad, line], type=pa.large_binary())
+                raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
+                status, failed = WaterBatch().burn(
+                    raster, geometry.slice(1), [1] * 4, Grid(8, 4, 45), 4
+                )
+                self.assertEqual(status.tolist(), [3, 3, 2, 0])
+                self.assertEqual(failed, 2)
+                self.assertFalse(raster.ReadAsArray().any())
+
+    def test_failed_batches_release_parsed_geometry(self):
+        kernel = WaterBatch()
+        raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         polygon = bytes(
             ogr.CreateGeometryFromWkt(
                 'POLYGON ((-180 90,-135 90,-135 45,-180 45,-180 90))'
             ).ExportToWkb()
         )
         created = []
-        create = ogr.CreateGeometryFromWkb
+        create = water_batch.shp.from_wkb
 
-        def tracked(value):
-            geometry = create(value)
+        def tracked(value, **kwargs):
+            geometry = create(value, **kwargs)
             created.append(weakref.ref(geometry))
             return geometry
 
-        with mock.patch.object(ogr, 'CreateGeometryFromWkb', side_effect=tracked):
+        with mock.patch.object(water_batch.shp, 'from_wkb', side_effect=tracked):
             status, failed = kernel.burn(
                 raster, pa.array([polygon, None, polygon]), [1, 1, 1], Grid(8, 4, 45), 4
             )
@@ -391,6 +421,23 @@ class WaterShardTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertIsNone(created[0]())
         self.assertEqual(int(raster.ReadAsArray().sum()), 0)
+
+    def test_rounded_bounds_cannot_index_a_tile_past_the_grid(self):
+        grid = Grid(32, 12, 11.25)
+        # The two slivers overlap the grid, but their first column or row
+        # rounds to the exclusive end. Only the last polygon covers a centre.
+        geometry = pa.array([
+            to_wkb(box(np.nextafter(180.0, 0.0), -44, 180, -39)),
+            to_wkb(box(-130, -46, -129, np.nextafter(-45.0, 0.0))),
+            to_wkb(box(170, -44, 179, -35)),
+        ])
+        with create_mask(self.path / 'edges.tif', grid) as raster:
+            status, failed = WaterBatch().burn(raster, geometry, [1, 1, 1], grid, 4)
+            self.assertIsNone(failed)
+            self.assertEqual(status.tolist(), [1, 1, 1])
+            expected = np.zeros((grid.height, grid.width), dtype=np.uint8)
+            expected[-1, -1] = 1
+            np.testing.assert_array_equal(raster.ReadAsArray(), expected)
 
     def test_borrowed_tile_buffer_preserves_existing_burns_and_partial_edge_tiles(self):
         out = self.path / 'edge-kernel'
@@ -435,7 +482,7 @@ class WaterShardTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'must be a binary WKB array'):
             kernel.burn(raster, pa.array(['POINT (12 34)']), [1], grid, 4)
         with self.assertRaisesRegex(ValueError, 'unexpected strip geometry type'):
-            water_batch.strip_wkb(point, 45, 0, 45, {}, ())
+            PolygonStrips(point)
 
     def test_tile_setup_and_rasterization_errors_do_not_write_water(self):
         kernel = WaterBatch()
@@ -455,18 +502,29 @@ class WaterShardTests(unittest.TestCase):
                     kernel.burn(raster, geometry, [1], grid, 4)
                 self.assertFalse(raster.ReadAsArray().any())
 
+    def test_empty_polygon_does_not_create_a_strip(self):
+        source = ogr.CreateGeometryFromWkt(
+            'MULTIPOLYGON (EMPTY, ((-1 0,1 0,1 1,-1 1,-1 0)))'
+        )
+        strips = PolygonStrips(source)
+        self.assertIsNone(strips.wkb(top=3, bottom=2, step=0.25))
+        visible = ogr.CreateGeometryFromWkb(strips.wkb(top=1, bottom=0, step=0.25))
+        self.assertEqual(visible.GetGeometryCount(), 1)
+        self.assertTrue(visible.GetGeometryRef(0).Equals(source.GetGeometryRef(1)))
+
     def test_multipart_water_skips_empty_and_outside_parts(self):
         kernel = WaterBatch()
         grid = Grid(8, 4, 45)
-        raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
-        raster.SetGeoTransform((-180, 45, 0, 90, 0, -45))
+        raster = self.enterContext(create_mask(self.path / 'multipart.tif', grid))
         polygon = ogr.CreateGeometryFromWkt(
-            'MULTIPOLYGON (EMPTY, ((-180 90,-135 90,-135 0,-180 0,-180 90)), '
+            'MULTIPOLYGON (EMPTY, ((-180 90,-120 90,-120 10,-180 10,-180 90)), '
             '((190 45,200 45,200 0,190 0,190 45)))'
         )
         geometry = pa.array([bytes(polygon.ExportToWkb())])
-        with mock.patch.object(water_batch, 'strip_wkb', return_value=None):
+        with mock.patch.object(PolygonStrips, 'wkb', return_value=None) as strip:
             status, failure = kernel.burn(raster, geometry, [1], grid, 1)
+        # The visible part spans two columns in each of two tile rows.
+        self.assertEqual(strip.call_count, 2)
         self.assertEqual((status.tolist(), failure), ([1], None))
         self.assertFalse(raster.ReadAsArray().any())
         status, failure = kernel.burn(raster, geometry, [1], grid, 1)
@@ -475,13 +533,30 @@ class WaterShardTests(unittest.TestCase):
         expected[:2, 0] = 1
         np.testing.assert_array_equal(raster.ReadAsArray(), expected)
 
+    def test_nonstandard_polygons_and_bad_headers_keep_gdal_status(self):
+        def encode(wkt):
+            return bytes(ogr.CreateGeometryFromWkt(wkt).ExportToWkb())
+
+        batch = pa.array([
+            encode("POLYGON Z ((0 0 2, 0 3 1, 3 3 1, 3 0 1, 0 0 2))"),
+            encode("POLYGON Z ((0 0 2, 3 3 1, 0 3 1, 3 0 1, 0 0 2))"),
+            b"abcde",
+            encode("POLYGON ((0 0, 0 3, 3 3, 3 0, 0 0))"),
+        ])
+        raster = gdal.GetDriverByName("MEM").Create("", 8, 4, 1, gdal.GDT_Byte)
+        status, failure = WaterBatch().burn(
+            raster, batch, [1] * 4, Grid(8, 4, 45), 1
+        )
+        self.assertEqual((status.tolist(), failure), ([1, 4, 2, 0], 2))
+        self.assertFalse(raster.ReadAsArray().any())
+
     def test_nonfinite_polygon_envelope_aborts_before_rasterization(self):
         raster = gdal.GetDriverByName('MEM').Create('', 8, 4, 1, gdal.GDT_Byte)
         polygon = ogr.CreateGeometryFromWkt(
             'POLYGON ((-180 90,-135 90,-135 45,-180 45,-180 90))'
         )
         geometry = pa.array([bytes(polygon.ExportToWkb())])
-        with mock.patch.object(ogr.Geometry, 'GetEnvelope', return_value=(np.nan, 0, 0, 0)):
+        with mock.patch.object(water_batch.shp, 'bounds', return_value=np.array([[np.nan,0,0,0]])):
             status, failure = WaterBatch().burn(
                 raster, geometry, [1], Grid(8, 4, 45), 1
             )
@@ -735,6 +810,25 @@ class WaterShardTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, 'partial output left in place'):
                 self.rasterize(source, digest, out, self.config, self.grid)
+        self.assertFalse((out / 'report.json').exists())
+
+    def test_interrupted_shard_closes_input_and_mask(self):
+        source, digest = self.fixture()
+        out = self.path / 'interrupted'
+        reader = pq.ParquetFile(source)
+        raster = build.create_mask(self.path / 'partial.tif', self.grid)
+        with (
+            mock.patch.object(pq, 'ParquetFile', return_value=reader),
+            mock.patch.object(build, 'create_mask', return_value=raster),
+            mock.patch.object(raster, 'Close', wraps=raster.Close) as close,
+            self.assertRaises(InterruptedError),
+        ):
+            self.rasterize(
+                source, digest, out, self.config, self.grid, batch_size=2,
+                emit=mock.Mock(side_effect=InterruptedError),
+            )
+        self.assertTrue(reader.closed)
+        close.assert_called_once()
         self.assertFalse((out / 'report.json').exists())
 
     def test_water_report_requires_unchanged_source(self):

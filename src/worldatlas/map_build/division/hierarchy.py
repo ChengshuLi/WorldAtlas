@@ -14,7 +14,12 @@ from typing import NotRequired, TypedDict
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
+from worldatlas.map_build.core.layers import (
+    LayerReport,
+    merge_spans,
+    write_layer,
+    write_run_rows,
+)
 from worldatlas.map_build.core.rle import (
     complete_row,
     nonzero_row_spans,
@@ -205,7 +210,7 @@ def assemble_ownership(
     grid: Grid,
     world: Path,
     local_results: dict[int, Path],
-    compiled: dict[int, CompiledDivision],
+    depths: dict[int, int],
     directory: Path,
 ) -> LayerReport:
     """Write one ownership grid with the deepest assigned owner of each cell.
@@ -224,9 +229,8 @@ def assemble_ownership(
     Args:
         grid: Dimensions shared by all layer files.
         world: World division output, covering every grid cell.
-        local_results: Verified local grid directories keyed by parent ID,
-            in ancestor-first order.
-        compiled: Divisions keyed by parent ID, including World (ID 0).
+        local_results: Verified local grid directories keyed by parent ID.
+        depths: Scheduling depth of each parent, with World at zero.
         directory: New directory for ``rows.u32le``, ``runs.u32le``, and
             ``report.json``.
 
@@ -234,13 +238,6 @@ def assemble_ownership(
         Layer report dictionary with the output directory, total run count,
         bounds of assigned cells, and cell counts by owner ID.
     """
-    # Continents and oceans are one level below World. The parent has a
-    # depth by the time we reach its division because its ancestor came first.
-    depths = {child: 1 for child in compiled[0].children_by_id}
-    for parent in local_results:
-        for child in compiled[parent].children_by_id:
-            depths[child] = depths[parent] + 1
-
     # The report gives the first occupied row and the row after the last one.
     # Sort by first row so each result enters the list of active grids once.
     results = sorted(
@@ -271,7 +268,7 @@ def assemble_ownership(
 
                 # Read one parent at a time so wide layers and many siblings
                 # do not require keeping all their files open at once.
-                claims_by_row: dict[int, dict[int, list[tuple[int, int, int]]]] = {}
+                claims_by_row: dict[int, dict[int, list[np.ndarray]]] = {}
                 for start_row, end_row, parent in active:
                     check_cancelled()
                     with open_grid(local_results[parent], grid) as children:
@@ -281,9 +278,9 @@ def assemble_ownership(
                             # Save (first column, end column, owner ID) for
                             # each stretch with an owner. Skip zero gaps.
                             claims = nonzero_row_spans(ends, owners)
-                            if claims:
+                            if len(claims):
                                 claims_by_depth = claims_by_row.setdefault(y, {})
-                                claims_by_depth.setdefault(depths[parent], []).extend(
+                                claims_by_depth.setdefault(depths[parent], []).append(
                                     claims
                                 )
 
@@ -293,7 +290,9 @@ def assemble_ownership(
                         # Combine siblings at the same depth into one row.
                         # Columns they leave untouched get code zero.
                         local_rows = [
-                            complete_row(grid.width, sorted(claims), minimum_code=1)
+                            complete_row(
+                                grid.width, merge_spans(claims), minimum_code=1
+                            )
                             for _, claims in sorted(
                                 claims_by_depth.items(), reverse=True
                             )
@@ -393,7 +392,8 @@ def divide_parent(
     *,
     checkpoints: Checkpoints,
     timing: TaskTiming,
-    division_workers: int,
+    rule_workers: int,
+    tile_workers: int,
     empty_ownership: Callable[[], Path],
     physical_shores: Callable[[], ShoreGeometry],
 ) -> ParentDivisionReceipt:
@@ -403,7 +403,8 @@ def divide_parent(
         job: Inputs and output paths for one parent.
         checkpoints: Checkpoint store for this build attempt.
         timing: Recorder for checkpoint events.
-        division_workers: Maximum concurrent rules or tiles inside this parent.
+        rule_workers: Maximum concurrent rules inside this parent.
+        tile_workers: Maximum threads for tiles within one rule.
         empty_ownership: Supplies the empty starting ownership grid.
         physical_shores: Supplies the physical shore geometry on first use.
 
@@ -476,7 +477,8 @@ def divide_parent(
             job.grid,
             job.physical,
             job.directory / "calculation",
-            division_workers=division_workers,
+            rule_workers=rule_workers,
+            tile_workers=tile_workers,
             compiled=job.compiled,
             shared_reuse_inputs=shared_reuse_inputs,
             saved_rule_group_receipts=saved_rule_group_receipts,
@@ -510,11 +512,29 @@ def divide_parent(
     return parent_receipt
 
 
+def _tile_workers(workers: int, parents: int, index: int) -> int:
+    """Split a level's worker budget evenly, giving earlier parents the remainder.
+
+    Args:
+        workers: Worker limit for the level.
+        parents: Number of parent jobs at this level.
+        index: Zero-based position in the job list.
+
+    Returns:
+        Concurrent tile workers for this parent, including the calling thread
+        when it works alone.
+    """
+    # When parents outnumber CPUs, the process queue limits active parents.
+    share, extra = divmod(workers, parents)
+    return max(1, share + (index < extra))
+
+
 def divide_parent_in_process(
     job: ParentJob,
     checkpoint_root: Path,
     attempt_id: str,
     empty_ownership: Path,
+    tile_workers: int,
     timing: TaskTiming,
 ) -> ParentDivisionReceipt:
     """Reopen the build inputs and divide one parent in a worker.
@@ -524,6 +544,7 @@ def divide_parent_in_process(
         checkpoint_root: Active build's checkpoint directory.
         attempt_id: Active build attempt used by all checkpoints.
         empty_ownership: Shared starting grid prepared by the coordinator.
+        tile_workers: This parent's share of the level's CPU budget.
         timing: Connection to the build's journal.
 
     Returns:
@@ -533,7 +554,8 @@ def divide_parent_in_process(
         job,
         checkpoints=Checkpoints(checkpoint_root, attempt_id),
         timing=timing,
-        division_workers=1,
+        rule_workers=1,
+        tile_workers=tile_workers,
         empty_ownership=lambda: empty_ownership,
         physical_shores=cache(partial(read_physical_shores, job.physical, job.grid)),
     )
@@ -648,12 +670,15 @@ class HierarchyDivision:
         )
 
     def assemble_parent_results(
-        self, parent_receipts: dict[str, ParentDivisionReceipt]
+        self,
+        parent_receipts: dict[str, ParentDivisionReceipt],
+        depths: dict[int, int],
     ) -> DivisionReport:
         """Combine the finished parent results and report the ownership grid.
 
         Args:
             parent_receipts: Completed division receipts keyed by parent ID.
+            depths: Scheduling depth of each parent, with World at zero.
 
         Returns:
             The finished ownership directory and each parent's receipt.
@@ -680,7 +705,7 @@ class HierarchyDivision:
                     self.grid,
                     world_ownership_directory,
                     local_ownership_directories,
-                    self.compiled_divisions,
+                    depths,
                     assembled_ownership_directory,
                 ),
                 [
@@ -744,15 +769,16 @@ class HierarchyDivision:
                         job,
                         checkpoints=self.checkpoints,
                         timing=self.timing,
-                        division_workers=self.division_workers,
+                        rule_workers=self.division_workers,
+                        tile_workers=self.division_workers,
                         empty_ownership=lambda: self.empty_ownership_directory,
                         physical_shores=self.get_physical_shore_geometry,
                     )
                     for job in jobs
                 ]
             else:
-                # Run independent parents in separate processes up to the worker
-                # limit. Each process runs its own parent's rules sequentially.
+                # Each process writes its own rule checkpoints serially. Share
+                # spare CPUs among parents for independent polygon tiles.
                 empty = self.empty_ownership_directory
                 receipts = run_processes(
                     [
@@ -762,8 +788,9 @@ class HierarchyDivision:
                             self.checkpoints.root,
                             self.checkpoints.build_attempt_id,
                             empty,
+                            _tile_workers(self.division_workers, len(jobs), i),
                         )
-                        for job in jobs
+                        for i, job in enumerate(jobs)
                     ],
                     self.division_workers,
                     self.timing,
@@ -776,7 +803,7 @@ class HierarchyDivision:
                 for job, receipt in zip(jobs, receipts, strict=True)
             )
 
-        division_report = self.assemble_parent_results(parent_receipts)
+        division_report = self.assemble_parent_results(parent_receipts, depths)
         division_report_path = self.division_directory / "report.json"
         if not division_report_path.exists():
             write_json(

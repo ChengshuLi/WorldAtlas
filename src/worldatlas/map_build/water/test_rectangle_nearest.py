@@ -1,7 +1,6 @@
 import unittest
 from unittest.mock import patch
 import numpy as np
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.water import nearest_shore_rectangles as r
 from worldatlas.map_build.water import shore_distance as s
@@ -17,6 +16,22 @@ class RectangleNearest(unittest.TestCase):
             )
         search_points.assert_not_called()
         self.assertFalse(result.any())
+
+    def test_single_cells_skip_rectangle_classification(self):
+        indexes = s.build_owner_shore_indexes(
+            dict(
+                latitudes=np.array([0.5]),
+                longitudes=np.array([-0.5]),
+                owner_entity_ids=np.array([17]),
+            ),
+            [17],
+        )
+        water = np.array([[True, False, True]])
+        with patch.object(r._ShoreSearch, "classify", side_effect=AssertionError):
+            result = r.assign_water_cells_to_nearest_shore(
+                water, 180, 89, GRID, indexes, block=1, band=250_000.0
+            )
+        np.testing.assert_array_equal(result, [[17, 0, 0]])
 
     def test_rejects_inconsistent_rectangle_inputs(self):
         valid = dict(
@@ -37,7 +52,7 @@ class RectangleNearest(unittest.TestCase):
         owners = [17, 18]
         lat, lon = np.array([0, 0]), np.array([-5, 5])
         indexes = s.build_owner_shore_indexes(
-            dict(latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18]), unit_sphere_points=unit_sphere(lat, lon)),
+            dict(latitudes=lat, longitudes=lon, owner_entity_ids=np.array([17, 18])),
             owners,
         )
         settings = (
@@ -63,7 +78,6 @@ class RectangleNearest(unittest.TestCase):
             if shape == (95, 197):
                 water[:64, :64] = True
                 water[:64, 64:128] = False
-            table = r.build_rectangle_count_table(water, block)
             rectangles = []
             for y in range(0, shape[0], block):
                 for x in range(0, shape[1], block):
@@ -76,7 +90,7 @@ class RectangleNearest(unittest.TestCase):
             bounds = r._RectangleBatch(*np.array(rectangles).T)
             expected = [water[a:b, c:d].sum() for a, b, c, d in rectangles]
             np.testing.assert_array_equal(
-                r.count_selected_cells(table, bounds), expected
+                r.count_selected_cells(water, bounds), expected
             )
 
     def test_coastal_band_filters_distant_cells(self):
@@ -86,24 +100,21 @@ class RectangleNearest(unittest.TestCase):
             {
                 "latitudes": lat,
                 "longitudes": lon,
-                "unit_sphere_points": unit_sphere(lat, lon),
                 "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
             owners,
         )
-
-        def point(lat, lon):
-            return s.assign_points_to_nearest_shore(
-                lat, lon, indexes, band=100000.0
-            )
 
         water = np.ones((7, 40), dtype=bool)
         actual = r.assign_water_cells_to_nearest_shore(
             water, 160, 86, GRID, indexes, band=100000.0
         )
         (yy, xx) = np.indices(water.shape)
-        expected = point(
-            (90 - (86 + yy + 0.5)).ravel(), (-180 + (160 + xx + 0.5)).ravel()
+        expected = s.assign_points_to_nearest_shore(
+            (-180 + (160 + xx + 0.5)).ravel(),
+            (90 - (86 + yy + 0.5)).ravel(),
+            indexes,
+            band=100000.0,
         ).reshape(water.shape)
         np.testing.assert_array_equal(actual, expected)
         self.assertTrue(np.any(actual == 0))
@@ -116,11 +127,8 @@ class RectangleNearest(unittest.TestCase):
         lon = rng.uniform(-180, 180, 120)
         categories = np.tile([17, 18, 19], 40).astype("u1")
         indexes = s.build_owner_shore_indexes(
-            {"latitudes": lat, "longitudes": lon, "unit_sphere_points": unit_sphere(lat, lon), "owner_entity_ids": categories},
+            {"latitudes": lat, "longitudes": lon, "owner_entity_ids": categories},
             owners,
-        )
-        point = lambda lat, lon: s.assign_points_to_nearest_shore(
-            lat, lon, indexes
         )
         for x0, y0, nr, nc in (
             (0, 0, 5, 30),
@@ -133,7 +141,9 @@ class RectangleNearest(unittest.TestCase):
                 water, x0, y0, GRID, indexes, block=8
             )
             (yy, xx) = np.nonzero(water)
-            expected = point(90 - (y0 + yy + 0.5), -180 + (x0 + xx + 0.5))
+            expected = s.assign_points_to_nearest_shore(
+                -180 + (x0 + xx + 0.5), 90 - (y0 + yy + 0.5), indexes
+            )
             np.testing.assert_array_equal(actual[water], expected)
             self.assertTrue(np.all(actual[~water] == 0))
 
@@ -141,7 +151,6 @@ class RectangleNearest(unittest.TestCase):
         data = {
             "latitudes": np.array([0.5]),
             "longitudes": np.array([0.5]),
-            "unit_sphere_points": unit_sphere(np.array([0.5]), np.array([0.5])),
             "owner_entity_ids": np.array([17], dtype="u1"),
         }
         indexes = s.build_owner_shore_indexes(data, [17])
@@ -151,8 +160,8 @@ class RectangleNearest(unittest.TestCase):
         )
         yy, xx = np.indices(water.shape)
         expected = s.assign_points_to_nearest_shore(
-            (90 - (87 + yy + 0.5)).ravel(),
             (-180 + (177 + xx + 0.5)).ravel(),
+            (90 - (87 + yy + 0.5)).ravel(),
             indexes, band=100000.0,
         ).reshape(water.shape)
         np.testing.assert_array_equal(actual, expected)
@@ -164,23 +173,15 @@ class RectangleNearest(unittest.TestCase):
             {
                 "latitudes": lat,
                 "longitudes": lon,
-                "unit_sphere_points": unit_sphere(lat, lon),
                 "owner_entity_ids": np.array([17, 18], dtype="u1"),
             },
             owners,
         )
-        with patch.object(
-            s, "assign_points_to_nearest_shore", wraps=s.assign_points_to_nearest_shore
-        ) as search_points:
-            actual = r.assign_water_cells_to_nearest_shore(
-                np.ones((3, 12), dtype=bool),
-                175,
-                88,
-                GRID,
-                indexes,
-            )
-        search_points.assert_called_once()
-        self.assertEqual(actual[1, 5], 17)
+        actual = r.assign_water_cells_to_nearest_shore(
+            np.ones((3, 12), dtype=bool), 175, 88, GRID, indexes
+        )
+        # Column 5 is equidistant from both shores on every row.
+        np.testing.assert_array_equal(actual, np.tile([17] * 6 + [18] * 6, (3, 1)))
 
 
 if __name__ == "__main__":

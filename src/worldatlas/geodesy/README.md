@@ -4,13 +4,15 @@ Source imports and map builds share these helpers for checking shapes, measuring
 
 ## Use
 
+Pass geographic coordinates in degrees, longitude first, in WorldAtlas code and GeoJSON. Follow the source format when reading or writing external data. The map viewer displays and copies latitude first.
+
 Use `validate_geometry()` to read a WGS84 GeoJSON shape. Use the geodesic helpers to measure distances or sample a path on the Earth's surface. Use `geometry_layer()` when GDAL needs a batch of shapes as a layer. [Source imports](../source_imports/README.md) · [Map build](../map_build/README.md)
 
 ## How it works
 
 ### Validate GeoJSON
 
-Positions contain two numbers in degree units, in longitude then latitude order. For example, `[-122.4, 37.8]` is a point near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
+The position `[-122.4, 37.8]` is near San Francisco. The validator checks the supported point, line, and polygon formats, including their multipart forms, coordinate ranges, and closed polygon rings. It returns a Shapely geometry after checking its validity. For example, a self-crossing polygon ring fails validation. [GeoJSON validator](geojson.py)
 
 For a polygon that may cross the date line, use `read_geometry()` to check the source structure and coordinate ranges. Align its rings before checking planar validity. A ring from 179° E to 179° W can otherwise appear to cover Greenwich.
 
@@ -30,7 +32,7 @@ Use `split_dateline()` to produce display paths at 180°. For map cells, pass th
 
 The WGS84 distance functions return metres. `geodesic_distance()` takes two `(longitude, latitude)` pairs. `geodesic_distances(lon1, lat1, lon2, lat2)` measures many pairs at once. For example, give it 100 starting points and one destination to get 100 distances. Both raise `ValueError` if a pair of coordinates gives a non-finite distance. `geodesic_length(points)` measures the full path through an ordered sequence of vertices. `geodesic()` returns points along a shortest path, including both endpoints, with the requested maximum spacing in metres.
 
-`unit_sphere()` takes latitude then longitude arrays in degrees and returns one XYZ position per point. Spatial searches use these positions to find candidates. WGS84 surface distances determine the actual distance. [WGS84 helpers](wgs84.py)
+`ecef_points(longitudes, latitudes)` converts degrees to Earth-centred, Earth-fixed (ECEF) coordinates. Each row gives one point’s X, Y and Z in metres. The straight line between two points is no longer than the path along Earth’s surface. [Land](../map_build/land/README.md#how-it-works) and [water](../map_build/water/README.md#how-one-check-can-assign-many-cells) searches use this lower bound to rule out distant shores. [WGS84 helpers](wgs84.py)
 
 ### Pass shapes to GDAL
 
@@ -42,6 +44,6 @@ The WGS84 distance functions return metres. `geodesic_distance()` takes two `(lo
 | --- | --- |
 | [`geojson.py`](geojson.py) | Check geographic coordinate arrays and return valid Shapely shapes. |
 | [`wgs84.py`](wgs84.py) | Measure distances, sample paths, and prepare coordinates for spatial searches. |
-| [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. |
+| [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. `PolygonStrips` selects the polygon edges needed for each strip of map rows. |
 
 Run `python .github/scripts/run_tests.py --suite geodesy` from the repository root. The tests cover geometry validity, distances and coordinate array shapes. The map-building and source-import suites also exercise the GDAL layer helper. [Project test setup](../../../README.md#python-checks)

@@ -1,5 +1,6 @@
-"""Share progress output and cancellation with a stage's worker threads."""
+"""Share worker defaults, progress output and cancellation across build stages."""
 
+import os
 import signal
 import sys
 import threading
@@ -8,6 +9,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from types import FrameType
+
+DEFAULT_WORKERS = os.process_cpu_count() or 1
 
 _stage_cancellation: ContextVar[threading.Event | None] = ContextVar(
     'map_build_stage_cancellation', default=None

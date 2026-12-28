@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from osgeo import ogr, osr
+from osgeo import gdal, ogr, osr
 import pyarrow as pa
 
 from worldatlas.geodesy.ogr import geometry_layer
@@ -11,10 +11,12 @@ from worldatlas.geodesy.ogr import geometry_layer
 
 class GeometryLayerTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(gdal.ExceptionMgr())
         point = ogr.CreateGeometryFromWkt("POINT (12 34)")
         self.geometry = pa.array([bytes(point.ExportToWkb())])
 
     def test_persists_the_batch_with_its_coordinate_reference(self):
+        self.enterContext(osr.ExceptionMgr())
         crs = osr.SpatialReference()
         crs.SetFromUserInput("OGC:CRS84")
         dataset, layer = geometry_layer(self.geometry, crs)

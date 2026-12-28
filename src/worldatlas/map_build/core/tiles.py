@@ -1,66 +1,62 @@
 """Locate map tiles and split horizontal cell runs at tile boundaries."""
 
-import math
 from collections.abc import Iterator
 from typing import NamedTuple
 
 import numpy as np
 
+from worldatlas.geodesy.wgs84 import MAX_RADIUS
 from worldatlas.map_build.core.grid import Grid
 
 
-def tile_cell_bounds(
-    grid: Grid, tile_row: int, tile_column: int, tile_side_cells: int
-) -> tuple[int, int, int, int]:
-    """Find a tile's cell bounds, clipping them at the map edges.
+def tile_centers_and_radii(
+    grid: Grid,
+    left: np.ndarray,
+    right: np.ndarray,
+    top: np.ndarray,
+    bottom: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Bound the distance from each rectangle's centre to its cell centres.
 
     Args:
-        grid: Layout of the full map.
-        tile_row: Zero-based row on this tile grid.
-        tile_column: Zero-based column on this tile grid.
-        tile_side_cells: Side length of a full tile in cells.
+        grid: Full map grid.
+        left: First columns.
+        right: Exclusive end columns.
+        top: First rows.
+        bottom: Exclusive end rows.
 
     Returns:
-        (first column, end column, first row, end row), with exclusive ends.
-
-    Raises:
-        ValueError: The tile starts outside the grid or covers no cells.
+        Centre longitudes and latitudes in degrees and upper bounds on WGS84
+        surface distances in metres.
     """
-    first_row = tile_row * tile_side_cells
-    first_column = tile_column * tile_side_cells
-    end_row = min(grid.height, first_row + tile_side_cells)
-    end_column = min(grid.width, first_column + tile_side_cells)
-    if not (0 <= first_row < end_row and 0 <= first_column < end_column):
-        raise ValueError("tile outside grid")
-    return first_column, end_column, first_row, end_row
+    latitudes = grid.north - (top + bottom) * grid.step / 2
+    longitudes = grid.west + (left + right) * grid.step / 2
+    # Bound the path to any cell centre using the widest longitude step
+    # in the tile and the largest radius of curvature on WGS84.
+    half_lat = (bottom - top - 1) * grid.step / 2
+    half_lon = (right - left - 1) * grid.step / 2
+    min_abs_latitude = np.maximum(0, np.abs(latitudes) - half_lat)
+    radii = MAX_RADIUS * np.hypot(
+        np.deg2rad(half_lat),
+        np.cos(np.deg2rad(min_abs_latitude)) * np.deg2rad(half_lon),
+    )
+    return longitudes, latitudes, radii
 
 
-def tile_center_and_angular_radius(
-    grid: Grid, bounds: tuple[int, int, int, int]
-) -> tuple[float, float, float]:
-    """Find a tile's centre and a bound on its reach from that centre.
+def tile_order_and_splits(keys: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Sort records by tile key and locate the boundaries between groups.
 
     Args:
-        grid: Layout of the full map.
-        bounds: (first column, end column, first row, end row), with exclusive ends.
+        keys: One integer tile key per record.
 
     Returns:
-        (centre latitude in degrees, centre longitude in degrees, radius in radians).
+        Original record indices in stable key order and the split positions
+        between consecutive groups, as expected by NumPy's split function.
     """
-    first_column, end_column, first_row, end_row = bounds
-    # Tile dimensions count cells. The distance check compares angles in radians.
-    # Half the height plus half the width bounds the angle to every cell.
-    angular_radius = (
-        ((end_row - first_row) + (end_column - first_column))
-        * grid.step
-        * math.pi
-        / 360
-    )
-    return (
-        grid.north - (first_row + end_row) * grid.step / 2,
-        grid.west + (first_column + end_column) * grid.step / 2,
-        angular_radius,
-    )
+    order = keys.argsort(kind="stable")
+    sorted_keys = keys[order]
+    splits = np.flatnonzero(sorted_keys[1:] != sorted_keys[:-1]) + 1
+    return order, splits
 
 
 def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
@@ -74,10 +70,31 @@ def group_tile_indices(keys: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
     """
     if not len(keys):
         return
-    order = keys.argsort(kind="stable")
-    breaks = np.flatnonzero(np.diff(keys[order])) + 1
-    for indices in np.split(order, breaks):
+    order, splits = tile_order_and_splits(keys)
+    for indices in np.split(order, splits):
         yield int(keys[indices[0]]), indices
+
+
+def expand_index_ranges(
+    labels: np.ndarray, starts: np.ndarray, ends: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Pair each label with every index in its range.
+
+    Args:
+        labels: One source index per range, in output order.
+        starts: Inclusive start indices.
+        ends: Exclusive end indices.
+
+    Returns:
+        Repeated labels and matching indices. For example, ranges [5, 7)
+        and [2, 3) with labels [8, 4] produce [8, 8, 4] and [5, 6, 2].
+    """
+    counts = np.subtract(ends, starts, dtype=np.intp)
+    sources = np.repeat(labels, counts)
+    # Shift each range's end from its position in the flat output back to
+    # its original index. The same shift applies to every index in the range.
+    shifts = np.subtract(ends, np.cumsum(counts), dtype=np.intp)
+    return sources, np.arange(len(sources)) + np.repeat(shifts, counts)
 
 
 class TileRunPieces(NamedTuple):
@@ -104,17 +121,8 @@ def split_runs_into_tile_columns(
         tile width of 100, [95, 105) yields [95, 100) in tile column 0 and
         [100, 105) in tile column 1. Both pieces have the same source index.
     """
-    first_tiles, last_tiles = left // tile_cells, (right - 1) // tile_cells
-    pieces_per_run = (last_tiles - first_tiles + 1).astype(np.int64)
-    source_run_indices = np.repeat(np.arange(len(left)), pieces_per_run)
-    # If the two runs have [2, 1] pieces, their first pieces are at indices
-    # 0 and 2. Repeating those offsets gives [0, 0, 2]. Subtracting from
-    # [0, 1, 2] gives the piece numbers within each run, [0, 1, 0].
-    offsets = np.repeat(np.cumsum(pieces_per_run) - pieces_per_run, pieces_per_run)
-    tile_columns = (
-        np.repeat(first_tiles, pieces_per_run)
-        + np.arange(len(source_run_indices))
-        - offsets
+    source_run_indices, tile_columns = expand_index_ranges(
+        np.arange(len(left)), left // tile_cells, (right - 1) // tile_cells + 1
     )
     starts = np.maximum(left[source_run_indices], tile_columns * tile_cells)
     ends = np.minimum(right[source_run_indices], (tile_columns + 1) * tile_cells)

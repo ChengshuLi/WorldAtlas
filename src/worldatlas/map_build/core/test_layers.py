@@ -14,6 +14,7 @@ from worldatlas.map_build.core.layers import (
 from worldatlas.map_build.core.rle import (
     ROW_WINDOW_INDEX,
     complete_row,
+    empty_row,
     nonzero_row_spans,
     open_grid,
     open_mapped_array,
@@ -25,12 +26,12 @@ class LayersTests(unittest.TestCase):
     def test_overlay_requires_complete_rows_of_equal_width(self):
         empty = np.empty(0, dtype=np.uint32)
         zero_width_row = (empty, empty)
-        full_row = complete_row(8, ())
+        full_row = empty_row(8)
         for rows, message in (
             ((), "needs at least one row"),
             ((zero_width_row,), "must cover at least one column"),
             ((full_row, zero_width_row), "different widths"),
-            ((full_row, complete_row(7, ())), "different widths"),
+            ((full_row, empty_row(7)), "different widths"),
         ):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(ValueError, message):
@@ -38,12 +39,20 @@ class LayersTests(unittest.TestCase):
 
     def test_nonzero_row_spans_preserve_runs_and_skip_zero_gaps(self):
         empty = np.empty(0, dtype=np.uint32)
-        self.assertEqual(nonzero_row_spans(empty, empty), [])
+        self.assertEqual(nonzero_row_spans(empty, empty).shape, (0, 3))
         ends = np.array([2, 4, 6, 7, 8], dtype=np.uint32)
         codes = np.array([0, 807, 807, 0, 101], dtype=np.uint32)
         self.assertEqual(
-            nonzero_row_spans(ends, codes), [(2, 4, 807), (4, 6, 807), (7, 8, 101)]
+            nonzero_row_spans(ends, codes).tolist(), [[2, 4, 807], [4, 6, 807], [7, 8, 101]]
         )
+
+    def test_nonzero_row_spans_requires_one_code_per_end(self):
+        ends = np.array([2, 6], dtype=np.uint32)
+        codes = np.array([7, 8], dtype=np.uint32)
+        for end_columns, values in ((ends[:1], codes), (ends, codes[:1])):
+            with self.subTest(ends=end_columns, codes=values):
+                with self.assertRaisesRegex(ValueError, "exactly one code"):
+                    nonzero_row_spans(end_columns, values)
 
     def test_sparse_arrays_preserve_gaps_and_merge_adjacent_equal_values(self):
         records = np.array([[1, 3, 807], [3, 5, 807], [6, 7, 101]], dtype=np.uint32)
@@ -55,12 +64,20 @@ class LayersTests(unittest.TestCase):
 
     def test_sparse_arrays_reject_overlap_and_out_of_range_values(self):
         with self.assertRaises(ValueError):
-            complete_row(8, [[0, 4, 1], [3, 5, 2]])
+            complete_row(8, np.array([[0, 4, 1], [3, 5, 2]]))
         with self.assertRaises(ValueError):
-            complete_row(8, [[0, 1, 2**32]])
-        with self.assertRaisesRegex(ValueError, "require integer"):
-            complete_row(8, [[0.5, 1, 807]])
-        ends, values = complete_row(8, [[0, 8, 2**32 - 1]])
+            complete_row(8, np.array([[0, 1, 2**32]]))
+        for invalid in (
+            [(0, 1, 807)],
+            np.array([[0.5, 1, 807]]),
+            np.array([1, 2, 3]),
+            np.empty((0, 2)),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(
+                ValueError, "N-by-3 integer array"
+            ):
+                complete_row(8, invalid)
+        ends, values = complete_row(8, np.array([[0, 8, 2**32 - 1]]))
         self.assertEqual(values.tolist(), [2**32 - 1])
         self.assertEqual(ends.tolist(), [8])
 
@@ -79,7 +96,7 @@ class LayersTests(unittest.TestCase):
 
     def test_trimmed_rows_keep_global_coordinates_and_zeros(self):
         grid = Grid(16, 8, 22.5)
-        records = [(2, [(3, 7, 11)]), (4, [(4, 8, 11), (8, 9, 12)])]
+        records = [(2, np.array([(3, 7, 11)])), (4, np.array([(4, 8, 11), (8, 9, 12)]))]
         with tempfile.TemporaryDirectory() as directory:
             full, trimmed, empty = [Path(directory) / name for name in ("full", "trimmed", "empty")]
             write_run_rows(full, grid, [(y, *complete_row(grid.width, spans)) for y, spans in records])
@@ -106,7 +123,7 @@ class LayersTests(unittest.TestCase):
         grid = Grid(8, 4, 45)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "window"
-            write_layer(path, grid, [(2, [(0, 8, 1)])])
+            write_layer(path, grid, [(2, np.array([(0, 8, 1)]))])
             index = path / ROW_WINDOW_INDEX
             for offsets, error in (
                 ([2], "missing its start row or offsets"),
@@ -118,7 +135,10 @@ class LayersTests(unittest.TestCase):
 
     def test_sparse_rows_keep_gaps_and_merge_adjacent_equal_codes(self):
         grid = Grid(8, 4, 45)
-        records = [(1, []), (2, [(2, 3, 7), (3, 5, 7)])]
+        records = [
+            (1, np.empty((0, 3), dtype=np.uint32)),
+            (2, np.array([[2, 3, 7], [3, 5, 7]])),
+        ]
         with tempfile.TemporaryDirectory() as directory:
             layer = Path(directory) / "layer"
             report = write_layer(layer, grid, merge_rows([iter(records)]))
@@ -132,9 +152,9 @@ class LayersTests(unittest.TestCase):
     def test_writer_rejects_invalid_spans_and_extra_rows(self):
         grid = Grid(4, 1, 90)
         cases = (
-            ("invalid row span", [(0, [(1, 5, 7)])]),
-            ("invalid row span", [(0, [(1, 2, 0)])]),
-            ("assignment row outside", [(0, [(0, 4, 7)]), (1, [(0, 4, 7)])]),
+            ("invalid row span", [(0, np.array([(1, 5, 7)]))]),
+            ("invalid row span", [(0, np.array([(1, 2, 0)]))]),
+            ("assignment row outside", [(0, np.array([(0, 4, 7)])), (1, np.array([(0, 4, 7)]))]),
         )
         with tempfile.TemporaryDirectory() as directory:
             for index, (error, records) in enumerate(cases):
@@ -152,7 +172,7 @@ class LayersTests(unittest.TestCase):
             arrays = Path(temp) / "arrays"
             expected = write_run_rows(
                 sparse, grid,
-                [(1, *complete_row(grid.width, [(2, 4, high), (4, 6, high), (8, 12, 7)]))],
+                [(1, *complete_row(grid.width, np.array([(2, 4, high), (4, 6, high), (8, 12, 7)])))],
             )
             result = write_run_rows(
                 arrays,
@@ -186,7 +206,7 @@ class LayersTests(unittest.TestCase):
         grid = Grid(4, 2, 90)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "layer"
-            write_layer(path, grid, [(0, [(0, 2, 7), (2, 4, 8)]), (1, [])])
+            write_layer(path, grid, [(0, np.array([(0, 2, 7), (2, 4, 8)])), (1, np.empty((0, 3), dtype=np.uint32))])
             np.array([2, 7, 2, 8, 4, 0], dtype="<u4").tofile(path / "runs.u32le")
             with open_grid(path, grid) as streams:
                 with self.assertRaisesRegex(ValueError, "invalid row-run row"):
@@ -230,8 +250,11 @@ class LayersTests(unittest.TestCase):
                 self.assertFalse(data.crop(0, 0, 36).any())
 
     def test_writer_rejects_overlaps_in_merged_windows(self):
-        streams = [[(3, [(3, 5, 8)])], [(3, [(1, 4, 7)])]]
-        self.assertEqual(list(merge_rows(streams)), [(3, [(1, 4, 7), (3, 5, 8)])])
+        streams = [[(3, np.array([[3, 5, 8]]))], [(3, np.array([[1, 4, 7]]))]]
+        self.assertEqual(
+            [(y, s.tolist()) for y, s in merge_rows(streams)],
+            [(3, [[1, 4, 7], [3, 5, 8]])],
+        )
         with (
             tempfile.TemporaryDirectory() as directory,
             self.assertRaisesRegex(ValueError, "invalid row span"),
@@ -245,5 +268,5 @@ class LayersTests(unittest.TestCase):
                 write_layer(
                     Path(directory) / "layer",
                     grid,
-                    [(3, [(1, 2, 700)]), (3, [(2, 3, 700)])],
+                    [(3, np.array([(1, 2, 700)])), (3, np.array([(2, 3, 700)]))],
                 )

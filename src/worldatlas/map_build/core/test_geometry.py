@@ -4,9 +4,8 @@ import math
 from unittest.mock import patch
 import unittest
 import numpy as np
-from osgeo import gdal
+from osgeo import gdal, ogr
 from shapely.geometry import Point, Polygon, box, shape
-from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.map_build.core.geometry import (
     PolygonRasterizer,
     polygon_grid_bounds,
@@ -37,8 +36,8 @@ class PreparedRasterization(unittest.TestCase):
             ],
         )
         with patch(
-            "worldatlas.map_build.core.geometry.geometry_layer",
-            wraps=geometry_layer,
+            "worldatlas.map_build.core.geometry.ogr.CreateGeometryFromWkb",
+            wraps=ogr.CreateGeometryFromWkb,
         ) as parse:
             prepared = PolygonRasterizer(shape(geometry), grid)
             expected = np.zeros((18, 36), dtype=bool)
@@ -52,6 +51,22 @@ class PreparedRasterization(unittest.TestCase):
             self.assertEqual(parse.call_count, 1)
             _, wrapped = prepared.rasterize((34, 38, 8, 9))
             self.assertTrue(wrapped.all())
+
+    def test_strips_match_a_single_gdal_fill_with_crossing_edges_and_holes(self):
+        grid = Grid(360, 180, 1)
+        # Several exterior edges pass from above to below a strip with neither
+        # endpoint inside it. The two holes disappear in different strips.
+        polygon = Polygon(
+            [(-72, -80), (72, -80), (51, 65), (17, 75), (5, 62), (-63, 72)],
+            [ring(-30, -40, 10, -10), ring(-40, 15, -10, 55)],
+        )
+        prepared = PolygonRasterizer(polygon, grid)
+        full = prepared.rasterize(grid.bounds)[1]
+        for height in (1, 13):
+            for y in range(0, grid.height, height):
+                end = min(y + height, grid.height)
+                _, strip = prepared.rasterize((0, grid.width, y, end))
+                np.testing.assert_array_equal(strip, full[y:end])
 
     def test_explicit_window_can_be_outside_the_source_polygon(self):
         grid = Grid(36, 10, 10)

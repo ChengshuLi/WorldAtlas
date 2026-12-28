@@ -1,3 +1,4 @@
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 import subprocess
@@ -10,11 +11,13 @@ from worldatlas.map_build.execution.journal import journal_anchor, verify_anchor
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
     RunFilePins,
+    RunLock,
+    open_run_attempt,
     repository_identity,
     task_scratch,
 )
 from worldatlas.map_build.execution.timing import Timing
-from worldatlas.shared.files import json_bytes, pin_file, read_json
+from worldatlas.shared.files import file_stamp, json_bytes, pin_file, read_json
 
 
 class RepositoryIdentityTests(unittest.TestCase):
@@ -50,6 +53,92 @@ class RepositoryIdentityTests(unittest.TestCase):
 
 
 class FilePinsTests(unittest.TestCase):
+    def test_missing_source_checks_during_cleanup_preserves_build_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                closing(RunLock(root / 'run.lock')) as lock,
+                self.assertRaisesRegex(ValueError, 'build failed'),
+                open_run_attempt(root, resume=False, run_lock=lock) as attempt,
+            ):
+                attempt.checkpoints.source_checks.rmdir()
+                raise ValueError('build failed')
+
+    def test_missing_configured_source_directory_raises(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.write_bytes(b'input')
+            pins = RunFilePins(root / 'missing')
+            with self.assertRaises(FileNotFoundError):
+                pins.source_digest(source)
+
+    def test_workers_only_share_checks_for_unchanged_sources_in_one_attempt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.write_bytes(b'first')
+            first = pin_file(source)['sha256']
+            checks = root / 'checks'
+            checks.mkdir()
+            self.assertEqual(RunFilePins(checks).source_digest(source), first)
+            with patch(
+                'worldatlas.map_build.execution.runtime.sha256_file'
+            ) as hash_file:
+                self.assertEqual(RunFilePins(checks).source_digest(source), first)
+                hash_file.assert_not_called()
+            (record,) = checks.iterdir()
+            record.write_bytes(b'partial')
+            self.assertEqual(RunFilePins(checks).source_digest(source), first)
+            self.assertEqual(record.read_bytes().hex(), first)
+            replacement = root / 'different'
+            replacement.write_bytes(b'other')
+            replacement.replace(source)
+            self.assertEqual(
+                RunFilePins(checks).source_digest(source), pin_file(source)['sha256']
+            )
+            self.assertEqual(len(list(checks.iterdir())), 2)
+
+    def test_replacement_during_publication_cannot_inherit_the_download_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            checks = root / "checks"
+            checks.mkdir()
+            source = root / "source"
+            source.write_bytes(b"first")
+            stamp = file_stamp(source.stat())
+            digest = pin_file(source)["sha256"]
+            replacement = root / "replacement"
+            replacement.write_bytes(b"other")
+            replacement.replace(source)
+            pins = RunFilePins(checks)
+            with self.assertRaisesRegex(ValueError, "source changed during publication"):
+                pins.record_published_source(source, stamp, digest)
+            actual = pin_file(source)["sha256"]
+            self.assertEqual(pins.source_digest(source), actual)
+            self.assertEqual(RunFilePins(checks).source_digest(source), actual)
+
+    def test_changed_source_never_publishes_an_incorrect_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'source'
+            source.write_bytes(b'first')
+            checks = root / 'checks'
+            checks.mkdir()
+            pins = RunFilePins(checks)
+
+            def change(path):
+                path.write_bytes(b'new')
+                return pin_file(path)
+
+            with patch.object(pins, 'pin', side_effect=change):
+                with self.assertRaisesRegex(
+                    ValueError, "source changed during verification"
+                ):
+                    pins.source_digest(source)
+            (record,) = checks.iterdir()
+            self.assertEqual(record.read_bytes(), b'')
+
     def test_layer_pins_the_selected_row_index_runs_and_report_in_order(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

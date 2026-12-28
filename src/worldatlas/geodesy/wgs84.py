@@ -7,13 +7,14 @@ from typing import Literal, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
-from pyproj import Geod
+from pyproj import Geod, Transformer
 from shapely import get_coordinates, get_rings, set_coordinates
 from shapely.affinity import translate
 from shapely.geometry import LineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry
 
 _GEOD = Geod(ellps="WGS84")
+_TO_ECEF = Transformer.from_crs(4979, 4978, always_xy=True)
 MIN_RADIUS = _GEOD.a * (1 - _GEOD.f * (2 - _GEOD.f))
 MAX_RADIUS = _GEOD.a / (1 - _GEOD.f)
 
@@ -425,19 +426,18 @@ def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]
     return parts
 
 
-def unit_sphere(latitudes: ArrayLike, longitudes: ArrayLike) -> np.ndarray:
-    """Convert paired coordinates into Cartesian positions on a unit sphere.
+def ecef_points(longitudes: ArrayLike, latitudes: ArrayLike) -> NDArray[np.float64]:
+    """Convert WGS84 surface points to Earth-centred, Earth-fixed (ECEF) coordinates.
 
     Args:
-        latitudes: Latitudes in degrees.
-        longitudes: Matching longitudes in degrees.
+        longitudes: N longitudes in degrees.
+        latitudes: N matching geodetic latitudes in degrees.
 
     Returns:
-        N-by-3 float array, one XYZ position per input point.
+        An N-by-3 array of (x, y, z) positions in metres at zero ellipsoidal height.
     """
-    lat, lon = np.deg2rad(latitudes), np.deg2rad(longitudes)
-    cosine = np.cos(lat)
-    return np.column_stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)))
+    heights = np.zeros_like(latitudes, dtype=np.float64)
+    return np.column_stack(_TO_ECEF.transform(longitudes, latitudes, heights))
 
 
 def geodesic_distance(first: Sequence[float], second: Sequence[float]) -> float:

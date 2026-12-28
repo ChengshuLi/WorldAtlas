@@ -9,13 +9,14 @@ from collections.abc import Callable, Iterator, Sequence
 from functools import cached_property
 
 import numpy as np
+from numba import njit
 from shapely import union_all
 from shapely.geometry import shape
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.geometry import PolygonRasterizer, polygon_grid_bounds
 from worldatlas.map_build.core.grid import Grid, column_windows
-from worldatlas.map_build.core.layers import column_spans
+from worldatlas.map_build.core.layers import column_spans, merge_spans
 from worldatlas.map_build.core.physical_codes import (
     PHYSICAL_CLASS_BY_CODE,
     PHYSICAL_CODE_BY_CLASS,
@@ -23,6 +24,7 @@ from worldatlas.map_build.core.physical_codes import (
 from worldatlas.map_build.core.rle import (
     RowRunGrid,
     complete_row,
+    empty_row,
     expand_run_window,
     merge_adjacent_runs,
     nonzero_row_spans,
@@ -53,6 +55,37 @@ def selected(
     return (insertion_indices < len(allowed_ids)) & (
         allowed_ids[lookup_indices] == ids_to_check
     )
+
+
+@njit(cache=True, boundscheck=True)
+def _masked_components(
+    runs: np.ndarray, ends: np.ndarray, codes: np.ndarray, wanted: int
+) -> np.ndarray:
+    """Intersect component spans with one value in a complete row.
+
+    Args:
+        runs: Sorted (first column, exclusive end, component ID) records.
+        ends: Exclusive end columns of the mask runs.
+        codes: Matching eligibility flags or owner IDs.
+        wanted: Mask value to keep.
+
+    Returns:
+        Matching parts of the original spans, preserving component ID zero.
+    """
+    # Each mask boundary can split at most one component run.
+    result = np.empty((len(runs) + len(ends), 3), dtype=np.uint32)
+    count = 0
+    index = 0
+    for start, end, component in runs:
+        while start < end:
+            while ends[index] <= start:
+                index += 1
+            stop = min(end, ends[index])
+            if codes[index] == wanted:
+                result[count] = start, stop, component
+                count += 1
+            start = stop
+    return result[:count].copy()
 
 
 class Scope:
@@ -214,38 +247,65 @@ class Scope:
             for physical_class, component_ids in scope_point_component_ids_by_class.items()
         }
 
+    @cached_property
+    def eligible_land_runs(self) -> dict[int, np.ndarray]:
+        """Select land once for both the island search and its claims.
+
+        Returns:
+            Nonempty rows of (first column, exclusive end, component ID).
+        """
+        components = self.physical_component_grid("land")
+        rows = {}
+        for y in self.assignment_row_range:
+            check_cancelled()
+            runs = components.row(y)
+            if not len(runs):
+                continue
+            # The parent's dry components already exclude water and other
+            # parents. A narrower area or connectivity constraint still needs
+            # the rule's full selection.
+            if self._has_scope_selectors or self.rule["features"].get("connected_to"):
+                runs = _masked_components(runs, *self.eligible_cell_runs_for_row(y), 1)
+            elif self.rule["unassigned_only"]:
+                runs = _masked_components(runs, *self.starting_ownership.row(y), 0)
+            if len(runs):
+                rows[y] = runs
+        return rows
+
     def iter_eligible_cell_rows(
         self,
-    ) -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+    ) -> Iterator[tuple[int, np.ndarray]]:
         """Read the nonempty rows of cells the rule can claim.
 
         Yields:
             (row_index, spans), where each span is a (first_column,
-            exclusive_end_column, 1) tuple.
+            exclusive_end_column, 1) row of the array.
         """
         for row_index in self.assignment_row_range:
             eligible_spans = nonzero_row_spans(
                 *self.eligible_cell_runs_for_row(row_index)
             )
-            if eligible_spans:
+            if len(eligible_spans):
                 yield row_index, eligible_spans
 
     def iter_physical_and_eligible_cell_rows(
         self,
-    ) -> Iterator[tuple[int, list[tuple[int, int, int]], list[tuple[int, int, int]]]]:
+    ) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
         """Read the same scope before and after applying the assignment filters.
 
         Yields:
             (row_index, physical_spans, eligible_spans) for each row with physical
-            cells in scope. Both lists contain (first_column, end_column, 1)
-            tuples with exclusive ends. They share one list when the filters
+            cells in scope. Both arrays contain (first_column, end_column, 1)
+            records with exclusive ends. They share one array when the filters
             return the same runs. A row can have physical cells and no eligible
             cells, such as basin water that already has an owner.
         """
         for row_index in self.assignment_row_range:
-            physical_runs, eligible_runs = self._prepare_scope_row(row_index)
+            area = self._select_assignment_area_row(row_index)
+            physical_runs = self._filter_row_by_physical_class(row_index, area)
+            eligible_runs = self._apply_assignment_filters(row_index, physical_runs)
             physical_spans = nonzero_row_spans(*physical_runs)
-            if not physical_spans:
+            if not len(physical_spans):
                 continue
             eligible_spans = (
                 physical_spans
@@ -265,26 +325,18 @@ class Scope:
         Returns:
             Two uint32 arrays of exclusive run ends and 0 or 1 cell values.
         """
-        _, eligible_runs = self._prepare_scope_row(row_index)
-        return eligible_runs
-
-    def _prepare_scope_row(
-        self, row_index: int
-    ) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
-        """Select the area, keep its physical class, then filter claims.
-
-        Args:
-            row_index: Global row number.
-
-        Returns:
-            (physical_runs, eligible_runs). Each contains two uint32 arrays
-            of exclusive run ends and 0 or 1 cell values.
-        """
-        check_cancelled()
         area = self._select_assignment_area_row(row_index)
-        physical_runs = self._filter_row_by_physical_class(row_index, area)
-        eligible_runs = self._apply_assignment_filters(row_index, physical_runs)
-        return physical_runs, eligible_runs
+        if self.rule["features"].get("connected_to"):
+            # The connectivity grid already excludes cells of the wrong class
+            # and any prior assignments the rule must preserve.
+            runs = (
+                self._polygon_mask_row_to_runs(area)
+                if isinstance(area, np.ndarray)
+                else area
+            )
+        else:
+            runs = self._filter_row_by_physical_class(row_index, area)
+        return self._apply_assignment_filters(row_index, runs)
 
     def _select_assignment_area_row(
         self, row_index: int
@@ -303,6 +355,7 @@ class Scope:
             Full-row runs marking the area, or a bool mask restricted to
             the polygon column window.
         """
+        check_cancelled()
         if self._expands_polygons_to_components:
             return self._component_mask_runs_for_row(
                 row_index, self.selected_component_ids_by_class
@@ -360,43 +413,33 @@ class Scope:
         )
 
     def _apply_assignment_filters(
-        self, row_index: int, physical_scope_runs: tuple[np.ndarray, np.ndarray]
+        self, row_index: int, runs: tuple[np.ndarray, np.ndarray]
     ) -> tuple[np.ndarray, np.ndarray]:
-        """Apply ownership and connectivity to a row already limited by class and area.
+        """Restrict area runs to reachable cells or remove existing owners.
 
         Args:
             row_index: Global row number.
-            physical_scope_runs: Exclusive run ends and 0 or 1 cell values.
+            runs: Area mask, already filtered by physical class unless
+                the connectivity grid supplies that filter.
 
         Returns:
-            Two uint32 arrays. A run's value is 1 if its cells can be assigned.
+            Exclusive run ends and a 0 or 1 eligibility mask.
         """
-        run_ends, eligible_cells = physical_scope_runs
-        unassigned_only = self.rule["unassigned_only"]
-        if unassigned_only:
-            _, run_ends, (in_physical_scope, starting_owners) = overlay(
-                physical_scope_runs, self.starting_ownership.row(row_index)
-            )
-            eligible_cells = (in_physical_scope != 0) & (starting_owners == 0)
-        if self.rule["features"].get("connected_to") and eligible_cells.any():
-            # Check reachability in the parent-wide component grid. A path can
-            # leave the polygon and return to reach another cell inside it.
-            component_runs = self._eligible_component_grid.row(row_index)
-            connected_runs = component_runs[
-                selected(component_runs[:, 2], self._reference_component_ids)
-            ].copy()
-            connected_runs[:, 2] = 1
-            _, run_ends, (eligible_cells, is_connected) = overlay(
-                (run_ends, eligible_cells),
-                complete_row(self.grid.width, connected_runs),
-            )
-            eligible_cells = (eligible_cells != 0) & (is_connected != 0)
-        elif not unassigned_only:
-            # Neither filter changed the row. Its runs are already merged.
-            return physical_scope_runs
+        if self.rule["features"].get("connected_to"):
+            components = self._eligible_component_grid.row(row_index)
+            matches = _masked_components(components, *runs, 1)
+            # Resolve the reference points only if the area contains eligible cells.
+            if len(matches):
+                matches[:, 2] = selected(matches[:, 2], self._reference_component_ids)
+            return complete_row(self.grid.width, matches)
+        if not self.rule["unassigned_only"]:
+            return runs
+        _, ends, (inside, owners) = overlay(
+            runs, self.starting_ownership.row(row_index)
+        )
+        eligible = (inside != 0) & (owners == 0)
         return merge_adjacent_runs(
-            run_ends.astype(np.uint32, copy=False),
-            eligible_cells.astype(np.uint32, copy=False),
+            ends.astype(np.uint32, copy=False), eligible.astype(np.uint32)
         )
 
     @cached_property
@@ -535,7 +578,7 @@ class Scope:
             polygon_mask = self._polygon_mask_for_row(row_index)
             if polygon_mask is None:
                 # This row lies outside the polygon's bounds.
-                return complete_row(self.grid.width, ())
+                return empty_row(self.grid.width)
             # A single nonzero run means the parent owns the entire row.
             parent_values = parent_runs[1]
             if len(parent_values) == 1 and parent_values[0]:
@@ -673,20 +716,11 @@ class Scope:
                 selected(component_runs[:, 2], component_ids)
             ]
             if len(selected_runs):
-                mask_spans_by_class.append(
-                    np.column_stack(
-                        (
-                            selected_runs[:, :2],
-                            np.ones(len(selected_runs), dtype=np.uint32),
-                        )
-                    )
-                )
+                selected_runs[:, 2] = 1
+                mask_spans_by_class.append(selected_runs)
         if not mask_spans_by_class:
-            return complete_row(self.grid.width, ())
-        mask_spans = np.concatenate(mask_spans_by_class)
-        return complete_row(
-            self.grid.width, mask_spans[np.argsort(mask_spans[:, 0], kind="stable")]
-        )
+            return empty_row(self.grid.width)
+        return complete_row(self.grid.width, merge_spans(mask_spans_by_class))
 
     def polygon_coverage_runs_for_row(
         self, row_index: int
@@ -704,7 +738,7 @@ class Scope:
         """
         mask_row = self._polygon_mask_for_row(row_index)
         if mask_row is None:
-            return complete_row(self.grid.width, ())
+            return empty_row(self.grid.width)
         return self._polygon_mask_row_to_runs(mask_row)
 
     def _polygon_mask_for_row(self, row_index: int) -> np.ndarray | None:

@@ -140,7 +140,7 @@ class AreaOperations(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             for name, start, code in (("physical", 0, 1), ("parent", 160, 1)):
-                records = ((y, [(start, grid.width, code)]) for y in range(grid.height))
+                records = ((y, np.array([(start, grid.width, code)])) for y in range(grid.height))
                 write_layer(root / name, grid, records)
             write_layer(root / "snapshot", grid, ())
             with open_test_scope_grids(root, grid) as streams:

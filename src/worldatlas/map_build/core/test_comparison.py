@@ -31,8 +31,8 @@ class ComparisonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             before, after = root / "before", root / "after"
-            write_layer(before, grid, [(0, [(0, 4, 7)])])
-            write_layer(after, grid, [(0, [(0, 4, 8)])])
+            write_layer(before, grid, [(0, np.array([(0, 4, 7)]))])
+            write_layer(after, grid, [(0, np.array([(0, 4, 8)]))])
             pins = {
                 name: sha256_file(before / name)
                 for name in ("rows.u32le", "runs.u32le")
@@ -107,7 +107,7 @@ class ComparisonTests(unittest.TestCase):
                 ("recoded", [(0, 2, 11), (2, 4, 17), (4, 6, 12)]),
                 ("changed", [(0, 1, 11), (1, 4, 17), (4, 5, 12), (5, 6, 17)]),
             ):
-                write_layer(root / name, grid, [(0, runs)])
+                write_layer(root / name, grid, [(0, np.array(runs))])
             hashes = {
                 name: sha256_file(root / "before" / name)
                 for name in ("rows.u32le", "runs.u32le")
@@ -137,8 +137,8 @@ class ComparisonTests(unittest.TestCase):
         tall, short = Grid(4, 2, 90), Grid(4, 1, 90)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            write_layer(root / "tall", tall, [(0, [(0, 4, 81)]), (1, [(0, 4, 11)])])
-            write_layer(root / "short", short, [(0, [(0, 4, 81)])])
+            write_layer(root / "tall", tall, [(0, np.array([(0, 4, 81)])), (1, np.array([(0, 4, 11)]))])
+            write_layer(root / "short", short, [(0, np.array([(0, 4, 81)]))])
             for candidate, reference, grid in (
                 ("short", "tall", short),
                 ("tall", "short", tall),
@@ -166,11 +166,11 @@ class ComparisonTests(unittest.TestCase):
         grid = Grid(4, 2, 90.0)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            write_layer(root / "before", grid, [(0, [(0, 4, 81)]), (1, [(0, 4, 81)])])
+            write_layer(root / "before", grid, [(0, np.array([(0, 4, 81)])), (1, np.array([(0, 4, 81)]))])
             write_layer(
                 root / "after",
                 grid,
-                [(0, [(0, 1, 81), (1, 3, 70000), (3, 4, 81)]), (1, [(0, 4, 81)])],
+                [(0, np.array([(0, 1, 81), (1, 3, 70000), (3, 4, 81)])), (1, np.array([(0, 4, 81)]))],
             )
             hashes = {
                 name: sha256_file(root / "before" / name)

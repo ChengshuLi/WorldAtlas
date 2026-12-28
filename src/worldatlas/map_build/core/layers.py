@@ -44,9 +44,25 @@ class LayerReport(TypedDict):
     run_count: int
 
 
+def merge_spans(parts: list[np.ndarray]) -> np.ndarray:
+    """Combine disjoint contributions to a single map row.
+
+    Args:
+        parts: One or more arrays of (start, exclusive end, code) spans,
+            each already in column order.
+
+    Returns:
+        All spans in column order. The row writer checks for overlaps.
+    """
+    if len(parts) == 1:
+        return parts[0]
+    spans = np.concatenate(parts)
+    return spans[spans[:, 0].argsort(kind="stable")]
+
+
 def merge_rows(
-    streams: list[Iterable[tuple[int, list[tuple[int, int, int]]]]],
-) -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+    streams: list[Iterable[tuple[int, np.ndarray]]],
+) -> Iterator[tuple[int, np.ndarray]]:
     """Merge row streams from disjoint tiles, including across ±180°.
 
     Args:
@@ -61,21 +77,21 @@ def merge_rows(
         return
     merged = heapq.merge(*streams, key=lambda item: item[0])
     for y, records in itertools.groupby(merged, key=lambda item: item[0]):
-        yield y, sorted(span for _, values in records for span in values)
+        yield y, merge_spans([values for _, values in records])
 
 
 def write_layer(
     directory: Path | str,
     grid: Grid,
-    rows: Iterable[tuple[int, list[tuple[int, int, int]]]],
+    rows: Iterable[tuple[int, np.ndarray]],
 ) -> LayerReport:
     """Write sparse row spans without storing the empty outer rows.
 
     Args:
         directory: Path for the layer files. The directory must not exist.
         grid: Dimensions of the complete output.
-        rows: Ordered (row, spans) records. Each span is (first_column,
-            end_column, positive_code). Write zero where there is no span.
+        rows: Ordered (row, spans) pairs. Each N-by-3 integer array contains
+            (first column, exclusive end, positive code). Gaps get code zero.
 
     Returns:
         Layer report with the directory, grid dimensions, run count, assigned
@@ -135,23 +151,26 @@ def write_run_rows(
 
 
 @njit(cache=True)
-def _row_assignment_stats(
+def _encode_row(
     ends: np.ndarray, codes: np.ndarray
-) -> tuple[int, int, list[tuple[int, int]]]:
-    """Measure nonzero coverage and count cells by code in a complete row.
+) -> tuple[np.ndarray, int, int, list[tuple[int, int]]]:
+    """Pack a complete row and count its assigned cells by code.
 
     Args:
         ends: Exclusive end columns of the row's runs.
         codes: Matching array of cell codes. Zero means unassigned.
 
     Returns:
-        First assigned column, exclusive last assigned column, and (code,
-        cell count) pairs. An empty assignment has bounds (-1, 0).
+        Interleaved (end, code) records, first assigned column, exclusive last
+        assigned column, and (code, count) pairs. Empty rows have bounds (-1, 0).
     """
+    records = np.empty((len(ends), 2), dtype=np.uint32)
     cell_counts = {}
     first_assigned, end_assigned = -1, 0
     first_column = 0
-    for end, code in zip(ends, codes):
+    for i, (end, code) in enumerate(zip(ends, codes)):
+        records[i, 0] = end
+        records[i, 1] = code
         end_column = int(end)
         if code:
             if first_assigned == -1:
@@ -163,7 +182,7 @@ def _row_assignment_stats(
             else:
                 cell_counts[code] = run_cell_count
         first_column = end_column
-    return first_assigned, end_assigned, list(cell_counts.items())
+    return records, first_assigned, end_assigned, list(cell_counts.items())
 
 
 def _write_merged_run_rows(
@@ -212,13 +231,15 @@ def _write_merged_run_rows(
             if current is None or current[0] > y:
                 stop = grid.height if current is None else current[0]
                 length = stop - y
-                np.tile(np.asarray([grid.width, 0], dtype="<u4"), length).tofile(output)
+                output.write(np.tile(np.asarray([grid.width, 0], dtype="<u4"), length))
                 offsets.extend(range(offsets[-1] + 1, offsets[-1] + length + 1))
                 y = stop
                 continue
             _, ends, codes = current
-            np.column_stack((ends, codes)).astype("<u4", copy=False).tofile(output)
-            left, right, row_counts = _row_assignment_stats(ends, codes)
+            # Keep Python's output buffer between rows. NumPy's tofile flushes
+            # the stream on each call, even for rows with only one run.
+            records, left, right, row_counts = _encode_row(ends, codes)
+            output.write(records.astype("<u4", copy=False))
             if row_counts:
                 if assigned_bounds is None:
                     assigned_bounds = [left, right, y, y + 1]
@@ -256,9 +277,7 @@ def _write_merged_run_rows(
 
 
 @njit(cache=True)
-def _nonzero_spans_in_window(
-    values: np.ndarray, first_column: int
-) -> list[tuple[int, int, int]]:
+def _nonzero_spans_in_window(values: np.ndarray, first_column: int) -> np.ndarray:
     """Collect nonzero runs in a window whose columns are in map order.
 
     Args:
@@ -266,25 +285,24 @@ def _nonzero_spans_in_window(
         first_column: Global column of the window's first cell.
 
     Returns:
-        Sorted (first column, exclusive end, code) tuples.
+        An array of (first column, exclusive end, code) spans.
     """
-    spans = []
-    run_start, run_code = 0, 0
+    spans = np.empty((len(values), 3), dtype=np.int64)
+    count = run_start = run_code = 0
     for column, value in enumerate(values):
         if value != run_code:
             if run_code:
-                spans.append(
-                    (first_column + run_start, first_column + column, run_code)
-                )
+                spans[count] = first_column + run_start, first_column + column, run_code
+                count += 1
             run_start, run_code = column, int(value)
     if run_code:
-        spans.append((first_column + run_start, first_column + len(values), run_code))
-    return spans
+        spans[count] = first_column + run_start, first_column + len(values), run_code
+        count += 1
+    # A sparse row should not retain the full window allocation.
+    return spans[:count].copy()
 
 
-def column_spans(
-    values: np.ndarray, first: int, end: int, width: int
-) -> list[tuple[int, int, int]]:
+def column_spans(values: np.ndarray, first: int, end: int, width: int) -> np.ndarray:
     """Convert one possibly wrapped row of values to nonzero runs.
 
     Args:
@@ -296,19 +314,19 @@ def column_spans(
     Returns:
         Sorted (first, end, value) records with zero-valued runs omitted.
     """
-    spans = []
+    parts = []
     offset = 0
     for left, right in column_windows(first, end, width):
-        spans.extend(
-            _nonzero_spans_in_window(values[offset : offset + right - left], left)
-        )
-        offset += right - left
-    return sorted(spans)
+        stop = offset + right - left
+        parts.append(_nonzero_spans_in_window(values[offset:stop], left))
+        offset = stop
+    # A wrapped window visits the right edge of the map first.
+    return parts[0] if len(parts) == 1 else np.concatenate(parts[::-1])
 
 
 def patch_rows(
     values: np.ndarray, bounds: tuple[int, int, int, int], grid: Grid
-) -> Iterator[tuple[int, list[tuple[int, int, int]]]]:
+) -> Iterator[tuple[int, np.ndarray]]:
     """Convert a rectangular block of codes to sparse row spans.
 
     Args:
@@ -328,5 +346,5 @@ def patch_rows(
         raise ValueError("assignment dimensions differ from its bounds")
     for y, row in enumerate(values, y0):
         records = column_spans(row, x0, x1, grid.width)
-        if records:
+        if len(records):
             yield y, records

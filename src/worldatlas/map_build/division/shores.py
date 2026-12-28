@@ -6,7 +6,6 @@ from collections.abc import Collection, Iterator
 import numpy as np
 from numba import njit
 
-from worldatlas.geodesy.wgs84 import unit_sphere
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import (
@@ -79,10 +78,9 @@ class OwnedShoreRuns:
 
         Returns:
             An ``OwnedShoreCenters`` dictionary for N shore cells.
-            ``unit_sphere_points`` has shape (N, 3) with one (x, y, z) per cell.
             ``latitudes`` and ``longitudes`` in degrees and ``owner_entity_ids``
             each have shape (N,). The same index refers to the same cell in
-            all four arrays.
+            all three arrays.
         """
         cells_per_run = self.ends - self.starts
         cell_offsets = np.empty(len(cells_per_run) + 1, dtype=np.intp)
@@ -102,7 +100,6 @@ class OwnedShoreRuns:
         longitudes = np.asarray(self.grid.longitude(columns))
         del columns, cell_offsets
         return {
-            "unit_sphere_points": unit_sphere(latitudes, longitudes),
             "latitudes": latitudes,
             "longitudes": longitudes,
             "owner_entity_ids": np.repeat(self.owner_entity_ids_by_run, cells_per_run),

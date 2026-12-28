@@ -1,4 +1,4 @@
-from worldatlas.geodesy.wgs84 import unit_sphere
+from worldatlas.geodesy.wgs84 import ecef_points
 from worldatlas.map_build.water.shore_distance import build_owner_shore_indexes
 import unittest
 
@@ -20,12 +20,11 @@ class CoastalDistanceBoundTests(unittest.TestCase):
             latitudes=shore_lat,
             longitudes=shore_lon,
             owner_entity_ids=categories,
-            unit_sphere_points=unit_sphere(shore_lat, shore_lon),
         )
         indexes = build_owner_shore_indexes(centers, owners)
         lat, lon = np.array([0.0, 0.1, 89.0]), np.array([0.0, 0.1, 120.0])
         lower, _, upper = shore_distance.bound_nearest_shore_distances(
-            lat, lon, unit_sphere(lat, lon), owners, indexes, upper_limit=22224
+            lon, lat, ecef_points(lon, lat), owners, indexes, upper_limit=22224
         )
         for i in range(len(lat)):
             for col, code in enumerate(owners):
