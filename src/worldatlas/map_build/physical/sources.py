@@ -59,40 +59,35 @@ def open_physical_cache(
     )
 
 
-def checked_files(spec: LandLayer[FilePin], pins: RunFilePins) -> dict[str, str]:
-    """Verify all files that can affect the selected vector dataset.
+def verify_coastline_files(spec: LandLayer[FilePin], pins: RunFilePins) -> None:
+    """Verify all files that can affect the selected coastline layer.
 
     Args:
         spec: Dataset path and checksums for every required file.
         pins: Attempt-local file checksum verifier.
 
-    Returns:
-        Absolute path strings mapped to SHA-256 digests.
-
     Raises:
         ValueError: A file path is repeated within the layer, or a required file
             or Shapefile companion is unpinned or changed.
     """
-    files = {str(Path(f['path']).resolve()): f['sha256'] for f in spec['files']}
+    files = {Path(f['path']).resolve(): f['sha256'] for f in spec['files']}
     if len(files) != len(spec['files']):
         raise ValueError('coastline file paths must be unique within each layer')
-    dataset = str(Path(spec['dataset']).resolve())
+    dataset = Path(spec['dataset']).resolve()
     if dataset not in files:
         raise ValueError('dataset must be among hash-pinned files')
-    if dataset.lower().endswith('.shp'):
-        shapefile = Path(dataset)
-        stem = shapefile.with_suffix('')
+    if dataset.suffix.lower() == '.shp':
+        stem = dataset.with_suffix('')
         for ext in ('.shp', '.shx', '.dbf', '.prj'):
-            if str(shapefile.with_suffix(ext)) not in files:
+            if dataset.with_suffix(ext) not in files:
                 raise ValueError('shapefile needs pinned .shp, .shx, .dbf and .prj')
         # Sidecars may change interpretation; no untracked companion permitted.
         for p in stem.parent.glob(stem.name + '.*'):
-            if p.is_file() and str(p.resolve()) not in files:
+            if p.is_file() and p.resolve() not in files:
                 raise ValueError(f'unpinned shapefile companion: {p}')
     for p, expected in files.items():
-        if pins.source_digest(Path(p)) != expected:
+        if pins.source_digest(p) != expected:
             raise ValueError(f'input digest mismatch: {p}')
-    return files
 
 
 def open_coastline_layer(spec: LandLayer[FilePin]) -> tuple[gdal.Dataset, ogr.Layer]:

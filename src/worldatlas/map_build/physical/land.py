@@ -25,10 +25,10 @@ from worldatlas.map_build.inputs.configuration import (
     LandSettings,
 )
 from worldatlas.map_build.physical.sources import (
-    checked_files,
     coastline_batches,
     create_mask,
     open_coastline_layer,
+    verify_coastline_files,
 )
 from worldatlas.shared.files import FilePin, write_json
 
@@ -135,7 +135,7 @@ def run(
     output = Path(output).resolve()
     # Check the input files and index the selected polygons before creating outputs.
     for spec in specs:
-        checked_files(spec, files)
+        verify_coastline_files(spec, files)
     strips = [
         GridWindow(0, width, y, min(y + strip_rows, height))
         for y in range(0, height, strip_rows)
@@ -172,7 +172,7 @@ def run(
     check_cancelled()
     land_mask.Close()
     for spec in specs:
-        checked_files(spec, files)
+        verify_coastline_files(spec, files)
     report: LandRasterReport = {
         'status': 'candidate-only',
         'configuration_sha256': configuration_sha256,

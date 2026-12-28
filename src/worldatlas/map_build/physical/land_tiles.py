@@ -32,11 +32,11 @@ from worldatlas.map_build.inputs.configuration import (
 )
 from worldatlas.map_build.physical.land_topology import Borders, LandTile, WindowIndex
 from worldatlas.map_build.physical.sources import (
-    checked_files,
     coastline_batches,
     open_coastline_layer,
     open_mask,
     open_physical_cache,
+    verify_coastline_files,
 )
 from worldatlas.map_build.physical.water import classify_water_subtypes
 from worldatlas.shared.files import FilePin, read_json
@@ -85,12 +85,12 @@ class LandSources(NamedTuple):
             open_physical_cache(Path(request["source_directory"]), pins, timing=None)
         )
         for i, layer in enumerate(settings["land"]):
-            # Restore evicted files from the same ordered pins used to build the
-            # layer. checked_files verifies the whole layer, including sidecars.
+            # Restore missing files from the original ordered pins before
+            # verifying the complete layer, including its companion files.
             for j, file in enumerate(layer["files"]):
                 if not Path(file["path"]).exists():
                     cache.acquire(request["land_config"]["land"][i]["files"][j])
-            checked_files(layer, pins)
+            verify_coastline_files(layer, pins)
         source_index = physical / 'components' / SOURCE_INDEX
         # Several tiles may need the same shard. Acquire and verify it once,
         # then let each reader open its own Parquet handle outside the lock.

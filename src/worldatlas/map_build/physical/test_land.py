@@ -13,7 +13,7 @@ from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.inputs.configuration import LandSettings, PhysicalControls
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.physical import land as b
-from worldatlas.map_build.physical.sources import checked_files
+from worldatlas.map_build.physical.sources import verify_coastline_files
 from worldatlas.shared.files import FilePin, sha256_file
 
 
@@ -207,9 +207,6 @@ class RasterizeLandTests(unittest.TestCase):
             files=[dict(path=str(file), sha256=sha256_file(file)) for file in files],
             where=None,
         )
-        self.assertEqual(
-            set(checked_files(spec, RunFilePins())), {str(file.resolve()) for file in files}
-        )
         self.cfg['land'] = [spec]
         self.config.write_text(json.dumps(self.cfg))
         self.assertEqual(
@@ -222,10 +219,14 @@ class RasterizeLandTests(unittest.TestCase):
             with self.subTest(omitted=omitted):
                 pins = [p for p in spec['files'] if not p['path'].endswith(omitted)]
                 with self.assertRaisesRegex(ValueError, error):
-                    checked_files(dict(spec, files=pins), RunFilePins())
+                    verify_coastline_files(dict(spec, files=pins), RunFilePins())
         path.with_suffix('.cpg').write_text('UTF-8')
         with self.assertRaisesRegex(ValueError, 'unpinned shapefile companion'):
-            checked_files(spec, RunFilePins())
+            verify_coastline_files(spec, RunFilePins())
+        path.with_suffix('.cpg').unlink()
+        path.with_suffix('.prj').write_text('changed projection')
+        with self.assertRaisesRegex(ValueError, r'input digest mismatch: .*coast\.v2\.prj'):
+            self.rasterize(self.config, self.d / 'changed', self.grid)
 
     def test_strip_draws_selected_rows_across_batches_without_rereading_features(self):
         document = json.loads(self.p.read_bytes())
