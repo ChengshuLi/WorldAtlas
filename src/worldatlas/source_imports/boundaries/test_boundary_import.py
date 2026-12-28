@@ -26,6 +26,7 @@ from worldatlas.map_build.core.partition import divide_regions, geographic_cuts,
 from worldatlas.map_build.core.rle import complete_row
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.shared.files import compact_json_bytes, sha256_file
+from worldatlas.shared.runtime import runtime_identity
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.boundaries.boundary_import import (
     calculate_boundary,
@@ -1131,6 +1132,7 @@ class StorageTests(unittest.TestCase):
         with patch("worldatlas.source_imports.boundaries.boundary_import.calculate_watersheds") as terrain:
             report = self.build()
         terrain.assert_not_called()
+        self.assertEqual(report["runtime"], runtime_identity())
         self.assertEqual(report["terrain"], {})
         self.assertEqual(report["river_checks"], [])
         self.assertEqual(report["joins"], [[1, 0], [3, 0]])

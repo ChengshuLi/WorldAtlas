@@ -7,7 +7,6 @@ import hashlib
 import os
 import shutil
 import subprocess
-import sys
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Iterable
@@ -17,8 +16,6 @@ from multiprocessing.reduction import DupFd
 from pathlib import Path
 from stat import S_ISREG
 from typing import NamedTuple, Protocol, TypedDict, cast
-
-import pyarrow
 
 from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
@@ -43,7 +40,7 @@ from worldatlas.shared.files import (
     write_bytes_atomic,
     write_json,
 )
-from worldatlas.shared.runtime import GeospatialRuntime, geospatial_runtime
+from worldatlas.shared.runtime import RuntimeIdentity, runtime_identity
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 TASK_CHECKPOINT_SCHEMA = "worldatlas-task-checkpoint-v2"
@@ -254,31 +251,6 @@ class RunFilePins:
         for value in paths:
             visit(Path(value))
         return result
-
-
-class RuntimeIdentity(GeospatialRuntime):
-    """Identify Python, its libraries, and the PROJ data used by the build."""
-
-    executable: str
-    version: str
-    binary_sha256: str
-    pyarrow: str
-
-
-def runtime_identity() -> RuntimeIdentity:
-    """Record the Python and geographic libraries used by this run.
-
-    Returns:
-        Dictionary with version strings, the Python executable's SHA-256,
-        and the PROJ database path and SHA-256.
-    """
-    return {
-        "executable": sys.executable,
-        "version": sys.version,
-        "binary_sha256": sha256_file(Path(sys.executable).resolve()),
-        **geospatial_runtime(),
-        "pyarrow": pyarrow.__version__,
-    }
 
 
 class RepositoryIdentity(TypedDict):

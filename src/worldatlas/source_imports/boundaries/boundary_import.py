@@ -12,7 +12,7 @@ from typing_extensions import TypedDict
 from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.geodesy.wgs84 import geodesic_path_length, sample_geodesic
 from worldatlas.shared.files import JSONValue
-from worldatlas.shared.runtime import RuntimeVersions, runtime_versions
+from worldatlas.shared.runtime import RuntimeIdentity, runtime_identity
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.assembly import (
     Join,
@@ -81,7 +81,7 @@ class BoundaryResult(ConstructionReport):
     download_seconds: float
     source_processing_seconds: float
     save_seconds: float
-    runtime: RuntimeVersions
+    runtime: RuntimeIdentity
 
 
 def calculate_boundary(
@@ -349,7 +349,7 @@ def assembled_boundary(
         terrains=terrains,
         drainage=drainage,
     )
-    versions = runtime_versions()
+    identity = runtime_identity()
     started = time.monotonic()
     # Save only after the complete line passes the drainage and crossing checks.
     feature: Feature = {
@@ -371,5 +371,5 @@ def assembled_boundary(
         'download_seconds': download_seconds,
         'source_processing_seconds': staging_seconds - download_seconds,
         'save_seconds': time.monotonic() - started,
-        'runtime': versions,
+        'runtime': identity,
     }

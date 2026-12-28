@@ -12,6 +12,12 @@ A `FilePin` pairs a local file path with the SHA-256 checksum of its expected co
 
 `NonEmptyText` requires at least one character outside Unicode’s `White_Space` set. Tabs, nonbreaking spaces and ideographic spaces alone fail this check. Build settings, typed construction arguments and nonblank database columns share the definition.
 
+### Runtime identity
+
+Each operation calls [`runtime_identity()`](runtime.py) in its own process. The record includes Python and library versions, plus file pins for the Python executable and PyProj’s projection database. GDAL and PyProj can use different PROJ versions, so the record identifies both.
+
+The [map build](../map_build/execution/README.md#code-snapshots) saves this record in each attempt’s `producer.json`. The [boundary importer](../source_imports/boundaries/README.md) returns it in the command’s JSON report. The review cache uses the versions and file checksums. Moving identical files leaves that part of the cache key unchanged.
+
 ## Code and tests
 
 | File | Responsibility |

@@ -10,6 +10,7 @@ from worldatlas.map_build import build as pipeline
 from worldatlas.map_build.execution import runtime
 from worldatlas.map_build.test_support import open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import json_bytes, pin_file, read_json, write_json
+from worldatlas.shared.runtime import runtime_identity
 
 
 class ExecutorResumeTests(unittest.TestCase):
@@ -119,6 +120,7 @@ class ExecutorResumeTests(unittest.TestCase):
         self.assertEqual(pin_file(identity_path), original)
         first_producer = read_json(first.attempt.directory / "producer.json")
         resumed_producer = read_json(resumed.attempt.directory / "producer.json")
+        self.assertEqual(resumed_producer["runtime"], runtime_identity())
         self.assertNotIn("code", resumed_producer)
         self.assertEqual(
             resumed_producer["source_archive"],
