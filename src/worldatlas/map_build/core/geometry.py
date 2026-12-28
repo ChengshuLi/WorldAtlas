@@ -115,7 +115,7 @@ class PolygonRasterizer:
         """
         self.grid = grid
         self.geometry = geometry
-        with ogr.ExceptionMgr():
+        with ogr.ExceptionMgr(), osr.ExceptionMgr():
             self.strips = PolygonStrips(ogr.CreateGeometryFromWkb(geometry.wkb))
             self.srs = _crs84()
 
