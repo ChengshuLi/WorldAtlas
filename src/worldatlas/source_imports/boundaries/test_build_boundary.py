@@ -31,7 +31,9 @@ from worldatlas.source_imports.boundaries.build_boundary import (
     construct_boundary,
     section_breaks,
 )
+from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.run_import import run_import
+from worldatlas.source_imports.watersheds.calculation import calculate_watersheds
 from worldatlas.source_imports.watersheds.terrain import ElevationCrop
 from worldatlas.source_imports.watersheds.test_basins import write_basin_shapefile
 
@@ -333,6 +335,20 @@ class ConstructionTests(unittest.TestCase):
             sink['group'] = 100
             with self.assertRaisesRegex(ValueError, 'closed drainage destination conflicts'):
                 build_fixture(recipe, files)
+
+    def test_each_flow_section_resolves_its_point_once_for_seeding_and_routing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            sources = Sources(files)
+            points = [(.0045, .0035), (.0045, .0025)]
+            lines = {'heads': LineString(points)}
+            sections = [{'flow': {'terrain': 'ridge', 'point': {'line': 'heads', 'vertex': i},
+                                  'inside_group': 100, 'outside_groups': [3], 'max_step_m': 30.}}
+                        for i in range(2)]
+            with patch.object(sources, 'resolve_recipe_point', wraps=sources.resolve_recipe_point) as resolve:
+                result = calculate_watersheds(sources, lines, sections, recipe['terrains'], recipe['drainage'])
+            self.assertEqual(resolve.call_count, 2)
+            self.assertEqual([result.routes[i][0].coords[-1] for i in range(2)], points)
 
     def test_boundary_can_use_a_stream_head_and_explicit_geodesic_connector(self):
         with tempfile.TemporaryDirectory() as directory:

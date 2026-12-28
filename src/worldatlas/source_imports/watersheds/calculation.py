@@ -416,23 +416,27 @@ def _selected_shared_forks(
     return shared_forks
 
 
+class _StreamHead(NamedTuple):
+    """Keep one resolved point for both drainage seeding and route construction."""
+
+    section: int
+    point: tuple[float, float]
+    settings: FlowConnection
+
+
 def _seed_reviewed_destinations(
     grid: TerrainGrid,
     seeds: dict[int, np.ndarray],
-    sources: Sources,
-    lines: Mapping[str, LineString],
     sinks: Sequence[tuple[tuple[float, float], int]],
-    stream_head_sections: Sequence[tuple[int, FlowConnection]],
+    heads: Sequence[_StreamHead],
 ) -> tuple[list[tuple[int, int]], set[int]]:
     """Mark the groups of stream heads and inland outlets named in the recipe.
 
     Args:
         grid: Crop where the points are located.
         seeds: Boolean grids by destination group, updated in place.
-        sources: Resolver for reviewed stream-head points.
-        lines: Named source lines used to locate intersections.
         sinks: Reviewed inland points paired with their destination group.
-        stream_head_sections: Section indices and stream-head settings.
+        heads: Resolved stream heads for this crop.
 
     Returns:
         Local (row, column) pairs where flow stops inland and the indices of
@@ -463,14 +467,12 @@ def _seed_reviewed_destinations(
             seeds[group] = np.zeros(grid.elevation.shape, dtype=bool)
         seeds[group][row, column] = True
 
-    for _, flow_settings in stream_head_sections:
-        point = sources.resolve_recipe_point(flow_settings['point'], lines)
-        row, column = cast(tuple[int, int], cell_containing_point(grid, point))
-        group = int(flow_settings['inside_group'])
+    for head in heads:
+        row, column = cast(tuple[int, int], cell_containing_point(grid, head.point))
         seed_point(
             row,
             column,
-            group,
+            int(head.settings['inside_group']),
             'source stream head conflicts with a mapped drainage group',
         )
     closed_cells, covered_sinks = [], set()
@@ -527,13 +529,12 @@ def _classify_shore(
 
 def _add_domain_divide(
     sources: Sources,
-    lines: Mapping[str, LineString],
     settings: TerrainSettings,
     domain: TerrainDomain,
     crop: ElevationCrop,
     drainage: _TerrainDrainage,
     sinks: Sequence[tuple[tuple[float, float], int]],
-    stream_head_sections: Sequence[tuple[int, FlowConnection]],
+    heads: Sequence[_StreamHead],
     divide: Divide,
 ) -> tuple[
     TerrainCropReport,
@@ -544,14 +545,13 @@ def _add_domain_divide(
     """Find the divide edges and any stream-head routes inside one terrain crop.
 
     Args:
-        sources: Resolver for terrain rasters and recipe points.
-        lines: Loaded source lines used to resolve intersection points.
+        sources: Resolver for terrain rasters.
         settings: Terrain inputs and group pairs.
         domain: The crop bounds and optional smaller bounds for output edges.
         crop: The native cell window for this domain.
         drainage: Basin and stream destinations used to label where cells drain.
         sinks: Reviewed (longitude, latitude) pairs with known group IDs.
-        stream_head_sections: Section index and recipe for each stream-head route.
+        heads: Resolved stream heads for this crop.
         divide: Graph to receive the selected edges from this crop.
 
     Returns:
@@ -578,9 +578,7 @@ def _add_domain_divide(
         network, assigned, grid
     )
 
-    closed_cells, covered_sinks = _seed_reviewed_destinations(
-        grid, seeds, sources, lines, sinks, stream_head_sections
-    )
+    closed_cells, covered_sinks = _seed_reviewed_destinations(grid, seeds, sinks, heads)
     outlets, coastal_labels, ocean = None, None, None
     coast_report: CoastalReport | None = None
     if drainage.coastal_land is not None:
@@ -611,17 +609,18 @@ def _add_domain_divide(
         output_bounds,
         bounds_crs=bounds_crs,
     )
-    for index, flow_settings in stream_head_sections:
-        curve, receipt = connect_divide_to_stream_head(
-            grid,
-            flow,
-            unique_destination_labels(labels, flow.shape),
-            sources.resolve_recipe_point(flow_settings['point'], lines),
-            int(flow_settings['inside_group']),
-            flow_settings['outside_groups'],
-            flow_settings['max_step_m'],
-        )
-        connections[index] = curve, receipt
+    if heads:
+        destinations = unique_destination_labels(labels, flow.shape)
+        for head in heads:
+            connections[head.section] = connect_divide_to_stream_head(
+                grid,
+                flow,
+                destinations,
+                head.point,
+                int(head.settings['inside_group']),
+                head.settings['outside_groups'],
+                head.settings['max_step_m'],
+            )
     destination_count = np.zeros(flow.shape, dtype='int64')
     for cells in labels.values():
         destination_count += cells
@@ -674,14 +673,17 @@ def _build_terrain_divide(
         ValueError: A reviewed sink falls outside all crops, or a stream-head
             route lacks one continuous analysis crop.
     """
-    stream_head_sections = [
-        (i, section['flow'])
-        for i, section in enumerate(sections)
-        if 'flow' in section and section['flow']['terrain'] == name
-    ]
-    if stream_head_sections and len(settings['domains']) != 1:
-        raise ValueError(
-            'a stream-head connection requires one continuous terrain domain'
+    heads = []
+    for i, section in enumerate(sections):
+        if 'flow' not in section or section['flow']['terrain'] != name:
+            continue
+        if len(settings['domains']) != 1:
+            raise ValueError(
+                'a stream-head connection requires one continuous terrain domain'
+            )
+        route = section['flow']
+        heads.append(
+            _StreamHead(i, sources.resolve_recipe_point(route['point'], lines), route)
         )
     divide, domain_reports, relevant_ways = Divide(), [], set()
     sinks = [
@@ -696,13 +698,12 @@ def _build_terrain_divide(
     for domain, crop in zip(settings['domains'], crops, strict=True):
         crop_report, ways, covered, routes = _add_domain_divide(
             sources,
-            lines,
             settings,
             domain,
             crop,
             drainage,
             sinks,
-            stream_head_sections,
+            heads,
             divide,
         )
         domain_reports.append(crop_report)

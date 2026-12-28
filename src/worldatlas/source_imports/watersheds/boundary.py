@@ -459,7 +459,9 @@ def connect_divide_to_stream_head(
     connector = geodesic(centers[-1], point, max_step_m) if snap else [tuple(point)]
     # Start at the center across the divide so this line meets the divide
     # edge. Boundary assembly trims the line at that meeting point.
-    coordinates = [center(neighbor), *centers, *connector[1:]]
+    # At zero measured distance the source coordinate can still differ
+    # from the cell centre by a rounding step. Keep the exact source endpoint.
+    coordinates = [center(neighbor), *centers[:-1], *connector]
     return LineString(coordinates), {
         'flow_cells': len(cells),
         'point_snap_m': snap,
