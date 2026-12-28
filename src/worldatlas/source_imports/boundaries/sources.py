@@ -9,16 +9,10 @@ from typing import Annotated, Any, NotRequired, cast
 from zipfile import ZipFile
 
 import osmium
+import shapely as shp
 from osmium.filter import IdFilter
 from osmium.osm import NODE, Node
 from pydantic import Field, FiniteFloat
-from shapely import (
-    get_coordinates,
-    get_parts,
-    get_rings,
-    line_merge,
-    union_all,
-)
 from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
@@ -193,27 +187,14 @@ def _aligned_polygons(
     """
     topology = Topology([])
     if not all(map(can_skip_alignment, polygons)):
-        rings = get_rings(get_parts(polygons))
-        topology = topology_paths([get_coordinates(ring) for ring in rings])
-        paths = iter(topology.paths)
-
-        def rebuild(polygon: Polygon) -> Polygon:
-            """Reassemble one shell and its holes in provider order.
-
-            Args:
-                polygon: Original provider part.
-
-            Returns:
-                Polygon on the shared plane.
-            """
-            return Polygon(next(paths), [next(paths) for _ in polygon.interiors])
-
-        polygons = [
-            rebuild(p)
-            if isinstance(p, Polygon)
-            else MultiPolygon([rebuild(part) for part in p.geoms])
-            for p in polygons
-        ]
+        parts, feature_ids = shp.get_parts(polygons, return_index=True)
+        rings, part_ids = shp.get_rings(parts, return_index=True)
+        topology = topology_paths([shp.get_coordinates(ring) for ring in rings])
+        # Alignment can add vertices, so rebuild by ring and part membership.
+        aligned = [shp.LinearRing(path) for path in topology.paths]
+        parts = shp.polygons(aligned, indices=part_ids)
+        features = shp.multipolygons(parts, indices=feature_ids)
+        polygons = list(cast(Iterable[MultiPolygon], features))
     if not all(p.is_valid for p in polygons):
         raise ValueError('expected valid geometry')
     return polygons, topology
@@ -262,7 +243,7 @@ def _polygon_ring_arc(
     )
     aligned = line
     if not can_skip_alignment(line):
-        aligned = line_topology(get_coordinates(line))
+        aligned = line_topology(shp.get_coordinates(line))
     if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
     return line
@@ -341,11 +322,11 @@ def _shared_basin_edge(
             polygons.append(shape)
     aligned, topology = _aligned_polygons(polygons)
     split = len(groups[0])
-    first, second = union_all(aligned[:split]), union_all(aligned[split:])
+    first, second = shp.union_all(aligned[:split]), shp.union_all(aligned[split:])
     shared = first.intersection(second)
     if shared.area > 0:
         raise ValueError('basin groups must not overlap in area')
-    edge = line_merge(shared)
+    edge = shp.line_merge(shared)
     if not isinstance(edge, LineString):
         raise ValueError('basin groups must share one continuous, unbranched line')
     return topology.source_line(edge)

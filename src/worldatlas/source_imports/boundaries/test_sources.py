@@ -391,6 +391,20 @@ class SourceGeometryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Greenwich'):
                 boundary(a,b)
 
+    def test_basin_inside_a_multipart_basin_hole_shares_only_its_bank(self):
+        detached = [[170, 1], [171, 1], [171, 2], [170, 1]]
+        shell = [[178, 0], [-178, 0], [-178, 4], [178, 4], [178, 0]]
+        hole = [[-179, 1], [179, 1], [179, 3], [-179, 3], [-179, 1]]
+        bank = [[179.5, 1], [-179.5, 1]]
+        inside = bank + [[-179.5, 2], [179.5, 2], bank[0]]
+        shapes = {
+            '0': dict(type='MultiPolygon', coordinates=[[detached], [shell, hole]]),
+            '1': dict(type='Polygon', coordinates=[inside]),
+        }
+        for groups in (([0], [1]), ([1], [0])):
+            line = _shared_basin_edge(shapes, groups)
+            self.assertIn(list(map(list, line.coords)), [bank, bank[::-1]])
+
     def test_polygon_alignment_must_not_round_a_vertex_onto_another(self):
         ring = [[179., 0.], [-10.1, 0.], [-10.1, 1.], [179., 1.], [179., 0.]]
         line = _select_vector_line(dict(type='Polygon', coordinates=[ring]), dict(exterior=True))
