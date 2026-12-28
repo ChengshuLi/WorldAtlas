@@ -251,6 +251,47 @@ class WaterwayTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '20.*missing source coordinates'):
             network.require_known_drainage_in_bounds([[0, 0, 1, 1]], report)
 
+    def test_date_line_stream_uses_one_geometry_for_search_and_crossings(self):
+        for sign in (1, -1):
+            boundary = LineString([(sign * 179.995, 0), (sign * 179.995, 1)])
+            for end in (180, -180):
+                nodes = self.node(1, sign * 179.99, .5) + self.node(2, end, .5)
+                path = self.write('river.osm', nodes + self.way(11, [1, 2]))
+                network = Waterways([path], rivers_and_streams_only=True)
+                self.assertEqual(network.way_ids_intersecting_bounds((-1, 0, 1, 1)), [])
+                with self.assertRaisesRegex(ValueError, 'boundary crosses a river'):
+                    network.check_boundary_crossings(boundary)
+                self.assertEqual(network.way_line(11).coords[-1], (sign * 180, .5))
+                self.assertEqual(network.nodes['2'], (end, .5))
+                west = 179.625 if sign == 1 else -180.
+                grid = TerrainGrid(np.zeros((1, 6)), (west, .0625, 0., 1., 0., -1.), 'EPSG:4326')
+                assigned, _ = network.trace_destinations_from_ways({3: [11]})
+                masks, _, _ = rasterize_waterway_destinations(network, assigned, grid)
+                self.assertEqual(np.flatnonzero(masks[3]).tolist(), [5 if sign == 1 else 0])
+
+    def test_date_line_branches_share_nodes_but_unrelated_streams_align_independently(self):
+        nodes = (self.node(1, 179, 0) + self.node(2, -180, 0) + self.node(3, 180, 1)
+                 + self.node(4, 180, 3) + self.node(5, -179, 3))
+        ways = self.way(10, [1, 2]) + self.way(20, [2, 3]) + self.way(30, [4, 5])
+        network = Waterways([self.write('rivers.osm', nodes + ways)], reverse=[10])
+        self.assertEqual(network.way_line(10).coords[0], (180, 0))
+        self.assertEqual(list(network.way_line(20).coords), [(180, 0), (180, 1)])
+        self.assertEqual(network.way_line(30).coords[0], (-180, 3))
+        self.assertEqual(network.way_ids_intersecting_bounds((-1, -5, 1, 5)), [])
+
+    def test_drainage_rejects_a_date_line_crossing_even_at_a_way_split(self):
+        nodes = self.node(1, 179, 0) + self.node(2, -180, 0) + self.node(3, -179, 0)
+        for ways in (self.way(10, [1, 3]), self.way(10, [1, 2]) + self.way(20, [2, 3])):
+            network = Waterways([self.write('crossing.osm', nodes + ways)])
+            self.assertEqual(network.way_ids_intersecting_bounds((-1, -1, 1, 1)), [])
+            for bounds in [(179.5, -1, 180, 1), (-180, -1, -179.5, 1)]:
+                with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                    network.way_ids_intersecting_bounds(bounds)
+            with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                network.way_line(10)
+            with self.assertRaisesRegex(ValueError, 'continuous signed'):
+                network.trace_destinations_from_ways({3: [10]})
+
     def test_bounds_crossing_the_antimeridian_check_both_sides(self):
         points = [
             (179.5, 0), (179.5, .5), (-179.5, 0), (-179.5, .5),

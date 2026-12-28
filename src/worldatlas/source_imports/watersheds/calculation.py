@@ -342,14 +342,14 @@ def _read_terrain_drainage(
         rivers_and_streams_only=True,
         reverse=reversed_ways,
     )
-    if network.nodes:
+    if network.drainage_nodes:
         # A stream can cross our terrain crop and reach its outlet
         # farther away. Read the basin map far enough to find that outlet.
         bounds = [
-            min(bounds[0], min(p[0] for p in network.nodes.values())),
-            min(bounds[1], min(p[1] for p in network.nodes.values())),
-            max(bounds[2], max(p[0] for p in network.nodes.values())),
-            max(bounds[3], max(p[1] for p in network.nodes.values())),
+            min(bounds[0], min(p[0] for p in network.drainage_nodes.values())),
+            min(bounds[1], min(p[1] for p in network.drainage_nodes.values())),
+            max(bounds[2], max(p[0] for p in network.drainage_nodes.values())),
+            max(bounds[3], max(p[1] for p in network.drainage_nodes.values())),
         ]
     basins = Basins(
         [sources.resolve_vector_path(source) for source in drainage_settings['basins']],
@@ -415,7 +415,7 @@ def _selected_shared_forks(
             if (
                 len(groups) == 2
                 and any(groups == set(map(int, pair)) for pair in interfaces)
-                and longitude_key(network.nodes[node])
+                and longitude_key(network.drainage_nodes[node])
                 == longitude_key(sources.resolve_recipe_point(waypoint, lines))
             ):
                 shared_forks[node] = destinations

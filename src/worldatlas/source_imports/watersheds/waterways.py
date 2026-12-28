@@ -26,12 +26,14 @@ from osmium.io import File
 from osmium.osm import NODE, RELATION, WAY, Node, Relation
 from osmium.osm import Way as OsmWay
 from osmium.osm.types import OSMEntity
+from scipy.cluster.hierarchy import DisjointSet
 from shapely import line_merge, to_wkb
 from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.ogr import geometry_layer
+from worldatlas.geodesy.wgs84 import LongitudePath, shifts_on_grid, split_dateline
 from worldatlas.source_assets.archives import archive_member
 from worldatlas.source_imports.watersheds.basins import Basins
 from worldatlas.source_imports.watersheds.terrain import (
@@ -417,6 +419,8 @@ class Waterways:
             if len(self.ways[ident].nodes) < 2
             or any(n not in self.nodes for n in self.ways[ident].nodes)
         }
+        self.drainage_nodes, self._wrapped = self._drainage_geometry()
+        self._unroutable = self.incomplete | self._wrapped.keys()
         self._connect_streams()
         self._lines = {}
 
@@ -458,7 +462,7 @@ class Waterways:
         """
         self.upstream, self.downstream = defaultdict(set), defaultdict(set)
         self.edge_sources = defaultdict(list)
-        complete_way_ids = sorted(self.river_and_stream_ids - self.incomplete)
+        complete_way_ids = sorted(self.river_and_stream_ids - self._unroutable)
         complete_point_ids, connection_point_ids = set(), set()
         for way_id in complete_way_ids:
             point_ids = self.ways[way_id].nodes
@@ -467,7 +471,7 @@ class Waterways:
                 if point_id in complete_point_ids:
                     connection_point_ids.add(point_id)
                 complete_point_ids.add(point_id)
-        for way_id in self.incomplete:
+        for way_id in self._unroutable:
             shared_point_ids = complete_point_ids.intersection(self.ways[way_id].nodes)
             connection_point_ids.update(shared_point_ids)
         # If a stream runs A → B → C, the flow lookup can go straight from A
@@ -606,6 +610,82 @@ class Waterways:
         ]
         return pairwise(anchors)
 
+    def way_node_ids(self, way_id: str | int) -> tuple[str, ...]:
+        """Require a complete way before reading its source or drainage geometry.
+
+        Args:
+            way_id: OSM way ID.
+
+        Returns:
+            Node IDs in the stored order.
+
+        Raises:
+            ValueError: The way is too short or its archive lacks referenced nodes.
+        """
+        ids = self.ways[str(way_id)].nodes
+        if len(ids) < 2 or any(n not in self.nodes for n in ids):
+            raise ValueError('selected OSM way has missing nodes')
+        return ids
+
+    def _drainage_geometry(
+        self,
+    ) -> tuple[dict[str, tuple[float, float]], dict[str, MultiLineString]]:
+        """Align shared OSM nodes once for all planar drainage operations.
+
+        Returns:
+            Signed positions by node ID and the split footprints of ways that
+            cannot use the drainage grid. Keep the original nodes for selectors.
+        """
+        if not self.nodes:
+            return self.nodes, {}
+        west, east = min(self.nodes.values())[0], max(self.nodes.values())[0]
+        if -180 < west and east < 180 and east - west < 180:
+            return self.nodes, {}
+
+        # OSM may split a river at the date line. Every way sharing that
+        # node needs the same sign, even a stretch that follows the meridian.
+        groups = DisjointSet()
+        first_way = {}
+        paths = {}
+        for ident in self.river_and_stream_ids - self.incomplete:
+            ids = self.ways[ident].nodes
+            x = np.array([self.nodes[n][0] for n in ids])
+            path = LongitudePath(x)
+            seam = np.flatnonzero(np.abs(x) == 180)
+            if not len(seam) and not path.offsets.any():
+                continue
+            paths[ident] = path
+            groups.add(ident)
+            for i in seam:
+                groups.merge(ident, first_way.setdefault(ids[i], ident))
+
+        aligned, wrapped = {}, {}
+        for group in groups.subsets():
+            ways = sorted(group)
+            shifts = shifts_on_grid([paths[way] for way in ways], -180)
+            if shifts is None:
+                # Keep distant crossings out of local checks. The split parts
+                # locate affected queries but never supply a drainage route.
+                for way in ways:
+                    points = [self.nodes[n] for n in self.ways[way].nodes]
+                    wrapped[way] = MultiLineString(split_dateline(points))
+                continue
+            for way, turns in zip(ways, shifts, strict=True):
+                for i in np.flatnonzero(turns):
+                    node = self.ways[way].nodes[i]
+                    lon, lat = self.nodes[node]
+                    aligned[node] = lon + int(turns[i]), lat
+        return (self.nodes | aligned if aligned else self.nodes), wrapped
+
+    def _require_signed_stream(self, way_id: str) -> None:
+        """Reject a date-line crossing only when the calculation needs it.
+
+        Args:
+            way_id: Stream selected by a recipe or a spatial query.
+        """
+        if way_id in self._wrapped:
+            raise ValueError(f'stream {way_id} requires a continuous signed WGS84 line')
+
     def way_line(
         self, way_id: str | int, start: int = 0, end: int | None = None
     ) -> LineString:
@@ -617,21 +697,21 @@ class Waterways:
             end: Index of the last included node, or None to include the way's end.
 
         Returns:
-            A Shapely LineString with the source coordinates.
+            A Shapely LineString on the signed drainage grid.
 
         Raises:
-            ValueError: The way is too short or its archive lacks referenced nodes.
+            ValueError: The way is incomplete or crosses the date line.
         """
         way_id = str(way_id)
+        self._require_signed_stream(way_id)
         way = self.ways[way_id]
         end = len(way.nodes) - 1 if end is None else end
         key = way_id, start, end
         if key in self._lines:
             return self._lines[key]
-        if len(way.nodes) < 2 or any(n not in self.nodes for n in way.nodes):
-            raise ValueError('selected OSM way has missing nodes')
+        ids = self.way_node_ids(way_id)
         self._lines[key] = LineString(
-            [self.nodes[n] for n in way.nodes[start : end + 1]]
+            [self.drainage_nodes[n] for n in ids[start : end + 1]]
         )
         return self._lines[key]
 
@@ -668,7 +748,12 @@ class Waterways:
             Sorted OSM way IDs and a tree that returns positions in that list.
         """
         way_ids = sorted(self.river_and_stream_ids - self.incomplete)
-        return way_ids, STRtree([self.way_line(way_id) for way_id in way_ids])
+        return way_ids, STRtree(
+            [
+                self._wrapped[way] if way in self._wrapped else self.way_line(way)
+                for way in way_ids
+            ]
+        )
 
     def way_ids_intersecting_shapes(self, shapes: Sequence[BaseGeometry]) -> list[str]:
         """Find indexed stream ways that intersect any supplied shape.
@@ -685,7 +770,10 @@ class Waterways:
             for shape in shapes
             for index in tree.query(shape, predicate='intersects')
         }
-        return [way_ids[index] for index in sorted(indices)]
+        matches = [way_ids[index] for index in sorted(indices)]
+        for way in matches:
+            self._require_signed_stream(way)
+        return matches
 
     def require_known_drainage_in_bounds(
         self,
@@ -713,8 +801,8 @@ class Waterways:
         for ident in sorted(self.incomplete):
             nodes = self.ways[ident].nodes
             if relevant_nodes.intersection(nodes) or any(
-                node in self.nodes
-                and any(area.covers(Point(self.nodes[node])) for area in areas)
+                node in self.drainage_nodes
+                and any(area.covers(Point(self.drainage_nodes[node])) for area in areas)
                 for node in nodes
             ):
                 raise ValueError(
@@ -893,7 +981,7 @@ class Waterways:
         for ident in ways:
             nodes = self.ways[ident].nodes
             for index, node in enumerate(nodes):
-                point = self.nodes[node]
+                point = self.drainage_nodes[node]
                 if point not in point_hits:
                     continue
                 ways_with_saved_points[point].add(ident)
@@ -969,7 +1057,9 @@ class Waterways:
                 for ident, neighbor, leaves in branches:
                     arm = ident, node, neighbor, leaves
                     branch_side = (
-                        0 if arm in along_boundary_arms else side(self.nodes[neighbor])
+                        0
+                        if arm in along_boundary_arms
+                        else side(self.drainage_nodes[neighbor])
                     )
                     if leaves:
                         outgoing[neighbor] = branch_side
@@ -1092,7 +1182,10 @@ class Waterways:
             for index, (upstream, downstream_node) in enumerate(
                 pairwise(self.ways[way].nodes)
             ):
-                start, end = self.nodes[upstream], self.nodes[downstream_node]
+                start, end = (
+                    self.drainage_nodes[upstream],
+                    self.drainage_nodes[downstream_node],
+                )
                 for first, last in _shared_segment_ends(start, end, shared_line):
                     entry = upstream if first == start else (way, index, first)
                     exit = downstream_node if last == end else (way, index, last)
@@ -1112,7 +1205,10 @@ class Waterways:
         # as an arrival. B → C is already stored in downstream.
         for way in ways:
             for upstream, downstream_node in pairwise(self.ways[way].nodes):
-                start, end = self.nodes[upstream], self.nodes[downstream_node]
+                start, end = (
+                    self.drainage_nodes[upstream],
+                    self.drainage_nodes[downstream_node],
+                )
                 if start == end:
                     continue
                 if (
@@ -1163,6 +1259,7 @@ class Waterways:
                 )
             seen = set()
             for ident in map(str, ways):
+                self._require_signed_stream(ident)
                 if ident not in self.river_and_stream_ids or ident in self.incomplete:
                     raise ValueError(
                         f'selected river or stream {ident} is missing or incomplete'
@@ -1197,7 +1294,7 @@ class Waterways:
             if node in seen:
                 continue
             seen.add(node)
-            values = basins.basin_ids_at_point(self.nodes[node])
+            values = basins.basin_ids_at_point(self.drainage_nodes[node])
             if values:
                 group = basins.group_for_basin_ids(values)
                 if group >= 0:
@@ -1209,10 +1306,7 @@ class Waterways:
             # group, stop there instead of looking for a different basin.
             for parent in sorted(self.upstream[node]):
                 for ident, start, end in self.edge_sources[parent, node]:
-                    way = self.ways[ident]
-                    line = LineString(
-                        [self.nodes[n] for n in way.nodes[start : end + 1]]
-                    )
+                    line = self.way_line(ident, start, end)
                     group, point = basins.river_exit_group_and_point(line)
                     if group >= 0:
                         roots[group].add(node)
@@ -1259,9 +1353,9 @@ class Waterways:
         known = set().union(*reaches.values()) if reaches else set()
         supported = set().union(*roots.values()) if roots else set()
         unresolved = {node: node for node in self.topology_nodes - known}
-        # A way with missing coordinates may hide a route from a junction.
+        # A missing or wrapped way may hide a route from a junction.
         # Start the same backward search at the junction where it connects.
-        for ident in self.incomplete:
+        for ident in self._unroutable:
             unresolved.update(
                 (node, node)
                 for node in self.ways[ident].nodes

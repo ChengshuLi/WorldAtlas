@@ -138,6 +138,8 @@ Touching or following a meridian is fine. If an individual source or the retaine
 
 For drainage, both the terrain edges retained by `output_bounds` and the finished route must fit the signed grid (−180° to +180°). The importer checks each edge before finding joins because a full projected grid cell can extend beyond the requested crop. A divide ending at +180° can meet a line recorded at −180° at the same latitude. A disconnected crop at the opposite edge cannot force the choice of sign. A published line can cross the date line beyond the selected join, including when it only locates a divide endpoint.
 
+OSM stream segments that meet on the date line share one sign for each shared node. A river ending there from 179° uses +180°, even if the source says −180°. A river that continues across the date line cannot supply a route on the signed drainage grid. Distant crossings outside the analysis and its drainage connections do not block the import. Selecting a published OSM line as a boundary still uses its original coordinates.
+
 ## Code and tests
 
 | File | Responsibility |

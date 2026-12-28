@@ -114,6 +114,15 @@ class SourceGeometryTests(unittest.TestCase):
             with self.subTest(point=point), self.assertRaisesRegex(ValueError, message):
                 sources.resolve_recipe_point(point, lines)
 
+    def test_a_published_osm_way_can_cross_the_date_line_outside_drainage(self):
+        path = self.root / 'stream.osm'
+        path.write_text(
+            '<osm version="0.6"><node id="1" lon="179" lat="0"/>'
+            '<node id="2" lon="-179" lat="1"/><way id="10">'
+            '<nd ref="1"/><nd ref="2"/><tag k="waterway" v="stream"/></way></osm>')
+        line = read_line(Sources({'provider': path}), {'source': 'provider', 'way': 10})
+        self.assertEqual(list(line.coords), [(179., 0.), (-179., 1.)])
+
     def test_network_reads_the_selected_pbf_or_xml_member_of_an_archive(self):
         archive = self.root / 'provider.zip'
         pbf = self.root / 'way.osm.pbf'

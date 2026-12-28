@@ -155,6 +155,40 @@ class LongitudePath:
         self.offsets = offsets.cumsum()
 
 
+def shifts_on_grid(
+    paths: Sequence[LongitudePath], origin: LongitudeOrigin
+) -> list[NDArray[np.int64]] | None:
+    """Find whole turns that preserve every path on a specific grid.
+
+    Args:
+        paths: Source longitudes and the turns along each path.
+        origin: Western grid edge in degrees.
+
+    Returns:
+        One array of shifts per path, or None if the grid would split a path
+        or separate a shared meridian.
+    """
+    # Test the two equivalent copies of a grid edge. Use the same copy
+    # for all paths so that a shared meridian stays shared.
+    for edge in (origin, origin + 360):
+        result = []
+        for path in paths:
+            x = path.x
+            # Decide membership before shifting. A longitude just west
+            # of Greenwich can round to 360 without touching Greenwich.
+            shifts = np.zeros(len(x), dtype=np.int64)
+            shifts[x < origin] = 360
+            shifts[x > origin + 360] = -360
+            shifts[x == origin] = edge - origin
+            shifts[x == origin + 360] = edge - origin - 360
+            if not np.array_equal(shifts - shifts[0], path.offsets):
+                break
+            result.append(shifts)
+        else:
+            return result
+    return None
+
+
 def align_longitudes(
     paths: Sequence[LongitudePath],
 ) -> tuple[LongitudeOrigin, list[NDArray[np.int64]]]:
@@ -170,25 +204,10 @@ def align_longitudes(
     Raises:
         ValueError: Neither supported grid keeps every path continuous.
     """
-    # Test the two equivalent copies of a grid edge. Use the same copy
-    # for all paths so that a shared meridian stays shared.
     for origin in (-180, 0):
-        for edge in (origin, origin + 360):
-            result = []
-            for path in paths:
-                x = path.x
-                # Decide membership before shifting. A longitude just west
-                # of Greenwich can round to 360 without touching Greenwich.
-                shifts = np.zeros(len(x), dtype=np.int64)
-                shifts[x < origin] = 360
-                shifts[x > origin + 360] = -360
-                shifts[x == origin] = edge - origin
-                shifts[x == origin + 360] = edge - origin - 360
-                if not np.array_equal(shifts - shifts[0], path.offsets):
-                    break
-                result.append(shifts)
-            else:
-                return origin, result
+        shifts = shifts_on_grid(paths, origin)
+        if shifts is not None:
+            return origin, shifts
     raise ValueError('a date-line boundary cannot also cross Greenwich')
 
 

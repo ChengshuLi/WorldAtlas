@@ -646,9 +646,8 @@ class Sources:
         if 'way' in part:  # An OsmWayLine selects one OSM way.
             # A recipe can draw the boundary along a coastline, so keep ways
             # with any tag for this lookup.
-            points = list(
-                self.read_osm_network([part['source']]).way_line(part['way']).coords
-            )
+            network = self.read_osm_network([part['source']])
+            points = [network.nodes[n] for n in network.way_node_ids(part['way'])]
         elif 'relation' in part:  # An OsmRiverLine joins selected relation members.
             points = self.join_river_relation_ways(part)
         elif 'geojson_feature' in part:  # A GeoJSONLine selects a feature by position.
