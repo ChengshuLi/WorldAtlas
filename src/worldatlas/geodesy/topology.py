@@ -1,7 +1,6 @@
 """Represent continuous WGS84 paths for planar topology operations."""
 
 from collections.abc import Iterator, Sequence
-from fractions import Fraction
 from itertools import pairwise
 from typing import NamedTuple, cast
 
@@ -282,7 +281,7 @@ def _ordered_paths(
     col = 1 - row
     index = axes[row]
     rows = list(index)
-    columns: list[set[Fraction]] = [set() for _ in rows]
+    by_row: list[set[ExactPoint]] = [set() for _ in rows]
     traces = []
     # Between consecutive rows two straight edges cross iff their order
     # reverses. Equal positions retain touches and shared segments.
@@ -293,27 +292,20 @@ def _ordered_paths(
             step = 1 if first < last else -1
             for i in range(first + step, last, step):
                 t = (rows[i] - a[row]) / (b[row] - a[row])
-                trace.append((a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])))
+                value = a[col] + t * (b[col] - a[col])
+                trace.append((rows[i], value) if row == 0 else (value, rows[i]))
             trace.append(b)
-        for p in trace:
-            columns[index[p[row]]].add(p[col])
+        for point in trace:
+            by_row[index[point[row]]].add(point)
         traces.append(trace)
-    ranks = [{x: j for j, x in enumerate(sorted(xs))} for xs in columns]
 
-    def label(p: ExactPoint) -> tuple[float, float]:
-        """Identify a vertex by row and rank along that row.
-
-        Args:
-            p: Exact working coordinates.
-
-        Returns:
-            Integer coordinates with the original axis order.
-        """
-        i = index[p[row]]
-        j = ranks[i][p[col]]
-        return (i, j) if row == 0 else (j, i)
-
+    # Each row has one fixed coordinate, so sorting its points ranks the other.
+    labels = {
+        point: (i, j) if row == 0 else (j, i)
+        for i, points in enumerate(by_row)
+        for j, point in enumerate(sorted(points))
+    }
     return Topology(
-        [np.array(list(map(label, trace))) for trace in traces],
-        {label(p): vertex for p, vertex in originals.items()},
+        [np.array([labels[p] for p in trace]) for trace in traces],
+        {labels[p]: vertex for p, vertex in originals.items()},
     )

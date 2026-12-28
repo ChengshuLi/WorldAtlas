@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Polygon
 
 from worldatlas.geodesy import wgs84
 from worldatlas.geodesy.topology import line_topology, topology_paths
@@ -66,6 +66,20 @@ class TopologyTests(unittest.TestCase):
                 line = LineString(topology_paths([points]).paths[0])
                 self.assertEqual(line.is_simple, end < x)
                 self.assertEqual(line_topology(points).is_simple, end < x)
+
+    def test_aligned_polygons_distinguish_a_gap_a_shared_edge_and_an_overlap(self):
+        # Shifting the eastern polygon by 180° rounds all three starts to 179.9°.
+        x = -0.1
+        west = np.array([[179.99, 0], [x, 0], [x, 1], [179.99, 1], [179.99, 0]])
+        for start in (np.nextafter(x, -1.), x, np.nextafter(x, 0.)):
+            east = np.array([
+                [start, 0], [-0.01, 0], [-0.01, 1], [start, 1], [start, 0]
+            ])
+            with self.subTest(start=start):
+                a, b = map(Polygon, topology_paths([west, east]).paths)
+                self.assertEqual(a.disjoint(b), start > x)
+                self.assertEqual(a.touches(b), start == x)
+                self.assertEqual(a.overlaps(b), start < x)
 
     def test_wide_path_ignores_repeated_positions_but_rejects_backtracking(self):
         path = [(50., 0.), (170., 0.), (-150., 0.), (-150., 0.), (-150., 2.)]
