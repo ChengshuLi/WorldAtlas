@@ -6,7 +6,6 @@ The output directory must not already exist.
 
 import json
 import shutil
-import sys
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
@@ -255,19 +254,6 @@ def run(
         'selection_notes': settings.get('selection_notes'),
         'configuration_sha256': configuration_sha256,
         'grid': vars(grid),
-        'runtime': {
-            'python': sys.version,
-            'pyarrow': pyarrow.__version__,
-            'gdal': gdal.VersionInfo('--version'),
-            'geos': '.'.join(
-                str(f())
-                for f in (
-                    ogr.GetGEOSVersionMajor,
-                    ogr.GetGEOSVersionMinor,
-                    ogr.GetGEOSVersionMicro,
-                )
-            ),
-        },
         'output_sha256': mask['sha256'],
     }
     report_path = output / 'report.json'

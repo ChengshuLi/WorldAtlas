@@ -7,10 +7,11 @@ from typing import TypedDict
 
 import numpy
 import pyarrow
+import pydantic
 import pyproj
 import scipy
 import shapely
-from osgeo import gdal, osr
+from osgeo import gdal, ogr, osr
 from pyproj import datadir
 
 from worldatlas.shared.files import FilePin, pin_file
@@ -29,9 +30,11 @@ class RuntimeIdentity(TypedDict):
     osmium: str
     boto3: str
     psycopg: str
+    pydantic: str
     shapely: str
     shapely_geos: str
     gdal: str
+    gdal_geos: str
     gdal_proj: str
     pyproj: str
     pyproj_proj: str
@@ -43,7 +46,7 @@ def runtime_identity() -> RuntimeIdentity:
 
     Returns:
         Library versions and file pins for Python and PyProj's PROJ database.
-        GDAL and PyProj can load different versions of PROJ.
+        GDAL can use different GEOS and PROJ versions from Shapely and PyProj.
     """
     return {
         "python": sys.version,
@@ -56,9 +59,14 @@ def runtime_identity() -> RuntimeIdentity:
         "osmium": version("osmium"),
         "boto3": version("boto3"),
         "psycopg": version("psycopg"),
+        "pydantic": pydantic.__version__,
         "shapely": shapely.__version__,
         "shapely_geos": shapely.geos_version_string,
         "gdal": gdal.VersionInfo("RELEASE_NAME"),
+        "gdal_geos": (
+            f"{ogr.GetGEOSVersionMajor()}.{ogr.GetGEOSVersionMinor()}."
+            f"{ogr.GetGEOSVersionMicro()}"
+        ),
         "gdal_proj": (
             f"{osr.GetPROJVersionMajor()}.{osr.GetPROJVersionMinor()}."
             f"{osr.GetPROJVersionMicro()}"

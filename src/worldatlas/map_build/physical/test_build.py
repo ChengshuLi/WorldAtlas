@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 from osgeo import gdal, ogr
 from worldatlas.shared import r2
 from worldatlas.shared.r2 import R2Client
+from worldatlas.shared.runtime import runtime_identity
 from worldatlas.map_build.execution import runtime
 from worldatlas.map_build.execution.code_archive import read_source, source_files
 from worldatlas.map_build.execution.runtime import RunFilePins
@@ -372,12 +373,17 @@ b.run(sys.argv[1], sys.argv[2])
             report = b.run(self.config, out, resume=True)
         self.assertEqual(report['status'], 'candidate-only')
         self.assertEqual(pin_file(shard_path), initial_shard)
+        self.assertNotIn('gdal', json.loads((out / 'land/report.json').read_bytes()))
+        shard = json.loads((shard_path.parent / 'report.json').read_bytes())
+        self.assertNotIn('runtime', shard)
+        self.assertTrue(shard['gdal_kernel']['gdal'])
         second_attempt, = set((out / 'attempts').iterdir()) - {first_attempt}
         archived = []
         for attempt in (first_attempt, second_attempt):
             archive = attempt / 'source-code.json.gz'
             producer = json.loads((attempt / 'producer.json').read_text())
             self.assertEqual(producer['source_archive'], pin_file(archive))
+            self.assertEqual(producer['runtime'], runtime_identity())
             archived.append(source_files(read_source(archive))[source_path])
         self.assertEqual(archived[1], archived[0] + marker)
 

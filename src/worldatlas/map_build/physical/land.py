@@ -100,7 +100,6 @@ class LandRasterReport(TypedDict):
     feature_counts: list[int]
     land_cells: int
     land_sha256: str
-    gdal: str
 
 
 def run(
@@ -180,7 +179,6 @@ def run(
         'feature_counts': feature_counts,
         'land_cells': land_cells,
         'land_sha256': files.pin(output / 'land.tif')['sha256'],
-        'gdal': gdal.VersionInfo('--version'),
     }
     write_json(output / 'report.json', report)
     return report

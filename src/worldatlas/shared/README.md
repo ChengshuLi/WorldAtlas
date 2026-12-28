@@ -14,9 +14,9 @@ A `FilePin` pairs a local file path with the SHA-256 checksum of its expected co
 
 ### Runtime identity
 
-Each operation calls [`runtime_identity()`](runtime.py) in its own process. The record includes Python and library versions, plus file pins for the Python executable and PyProj’s projection database. GDAL and PyProj can use different PROJ versions, so the record identifies both.
+Each operation calls [`runtime_identity()`](runtime.py) in its own process. The record includes Python and library versions, plus file pins for the Python executable and PyProj’s projection database. It records GDAL’s own GEOS and PROJ versions because they can differ from those used by Shapely and PyProj.
 
-The [map build](../map_build/execution/README.md#code-snapshots) saves this record in each attempt’s `producer.json`. The [boundary importer](../source_imports/boundaries/README.md) returns it in the command’s JSON report. The review cache uses the versions and file checksums. Moving identical files leaves that part of the cache key unchanged.
+The [map build](../map_build/execution/README.md#code-snapshots) saves this record in each attempt’s `producer.json`. The [boundary importer](../source_imports/boundaries/README.md) returns it in the command’s JSON report. The review cache uses file checksums and runtime versions. It ignores file paths and the versions of the storage clients Boto3 and Psycopg.
 
 ## Code and tests
 

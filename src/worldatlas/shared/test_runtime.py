@@ -4,6 +4,7 @@ import os
 import shutil
 import sys
 import unittest
+from importlib.metadata import version
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ class RuntimeIdentityTests(unittest.TestCase):
             identity = runtime_identity()
         self.assertEqual(identity.keys(), RuntimeIdentity.__required_keys__)
         self.assertEqual(identity["python"], sys.version)
+        self.assertEqual(identity["pydantic"], version("pydantic"))
         self.assertEqual(identity["executable"], pin_file(sys.executable))
         self.assertEqual(
             identity["proj_database"],
@@ -38,3 +40,14 @@ class RuntimeIdentityTests(unittest.TestCase):
             identity = runtime_identity()
         self.assertTrue(identity["gdal_proj"].startswith("8."))
         self.assertEqual(identity["pyproj_proj"], "9.6.0")
+
+    def test_gdal_and_shapely_report_their_own_geos_versions(self):
+        with (
+            patch("worldatlas.shared.runtime.ogr.GetGEOSVersionMajor", return_value=4),
+            patch("worldatlas.shared.runtime.ogr.GetGEOSVersionMinor", return_value=2),
+            patch("worldatlas.shared.runtime.ogr.GetGEOSVersionMicro", return_value=1),
+            patch("worldatlas.shared.runtime.shapely.geos_version_string", "3.14.1"),
+        ):
+            identity = runtime_identity()
+        self.assertEqual(identity["gdal_geos"], "4.2.1")
+        self.assertEqual(identity["shapely_geos"], "3.14.1")
