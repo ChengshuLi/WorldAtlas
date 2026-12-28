@@ -122,7 +122,7 @@ class DatabaseContractTests(unittest.TestCase):
                 return
             with (
                 self.assertRaises(psycopg.errors.CheckViolation) as error,
-                self.database.transaction(),
+                self.database.transaction(force_rollback=True),
             ):
                 self.database.execute(insert, (method, Jsonb(arguments)))
             self.assertEqual(error.exception.diag.constraint_name, "construction_arguments_valid")
@@ -155,11 +155,20 @@ class DatabaseContractTests(unittest.TestCase):
             self.check("assembled_boundary", dict(boundary, sections=[{"geodesic": connector}]), valid)
             self.check("geodesic_trace", dict(ARGUMENTS["geodesic_trace"], max_step_metres=step), valid)
 
+    def test_drainage_group_keys_cannot_collide_when_read_as_integers(self):
+        method = "assembled_boundary"
+        for field in ("groups", "waterway_groups"):
+            for key, valid in [("0", True), ("30", True), ("03", False), ("00", False)]:
+                drainage = dict(basins=["raw"], basin_attribute="ID", groups={"3": [40]})
+                drainage[field] = {"3": [20], key: [30]}
+                arguments = dict(ARGUMENTS[method], drainage={"local": drainage})
+                self.check(method, arguments, valid)
+
     def test_flow_requires_numeric_groups_on_both_sides(self):
         method = "assembled_boundary"
         for inside, outside, valid in [
             (0, [1], True), ("3", [0, 1], True), ("river", [1], False),
-            (-1, [1], False), (1, [-1], False), (1, [], False),
+            ("03", [1], False), (-1, [1], False), (1, [-1], False), (1, [], False),
         ]:
             flow = dict(terrain="local", point={"source": "raw", "node": 1},
                         inside_group=inside, outside_groups=outside)

@@ -35,8 +35,8 @@ class DivideSection(TypedDict, closed=True):
     reviewed_forks: NotRequired[list[int | NonEmptyText]]
 
 
-# JSON object keys are strings. Group references also accept integer IDs.
-GroupKey = Annotated[str, Field(pattern=r"^[0-9]+$")]
+# Require one spelling per group so "03" and "3" cannot overwrite each other.
+GroupKey = Annotated[str, Field(pattern=r"^(0|[1-9][0-9]*)$")]
 GroupId = NonNegativeInt | GroupKey
 
 
