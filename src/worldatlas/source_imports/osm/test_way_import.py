@@ -55,6 +55,7 @@ class DatabaseTests(unittest.TestCase):
             (1, 1, [(0, 0), (1, 1)]),
             (2, 1, [(0, 0), (0.4, 0.6), (2, 2)]),
             (3, 2, [(1, 1), (2, 2)]),
+            (4, 1, [(179, 0), (-179, 1)]),
         ):
             raw = source_fixture(way_id, start, points)
             ident = f"osm-test-{way_id}"
@@ -157,6 +158,14 @@ class DatabaseTests(unittest.TestCase):
         self.assertEqual(self.boundary()[0]["coordinates"], [[0, 0], [1, 1], [2, 2]])
         self.assertEqual(self.links(), [("osm-test-1",), ("osm-test-3",)])
         self.assertEqual(self.storage.get_object.call_count, 2)
+
+    def test_date_line_crossing_saves_one_line_without_a_synthetic_vertex(self):
+        self.recipe.update(way_source_ids=["osm-test-4"])
+        self.store(self.recipe)
+        self.assertEqual(self.build()["vertices"], 2)
+        self.assertEqual(self.boundary()[0], {
+            "type": "LineString", "coordinates": [[179, 0], [-179, 1]]
+        })
 
     def test_evidence_source_is_linked_without_downloading_it(self):
         self.recipe.update(evidence_source_ids=["osm-test-2"])

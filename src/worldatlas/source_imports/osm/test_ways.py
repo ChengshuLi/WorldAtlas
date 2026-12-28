@@ -85,7 +85,7 @@ class AssemblyTest(unittest.TestCase):
 
     def test_reject_closed_chain(self):
         self.way(11, [1, 2, 3, 1], [(1, 0, 0), (2, 1, 0), (3, 0, 1)])
-        with self.assertRaisesRegex(ValueError, 'one open, unbranched chain'):
+        with self.assertRaisesRegex(ValueError, 'open chain'):
             assemble(self.paths)
 
     def test_starts_with_the_lower_endpoint_id(self):
@@ -126,9 +126,34 @@ class AssemblyTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'distinct OSM endpoints share coordinates'):
             assemble(self.paths)
 
-    def test_reject_unsplit_longitude_discontinuity(self):
-        self.way(11, [1, 2], [(1, 179, 0), (2, -179, 1)])
-        with self.assertRaisesRegex(ValueError, 'antimeridian'):
+    def test_date_line_chain_keeps_source_vertices_in_endpoint_order(self):
+        # On a flat signed grid the first edge crosses the last one.
+        self.way(11, [2, 1], [(1, 179, 0), (2, -179, 2)])
+        self.way(12, [4, 3, 2], [(2, -179, 2), (3, -178, 0), (4, -177, 3)])
+        expected = [[179, 0], [-179, 2], [-178, 0], [-177, 3]]
+        for paths in (self.paths, self.paths[::-1]):
+            self.assertEqual(assemble(paths)['coordinates'], expected)
+
+    def test_reject_intersection_across_the_date_line(self):
+        self.way(11, [1, 2, 3, 4], [(1, 179, 0), (2, -179, 2), (3, -179.5, 0), (4, -179.5, 2)])
+        with self.assertRaisesRegex(ValueError, 'self-intersection'):
+            assemble(self.paths)
+
+    def test_date_line_endpoint_order_uses_original_node_ids(self):
+        self.way(11, [2, 1], [(1, 180, 0), (2, -179, 1)])
+        self.assertEqual(assemble(self.paths)['coordinates'], [[-180, 0], [-179, 1]])
+
+    def test_opposite_date_line_signs_do_not_hide_duplicate_or_closed_ways(self):
+        for refs, message in [([1, 4], 'duplicate adjacent'), ([1, 2, 3, 4], 'open chain')]:
+            with self.subTest(refs=refs):
+                self.paths.clear()
+                self.way(11, refs, [(1, 180, 0), (2, 179, 1), (3, -179, 1), (4, -180, 0)])
+                with self.assertRaisesRegex(ValueError, message):
+                    assemble(self.paths)
+
+    def test_reject_chain_crossing_both_greenwich_and_the_date_line(self):
+        self.way(11, [1, 2, 3, 4], [(1, -1, 0), (2, 1, 1), (3, 179, 2), (4, -179, 3)])
+        with self.assertRaisesRegex(ValueError, 'Greenwich'):
             assemble(self.paths)
 
 

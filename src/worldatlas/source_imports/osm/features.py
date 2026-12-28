@@ -53,7 +53,7 @@ def read_features(path: Path | str, selections: list[OsmSelection]) -> list[Feat
     so its coordinates become a MultiPolygon directly. Polygon relations also
     become MultiPolygons. Osmium determines which rings are holes from their
     geometry. A ring outside all other rings can become a separate polygon
-    even when its declared role is ``inner``. Use ``osm_way_chain`` for lines.
+    even when its declared role is ``inner``.
 
     Args:
         path: Verified local OSM extract.
@@ -163,9 +163,7 @@ def read_features(path: Path | str, selections: list[OsmSelection]) -> list[Feat
             for ring in polygon
             for a, b in pairwise(ring)
         ):
-            raise ValueError(
-                "OSM ring crosses the longitude seam; an explicit wrapped construction is needed"
-            )
+            raise ValueError("OSM polygon rings cannot cross the date line")
 
     return [
         {"feature_id": selection["feature_id"], "geometry": geometries[key]}

@@ -204,7 +204,7 @@ class OsmFeatureTests(unittest.TestCase):
             self.path.read_text().replace('lon="20"', 'lon="-179"').replace('lon="30"', 'lon="179"')
         )
         selection = dict(feature_id="closed", source_feature_id=40, object_type="way")
-        with self.assertRaisesRegex(ValueError, "crosses the longitude seam"):
+        with self.assertRaisesRegex(ValueError, "cannot cross the date line"):
             self.read(selection)
 
     def test_unrecognized_member_roles_fail(self):

@@ -8,8 +8,8 @@ Use the [common import command](../README.md#run-one-construction) to replay a s
 
 | Input | Output | Method |
 | --- | --- | --- |
-| OSM extract with nodes, ways or relations | Point or area | `selected_osm_features` |
-| Individual OSM way responses in JSON | One open line | `osm_way_chain` |
+| OSM extract with nodes, ways or relations | Point or area | [`selected_osm_features`](#points-and-polygons) |
+| Individual OSM way responses in JSON | One open line | [`osm_way_chain`](#boundary-lines) |
 | River relation members, a clipped way or a route joined to other sources | Boundary line | [`assembled_boundary`](../boundaries/README.md#construction-settings) |
 | Nominatim GeoJSON | Selected provider geometry | [`selected_vector_features`](../vector/README.md#vector-selections) |
 
@@ -17,7 +17,7 @@ Use the [common import command](../README.md#run-one-construction) to replay a s
 
 ### Points and polygons
 
-[`features.py`](features.py) contains `selected_osm_features`. It returns a `Point` for an OSM node and a `MultiPolygon` for a closed way or polygon relation. Use [`osm_way_chain`](#boundary-lines) for a `LineString`.
+[`features.py`](features.py) contains `selected_osm_features`. It returns a `Point` for an OSM node and a `MultiPolygon` for a closed way or polygon relation. The importer rejects rings that cross the date line because Osmium can misidentify holes before WorldAtlas receives the polygon.
 
 Supply the extract’s `source_id` and a list of `selections`. Each selection identifies an output `feature_id`, provider `source_feature_id`, and `object_type` (`node`, `way` or `relation`). Select each object at most once per recipe. The raw-file checksum pins the extract. Optional `expected_tags` verify provider tags.
 
@@ -34,7 +34,7 @@ Use `osm_way_chain` to join individual archived `/api/0.6/way/{id}/full.json` re
 }
 ```
 
-The order of `way_source_ids` has no effect. [`ways.py`](ways.py) checks that joins identify the same OSM nodes, then uses Shapely to merge the ways into one open, continuous, unbranched line. The output starts at the endpoint with the lower OSM node ID. The importer rejects self-intersections and segments that cross the antimeridian.
+The order of `way_source_ids` has no effect. [`ways.py`](ways.py) checks that joins identify the same OSM nodes, then uses Shapely to merge the ways into one open, continuous, unbranched line. The output starts at the endpoint with the lower OSM node ID. The importer checks for self-intersections on a continuous longitude grid. Both `osm_way_chain` and `assembled_boundary` support [date-line crossings](../boundaries/README.md#crossing-the-date-line).
 
 The import result reports the saved feature ID and vertex count.
 

@@ -4,11 +4,12 @@ from collections.abc import Iterable
 from itertools import pairwise
 from pathlib import Path
 
-from shapely import line_merge
+from shapely import get_coordinates, line_merge
 from shapely.geometry import MultiLineString
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.longitude import edge_longitude_offset
+from worldatlas.geodesy.longitude import dateline_point_key
+from worldatlas.geodesy.topology import line_topology
 from worldatlas.shared.files import read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
@@ -86,7 +87,7 @@ def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
             coordinates = [nodes[node] for node in node_ids]
         except KeyError as error:
             raise ValueError('missing node in selected OSM way') from error
-        if any(a == b for a, b in pairwise(coordinates)):
+        if any(a == b for a, b in pairwise(map(dateline_point_key, coordinates))):
             raise ValueError('duplicate adjacent coordinates')
         parts.append(coordinates)
     # Shapely joins equal coordinates. Require each endpoint to identify one OSM node.
@@ -97,16 +98,20 @@ def assemble(paths: Iterable[Path]) -> GeoJSONLineString:
     if len(endpoint_ids) != len(endpoints):
         raise ValueError('distinct OSM endpoints share coordinates')
     line = line_merge(MultiLineString(parts))
-    if line.geom_type != 'LineString' or line.is_closed:
+    if line.geom_type != 'LineString':
         raise ValueError('ways must form one open, unbranched chain')
-    if not line.is_simple:
+
+    # Merge by the original node coordinates, then check the whole path
+    # on one continuous longitude grid before saving signed coordinates.
+    coords = get_coordinates(line)
+    if endpoint_ids[tuple(coords[0])] > endpoint_ids[tuple(coords[-1])]:
+        coords = coords[::-1]
+    path = line_topology(coords)
+    if path.is_closed:
+        raise ValueError('ways must form an open chain')
+    if not path.is_simple:
         raise ValueError('assembled boundary has a self-intersection')
-    coords = list(line.coords)
-    if any(edge_longitude_offset(a[0], b[0]) for a, b in pairwise(coords)):
-        raise ValueError('antimeridian-crossing boundaries require a split source line')
-    if endpoint_ids[coords[0]] > endpoint_ids[coords[-1]]:
-        coords.reverse()
-    return {'type': 'LineString', 'coordinates': [list(point) for point in coords]}
+    return {'type': 'LineString', 'coordinates': path.vertices.tolist()}
 
 
 def osm_way_chain(
