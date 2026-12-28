@@ -8,30 +8,22 @@ from worldatlas.map_build.core.component_grid import ComponentGrid, match_compon
 from worldatlas.map_build.core.tiles import expand_index_ranges
 from worldatlas.map_build.execution.control import check_cancelled
 
+_RUNS_PER_BLOCK = 100_000
 
-def iter_component_run_blocks(
-    components: ComponentGrid,
-    runs_per_batch: int = 100000,
-) -> Iterator[tuple[int, np.ndarray]]:
-    """Read batches from the component grid's open array.
+
+def _iter_run_blocks(components: ComponentGrid) -> Iterator[tuple[int, np.ndarray]]:
+    """Read blocks from the component grid's open array.
 
     Args:
         components: Open component grid.
-        runs_per_batch: Maximum run count per batch.
 
     Yields:
         (first run index, runs). The N-by-3 uint32 array is a view with
         columns (start column, exclusive end column, component ID).
-
-    Raises:
-        ValueError: The batch size is nonpositive.
     """
-    if runs_per_batch < 1:
-        raise ValueError("component run batch size must be positive")
-    for first_run_index in range(0, len(components.runs), runs_per_batch):
+    for start in range(0, len(components.runs), _RUNS_PER_BLOCK):
         check_cancelled()
-        end_run_index = first_run_index + runs_per_batch
-        yield first_run_index, components.runs[first_run_index:end_run_index]
+        yield start, components.runs[start : start + _RUNS_PER_BLOCK]
 
 
 def component_bounds(
@@ -56,7 +48,7 @@ def component_bounds(
     left = np.full(len(component_ids), grid_width, np.int64)
     right = np.zeros(len(component_ids), np.int64)
     last_run_indices = np.zeros(len(component_ids), np.int64)
-    for first_run_index, run_block in iter_component_run_blocks(components):
+    for first_run_index, run_block in _iter_run_blocks(components):
         if np.any(run_block[:, 0] >= run_block[:, 1]) or np.any(
             run_block[:, 1] > grid_width
         ):
@@ -95,7 +87,7 @@ def iter_component_query_runs(
         column and position in `component_ids` per query.
     """
     columns_per_query = 1024
-    for first_run_index, run_block in iter_component_run_blocks(components):
+    for first_run_index, run_block in _iter_run_blocks(components):
         selected_run_indices, component_positions = match_component_runs(
             run_block[:, 2], component_ids
         )

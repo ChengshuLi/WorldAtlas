@@ -16,11 +16,11 @@ from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import open_grid, write_row_index
 from worldatlas.map_build.execution.control import cancellation_context
+from worldatlas.map_build.land import component_runs
 from worldatlas.map_build.land.assignments import assign_components
 from worldatlas.map_build.land.component_runs import (
     component_bounds,
     iter_component_query_runs,
-    iter_component_run_blocks,
 )
 from worldatlas.map_build.land.reference_index import build_reference_index
 
@@ -198,10 +198,7 @@ class ComponentRunTests(unittest.TestCase):
             open_component_run_fixture(
                 Path(temp), Grid(width, 6, 360 / width), 3, [0, 2, 2, 3], runs
             ) as components,
-            patch(
-                "worldatlas.map_build.land.component_runs.iter_component_run_blocks",
-                side_effect=lambda grid: iter_component_run_blocks(grid, 1),
-            ),
+            patch.object(component_runs, "_RUNS_PER_BLOCK", 1),
         ):
             first, last = iter_component_query_runs(components, np.array([4, 8]))
         rows, starts, ends, positions = first
@@ -213,11 +210,18 @@ class ComponentRunTests(unittest.TestCase):
         self.assertEqual([a.tolist() for a in last], [[5], [2], [6], [0]])
 
     def test_bounds_include_first_and_last_runs_across_batches(self):
-        runs=np.array([[8,9,3],[4,5,1],[19,20,3],[1,3,3],[4,7,1]])
-        with tempfile.TemporaryDirectory() as temp,open_component_run_fixture(Path(temp),Grid(36,18,10),2,[0,1,3,3,5],runs) as c:
-            with patch("worldatlas.map_build.land.component_runs.iter_component_run_blocks",side_effect=lambda grid: iter_component_run_blocks(grid,2)):
-                actual=component_bounds(c,np.array([1,3]))
-            self.assertEqual([v.tolist() for v in actual],[[4,1],[7,20],[3,2],[6,6],[4,8]])
+        runs = [(8, 9, 3), (4, 5, 1), (19, 20, 3), (1, 3, 3), (4, 7, 1)]
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            open_component_run_fixture(
+                Path(temp), Grid(36, 18, 10), 2, [0, 1, 3, 3, 5], runs
+            ) as components,
+            patch.object(component_runs, "_RUNS_PER_BLOCK", 2),
+        ):
+            actual = component_bounds(components, np.array([1, 3]))
+        self.assertEqual(
+            [v.tolist() for v in actual], [[4, 1], [7, 20], [3, 2], [6, 6], [4, 8]]
+        )
 
     def test_first_cells_require_valid_runs_and_find_each_requested_id(self):
         grid = Grid(4, 1, 90)
@@ -247,11 +251,9 @@ class ComponentRunTests(unittest.TestCase):
             open_component_run_fixture(
                 Path(temp), Grid(4, 1, 90), 0, [0, 3], runs
             ) as components,
+            patch.object(component_runs, "_RUNS_PER_BLOCK", 2),
         ):
-            with self.assertRaisesRegex(ValueError, "batch size must be positive"):
-                list(iter_component_run_blocks(components, runs_per_batch=0))
-
-            batches = list(iter_component_run_blocks(components, runs_per_batch=2))
+            batches = list(component_runs._iter_run_blocks(components))
             self.assertEqual(
                 [(offset, batch.tolist()) for offset, batch in batches],
                 [(0, runs[:2]), (2, runs[2:])],
@@ -261,7 +263,7 @@ class ComponentRunTests(unittest.TestCase):
             )
 
             with cancellation_context() as cancelled:
-                iterator = iter_component_run_blocks(components, runs_per_batch=2)
+                iterator = component_runs._iter_run_blocks(components)
                 next(iterator)
                 cancelled.set()
                 with self.assertRaisesRegex(InterruptedError, "cancelled"):
