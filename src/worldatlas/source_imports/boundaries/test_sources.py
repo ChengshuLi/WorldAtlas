@@ -11,7 +11,7 @@ import osmium
 from osgeo import ogr, osr
 from shapely.geometry import LineString, MultiPolygon, Point, box, mapping
 
-from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
 from worldatlas.source_imports.boundaries.sources import (
     SourceLine,
     Sources,
@@ -89,7 +89,7 @@ class SourceGeometryTests(unittest.TestCase):
             {'type': 'Feature', 'properties': {}, 'geometry': geometry}
             for geometry in geometries
         ]}))
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={
                 'ridge': {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0},
@@ -172,7 +172,7 @@ class SourceGeometryTests(unittest.TestCase):
             'coordinates': [[1.5, -1], [1.5, 1]],
         }}]}))
 
-        geometry, report = construct_boundary(
+        geometry, report = calculate_boundary(
             {'provider': archive, 'river': other},
             line_selections={
                 'ridge': {
@@ -253,7 +253,7 @@ class SourceGeometryTests(unittest.TestCase):
         path.write_text(json.dumps({'type': 'Polygon', 'coordinates': [
             [[0, 0], [1, 0], [2, 0], [2, 2], [1, 2], [0, 2], [0, 0]]
         ]}))
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={'rim': {
                 'source': 'provider', 'id_field': '@fid',
@@ -286,7 +286,7 @@ class SourceGeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'expected valid geometry'):
             read_line(Sources({'provider': path}), lines['polygon'])
         lines['polygon']['arc_vertices'] = (0, 2)
-        geometry, report = construct_boundary(
+        geometry, report = calculate_boundary(
             {'provider': path},
             line_selections=lines,
             sections=[{'line': 'entry'}, {'line': 'polygon'}, {'line': 'exit'}],
@@ -374,7 +374,7 @@ class SourceGeometryTests(unittest.TestCase):
         ])))
         def boundary(a, b):
             selector = dict(source='data', id_field='key', basin_groups=[[a], [b]])
-            return construct_boundary(
+            return calculate_boundary(
                 {'data': path}, line_selections={'edge': selector},
                 sections=[{'line': 'edge'}], joins=[],
                 start=dict(line='edge', vertex=0), end=dict(line='edge', vertex=1)
@@ -435,7 +435,7 @@ class SourceGeometryTests(unittest.TestCase):
             'worldatlas.source_imports.boundaries.sources.read_provider_geometries',
             wraps=read_provider_geometries,
         ) as read:
-            geometry, report = construct_boundary(
+            geometry, report = calculate_boundary(
                 {'provider': path},
                 line_selections={
                     'edge': {'source': 'provider', 'id_field': 'id',
@@ -489,7 +489,7 @@ class SourceGeometryTests(unittest.TestCase):
         ]}))
         selection = {'source': 'provider', 'id_field': '@fid', 'source_feature_id': 0,
                      'part': 1, 'interior_ring': 1}
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             {'provider': path},
             line_selections={'shore': selection},
             sections=[{'line': 'shore', 'arc_through': (4., 3.)}],

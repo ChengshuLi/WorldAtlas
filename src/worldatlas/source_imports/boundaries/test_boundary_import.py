@@ -27,9 +27,9 @@ from worldatlas.map_build.core.rle import complete_row
 from worldatlas.map_build.division.areas import divide_area
 from worldatlas.shared.files import compact_json_bytes, sha256_file
 from worldatlas.source_assets.test_support import insert_source
-from worldatlas.source_imports.boundaries.build_boundary import (
-    construct_boundary,
-    section_breaks,
+from worldatlas.source_imports.boundaries.boundary_import import (
+    calculate_boundary,
+    make_section_breaks,
 )
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.source_imports.watersheds.terrain import ElevationCrop
@@ -128,7 +128,7 @@ def build_connector(points, step):
         recipe = {'lines': {}}
         vertices = reference_vertices(files, recipe, points)
         connector = {'start': vertices[0], 'end': vertices[1], 'max_step_m': step}
-        return construct_boundary(
+        return calculate_boundary(
             files, line_selections=recipe['lines'], sections=[{'geodesic': connector}],
             joins=[], start=vertices[-2], end=vertices[-1],
         )
@@ -144,7 +144,7 @@ def build_fixture(recipe, files):
     Returns:
         Constructed boundary and its calculation report.
     """
-    return construct_boundary(
+    return calculate_boundary(
         files, line_selections=recipe['lines'], sections=recipe['sections'],
         joins=recipe['joins'], start=recipe['start'], end=recipe['end'],
         terrains=recipe.get('terrains'), drainage=recipe.get('drainage'),
@@ -158,7 +158,7 @@ class ConstructionTests(unittest.TestCase):
         geometry = dict(type='LineString', coordinates=[
             [179, 1], [-180, 2], [-179, 3], [-178, 3], [-177, 4],
         ])
-        breaks = section_breaks(geometry, {'after_edges': [1, 2]}, {}, {})
+        breaks = make_section_breaks(geometry, {'after_edges': [1, 2]}, {}, {})
         self.assertEqual(breaks['after_edges'], [1, 2])
         self.assertEqual(set(breaks), {'after_edges', 'sha256'})
 
@@ -564,7 +564,7 @@ class ConstructionTests(unittest.TestCase):
             geometry, report = build_fixture(recipe, files)
             self.assertEqual(geometry['coordinates'][1:], [[-110.877, 1.5], [b, 2], [-100, 3]])
             self.assertEqual(report['joins'], [[b, 2]])
-            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [2])
+            self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [2])
             for end in (tip, contact):
                 g, _ = build_fixture(dict(single, end=end), files)
                 self.assertEqual(g['coordinates'][-1], [b, 2])
@@ -593,7 +593,7 @@ class ConstructionTests(unittest.TestCase):
                             end=dict(line='bank', vertex=1), joins=[{'near': [x, 1]}],
                         )
                         with self.subTest(x=x, start=start, order=line[0]):
-                            geometry, report = construct_boundary({'data': path}, **recipe)
+                            geometry, report = calculate_boundary({'data': path}, **recipe)
                             walk = coast if start == coast[0] else coast[::-1]
                             cut = walk.index([x, 1])
                             self.assertEqual(report['joins'], [[x, 1]])
@@ -612,7 +612,7 @@ class ConstructionTests(unittest.TestCase):
                     {'geometry': {'type': 'LineString', 'coordinates': line}}
                     for line in lines
                 ]}))
-                geometry, report = construct_boundary(
+                geometry, report = calculate_boundary(
                     {'data': path}, line_selections={
                         name: dict(source='data', geojson_feature=i)
                         for i, name in enumerate(('a', 'b'))},
@@ -659,7 +659,7 @@ class ConstructionTests(unittest.TestCase):
             ):
                 path.write_text(json.dumps({'features': [{'geometry': {
                     'type': 'LineString', 'coordinates': points}} for points in (first, second)]}))
-                geometry, report = construct_boundary(
+                geometry, report = calculate_boundary(
                     {'data': path}, line_selections={
                         name: dict(source='data', geojson_feature=i)
                         for i, name in enumerate(('a', 'b'))},
@@ -668,7 +668,7 @@ class ConstructionTests(unittest.TestCase):
                 )
                 self.assertEqual(report['joins'], [join])
                 self.assertEqual(geometry['coordinates'][1], join)
-                self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1])
+                self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [1])
 
     def test_unused_vertices_cannot_invalidate_a_date_line_cut(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -689,7 +689,7 @@ class ConstructionTests(unittest.TestCase):
                 'type': 'LineString', 'coordinates': points}} for points in (
                     [[-60, 60], [60, 60]], [[-30, 5], [-30, 90]])]}))
             end = dict(line='guide', vertex=1)
-            geometry, report = construct_boundary(
+            geometry, report = calculate_boundary(
                 {'data': path}, line_selections={
                     name: dict(source='data', geojson_feature=i)
                     for i, name in enumerate(('guide', 'coast'))},
@@ -752,7 +752,7 @@ class ConstructionTests(unittest.TestCase):
                 tip = {'line': name, 'vertex': 0}
                 for start, end, expected in [(tip, contact, ridge), (contact, tip, ridge[::-1])]:
                     with self.subTest(name=name, start=start):
-                        geometry, _ = construct_boundary(
+                        geometry, _ = calculate_boundary(
                             {'ridges': path}, line_selections=lines,
                             sections=[{'line': name}], joins=[], start=start, end=end,
                         )
@@ -775,7 +775,7 @@ class ConstructionTests(unittest.TestCase):
             }} for coords in ([[179, 1], [179.5, 0]], [[-179.5, 0], [-179, 1]])]}))
             start = {'line': 'east', 'vertex': 1}
             end = {'line': 'west', 'vertex': 0}
-            geometry, report = construct_boundary(
+            geometry, report = calculate_boundary(
                 {'coasts': path},
                 line_selections={name: {'source': 'coasts', 'geojson_feature': n}
                                  for n, name in enumerate(('east', 'west'))},
@@ -787,7 +787,7 @@ class ConstructionTests(unittest.TestCase):
                 end={'line': 'west', 'vertex': 1},
             )
             self.assertEqual(report['joins'], [[179.5, 0], [-179.5, 0]])
-            self.assertEqual(section_breaks(geometry, report, {}, {})['after_edges'], [1, 2])
+            self.assertEqual(make_section_breaks(geometry, report, {}, {})['after_edges'], [1, 2])
             self.assertEqual(geometry, {'type': 'LineString', 'coordinates': [
                 [179, 1], [179.5, 0], [-179.5, 0], [-179, 1],
             ]})
@@ -805,7 +805,7 @@ class ConstructionTests(unittest.TestCase):
 
     def test_join_count_checked_before_opening_sources(self):
         with self.assertRaisesRegex(ValueError, 'one geographic join'):
-            construct_boundary(
+            calculate_boundary(
                 {}, line_selections={}, sections=[{'line': 'a'}, {'line': 'b'}],
                 joins=[], start={'line': 'a', 'vertex': 0}, end={'line': 'b', 'vertex': 1},
             )
@@ -1128,7 +1128,7 @@ class StorageTests(unittest.TestCase):
             "end": {"line": "front", "vertex": 2},
         }
         self.store()
-        with patch("worldatlas.source_imports.boundaries.build_boundary.calculate_watersheds") as terrain:
+        with patch("worldatlas.source_imports.boundaries.boundary_import.calculate_watersheds") as terrain:
             report = self.build()
         terrain.assert_not_called()
         self.assertEqual(report["terrain"], {})

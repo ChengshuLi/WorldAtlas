@@ -12,8 +12,8 @@ from pyproj import Transformer
 from shapely.geometry import LineString
 
 from worldatlas.source_imports.boundaries import contours
-from worldatlas.source_imports.boundaries.assembly import Join, Section, assemble_boundary_line
-from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.assembly import Join, ResolvedSection, trim_and_join
+from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 
@@ -136,7 +136,7 @@ class OceanTests(unittest.TestCase):
         self.write(rows)
         lines = {'surface': selector(0, 0, (-11., 0.)),
                  'deep': selector(100, 0, (-11., 0.))}
-        geom, report = construct_boundary(
+        geom, report = calculate_boundary(
             {'ocean': self.path}, line_selections=lines,
             sections=[{'line': 'surface'}, {'line': 'deep'}],
             start={'line': 'surface', 'vertex': 0},
@@ -183,7 +183,7 @@ class OceanTests(unittest.TestCase):
                 first = {'line': 'front', 'vertex': 0}
                 last = {'line': 'front', 'vertex': len(source.coords) - 1}
                 for start, end in [(first, last), (last, first)]:
-                    geom, _ = construct_boundary(
+                    geom, _ = calculate_boundary(
                         files, line_selections=lines, sections=[{'line': 'front'}],
                         joins=[], start=start, end=end,
                     )
@@ -208,7 +208,7 @@ class OceanTests(unittest.TestCase):
         first = {'intersection': ['east', 'front'], 'near': [179., 0.]}
         last = {'intersection': ['front', 'west'], 'near': [-179., 0.]}
         def crossing(start, end):
-            geom, _ = construct_boundary(
+            geom, _ = calculate_boundary(
                 {'ocean': self.path, 'ridges': path}, line_selections=lines,
                 sections=[{'line': 'front'}], joins=[], start=start, end=end,
             )
@@ -220,7 +220,7 @@ class OceanTests(unittest.TestCase):
         self.assertEqual(crossing(last, first), front[::-1])
 
         # The same ridge can continue the boundary beyond the intersection.
-        geom, _ = construct_boundary(
+        geom, _ = calculate_boundary(
             {'ocean': self.path, 'ridges': path}, line_selections=lines,
             sections=[{'line': 'front'}, {'line': 'west'}],
             joins=[{'near': [-179., 0.]}], start=first, end={'line': 'west', 'vertex': 1},
@@ -235,15 +235,15 @@ class OceanTests(unittest.TestCase):
             ([(180, 0), (180, 1), (180, 2)], seam),
             (east, east),
         ]:
-            result = assemble_boundary_line(
-                [Section(LineString(points))], [], Join(points[0]), Join(points[-1]),
+            result = trim_and_join(
+                [ResolvedSection(LineString(points))], [Join(points[0]), Join(points[-1])],
             ).geometry
             self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, expected))})
 
     def test_crossing_keeps_each_source_vertex_on_the_dateline_once(self):
         points = [(181, 0), (180, 1), (180, 2), (179, 3)]
-        result = assemble_boundary_line(
-            [Section(LineString(points))], [], Join(points[0]), Join(points[-1]),
+        result = trim_and_join(
+            [ResolvedSection(LineString(points))], [Join(points[0]), Join(points[-1])],
         ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [
             [-179, 0], [180, 1], [180, 2], [179, 3],
@@ -251,14 +251,14 @@ class OceanTests(unittest.TestCase):
 
     def test_multiple_crossings_retain_order_and_exact_contacts(self):
         line = LineString([(179, 0), (181, 2), (179, 4)])
-        result = assemble_boundary_line(
-            [Section(line)], [], Join((179, 0)), Join((179, 4)),
+        result = trim_and_join(
+            [ResolvedSection(line)], [Join((179, 0)), Join((179, 4))],
         ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [
             [179, 0], [-179, 2], [179, 4],
         ]})
-        result = assemble_boundary_line(
-            [Section(line)], [], Join((180, 1)), Join((181, 2)),
+        result = trim_and_join(
+            [ResolvedSection(line)], [Join((180, 1)), Join((181, 2))],
         ).geometry
         # Only the western span remains, so its endpoint belongs on the west.
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})

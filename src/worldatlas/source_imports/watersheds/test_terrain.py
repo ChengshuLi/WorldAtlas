@@ -10,7 +10,7 @@ from osgeo import gdal
 from pyproj import CRS
 from shapely.geometry import LineString
 
-from worldatlas.source_imports.boundaries.build_boundary import construct_boundary
+from worldatlas.source_imports.boundaries.boundary_import import calculate_boundary
 from worldatlas.source_imports.boundaries.sources import Sources
 from worldatlas.source_imports.watersheds import terrain
 from worldatlas.source_imports.watersheds.boundary import cell_containing_point
@@ -90,7 +90,7 @@ class TerrainTests(unittest.TestCase):
                 with self.subTest(code=code, hint=hint):
                     contour = dict(rasters=['dem'], bounds=[-179.9, 51.1, -176.1, 54.9],
                                    elevation_m=5., near=[hint, 53.])
-                    geometry, _ = construct_boundary(
+                    geometry, _ = calculate_boundary(
                         {'dem': dem}, line_selections={'rim': dict(contour=contour)},
                         sections=[dict(line='rim')], joins=[],
                         start=dict(line='rim', vertex=0), end=dict(line='rim', vertex=5),
@@ -119,7 +119,7 @@ class TerrainTests(unittest.TestCase):
         expected = Sources({'dem': reference}).read_source_lines({'level': other})['level']
         np.testing.assert_allclose(line.coords, np.array(expected.coords) + [177, 0],
                                    rtol=0, atol=1e-12)
-        geometry, _ = construct_boundary(
+        geometry, _ = calculate_boundary(
             files, line_selections={'level': recipe}, sections=[{'line': 'level'}],
             joins=[], start={'line': 'level', 'vertex': 0},
             end={'line': 'level', 'vertex': len(line.coords) - 1})

@@ -16,7 +16,7 @@ import psycopg
 
 from worldatlas.shared.database import connect_neon, neon_connection_url
 from worldatlas.shared.files import JSONValue
-from worldatlas.source_imports.boundaries.build_boundary import (
+from worldatlas.source_imports.boundaries.boundary_import import (
     BoundaryResult,
     assembled_boundary,
 )

@@ -11,7 +11,7 @@ import osmium
 from pyproj import Transformer
 from shapely.geometry import LineString, box
 
-from worldatlas.source_imports.boundaries.assembly import Section, section_join
+from worldatlas.source_imports.boundaries.assembly import ResolvedSection, select_intersection
 from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.calculation import _fork_exits, _ReviewedFork
@@ -134,7 +134,7 @@ class WaterwayTests(unittest.TestCase):
             (59.41791666666667, 54.70305555555556),
         )
         river = LineString([a, b])
-        q = section_join(Section(LineString([c, d])), Section(river), a).point
+        q = select_intersection(ResolvedSection(LineString([c, d])), ResolvedSection(river), a).point
         nodes = self.node(1, *a) + self.node(2, *b)
         network = Waterways([self.write("head.osm", nodes + self.way(10, [1, 2]))])
         for step in (1, -1):

@@ -28,7 +28,10 @@ from worldatlas.geodesy.topology import Topology, line_topology, topology_paths
 from worldatlas.shared.files import JSONValue, read_json
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_assets.archives import archive_member
-from worldatlas.source_imports.boundaries.assembly import Section, section_join
+from worldatlas.source_imports.boundaries.assembly import (
+    ResolvedSection,
+    select_intersection,
+)
 from worldatlas.source_imports.boundaries.contours import (
     OceanContourSettings,
     trace_elevation_contour,
@@ -540,8 +543,10 @@ class Sources:
         first, second = specification['intersection']
         # When a river meets a coastline twice, near tells us which
         # of the two meeting points the recipe intends to use.
-        return section_join(
-            Section(lines[first]), Section(lines[second]), specification['near']
+        return select_intersection(
+            ResolvedSection(lines[first]),
+            ResolvedSection(lines[second]),
+            specification['near'],
         ).point
 
     def read_source_lines(

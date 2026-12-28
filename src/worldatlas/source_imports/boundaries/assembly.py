@@ -62,7 +62,9 @@ class Join:
     positions: list[tuple[LineString, _LinePosition]] = field(default_factory=list)
 
 
-def section_join(first: Section, second: Section, near: Sequence[float]) -> Join:
+def select_intersection(
+    first: ResolvedSection, second: ResolvedSection, near: Sequence[float]
+) -> Join:
     """Choose a join between two independently resolved sections.
 
     Args:
@@ -96,7 +98,7 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
     return chosen
 
 
-def first_stream_contact(flow: Section, stream: Section) -> Join:
+def first_stream_contact(flow: ResolvedSection, stream: ResolvedSection) -> Join:
     """Select the first river contact in downhill order in either traversal direction.
 
     Args:
@@ -142,7 +144,7 @@ def _edge_position(
 
 
 @dataclass
-class Section:
+class ResolvedSection:
     """Keep a resolved path with its source name and optional ring hint."""
 
     path: LineString | Divide
@@ -211,7 +213,7 @@ class Section:
 
 
 def _candidate_edges(
-    section: Section, xy: np.ndarray, other: np.ndarray
+    section: ResolvedSection, xy: np.ndarray, other: np.ndarray
 ) -> tuple[np.ndarray, np.ndarray]:
     """Skip edges outside the other section's bounds before building a tree.
 
@@ -233,7 +235,7 @@ def _candidate_edges(
     return indices, line_edges(xy, indices)
 
 
-def _grid_contacts(first: Section, second: Section) -> Iterator[Join]:
+def _grid_contacts(first: ResolvedSection, second: ResolvedSection) -> Iterator[Join]:
     """Intersect original edges and retain both positions before rounding.
 
     Args:
@@ -268,7 +270,7 @@ type Vertex = tuple[float, ...]
 type SourceCuts = dict[frozenset[Vertex], set[Vertex]]
 
 
-class AssembledLine(NamedTuple):
+class JoinedLine(NamedTuple):
     """Return the finished geometry, followed source lines and join indices."""
 
     geometry: GeoJSONLineString
@@ -339,7 +341,7 @@ def _interior_indices(
 
 
 def _trim_line(
-    section: Section,
+    section: ResolvedSection,
     first: Join,
     last: Join,
 ) -> list[tuple[float, ...]]:
@@ -410,14 +412,12 @@ def _trim_line(
     return preserve_section_direction(signed, aligned)
 
 
-def assemble_boundary_line(
-    sections: Sequence[Section],
-    joins: Sequence[Join],
-    start: Join,
-    end: Join,
+def trim_and_join(
+    sections: Sequence[ResolvedSection],
+    cuts: Sequence[Join],
     *,
     for_drainage: bool = False,
-) -> AssembledLine:
+) -> JoinedLine:
     """Trim each section at its joins and put the pieces together.
 
     If the source line is A–B–C–D and the joins are B and C, keep B–C.
@@ -426,21 +426,19 @@ def assemble_boundary_line(
 
     Args:
         sections: Ordered source lines, connectors, or divide graphs.
-        joins: One resolved join for each consecutive pair of sections.
-        start: First endpoint before shifting to the working grid.
-        end: Last endpoint before shifting to the working grid.
+        cuts: Start, intermediate joins and end, in traversal order. Each
+            consecutive pair gives the two cuts for one section.
         for_drainage: Keep the route on the signed grid and retain the published
             stretches needed to check it against mapped rivers.
 
     Returns:
-        The WGS84 boundary, trimmed source lines and connector measurements.
+        The WGS84 line, join indices and source geometry for river checks.
 
     Raises:
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
-    ends = [start, *joins, end]
     parts: list[np.ndarray] = []
-    for selected, (first, last) in zip(sections, pairwise(ends), strict=True):
+    for selected, (first, last) in zip(sections, pairwise(cuts), strict=True):
         if isinstance(selected.path, LineString):
             parts.append(np.asarray(_trim_line(selected, first, last)))
         else:
@@ -468,7 +466,7 @@ def assemble_boundary_line(
         for i, section in enumerate(sections):
             if section.source is None:
                 continue
-            for join in ends[i : i + 2]:
+            for join in cuts[i : i + 2]:
                 for line_source, position in join.positions:
                     if line_source is section.path and position.fraction:
                         a, b = line_source.coords[position.vertex : position.vertex + 2]
@@ -486,4 +484,4 @@ def assemble_boundary_line(
     ):
         raise ValueError('assembled boundary is not a finite simple WGS84 line')
     geometry: GeoJSONLineString = {'type': 'LineString', 'coordinates': values.tolist()}
-    return AssembledLine(geometry, followed_sources, source_cuts, breaks)
+    return JoinedLine(geometry, followed_sources, source_cuts, breaks)

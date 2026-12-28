@@ -135,12 +135,12 @@ The importer saves one `LineString` with signed longitudes. Leave crossings such
 
 | File | Responsibility |
 | --- | --- |
-| [`build_boundary.py`](build_boundary.py) | Run the recipe, request any terrain sections, measure the joins and save the result. |
+| [`boundary_import.py`](boundary_import.py) | Run `assembled_boundary`, calculate the route from verified files and save it to Neon. |
 | [`recipe.py`](recipe.py) | Define section, endpoint and join choices. |
 | [`sources.py`](sources.py) | Resolve files, select published lines and locate source points. |
 | [`contours.py`](contours.py) | Trace elevation and ocean contours. |
 | [`proximity.py`](proximity.py) | Select the nearest arc or connected contour. |
-| [`assembly.py`](assembly.py) | Align longitudes, resolve intersections, trim and validate the finished line. |
+| [`assembly.py`](assembly.py) | Select intersections, align longitudes, trim the sections and validate the joined line. |
 | [`sections.py`](sections.py) | Define and fingerprint section measurements for review. |
 
 The [source-import tests](../README.md#code-and-tests) cover published routes, mixed and terrain-only recipes, connectors, date-line crossings, source selection and database writes.

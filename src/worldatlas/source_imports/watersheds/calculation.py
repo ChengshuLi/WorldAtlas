@@ -14,7 +14,7 @@ from shapely.geometry import LineString, Point, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_imports.boundaries.assembly import AssembledLine, Vertex
+from worldatlas.source_imports.boundaries.assembly import JoinedLine, Vertex
 from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
     FlowSettings,
@@ -213,7 +213,7 @@ class WatershedSections:
     networks: dict[Waterways, list[_ReviewedFork]] = field(default_factory=dict)
     terrain: dict[str, TerrainAnalysisReport] = field(default_factory=dict)
 
-    def check_crossings(self, assembled: AssembledLine) -> list[RiverCrossingReport]:
+    def check_crossings(self, assembled: JoinedLine) -> list[RiverCrossingReport]:
         """Check the finished boundary against each distinct drainage network.
 
         Args:
