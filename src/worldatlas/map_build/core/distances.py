@@ -18,11 +18,6 @@ from worldatlas.map_build.core.grid import Grid
 # spherical-bound calculations. This margin only widens the search.
 DISTANCE_BOUND_ROUNDING_METRES = 0.001
 
-# Near opposite points, a longer arc barely increases the straight-line gap.
-# Use 32 floating-point steps at the maximum chord length of 2 as a rounding
-# margin. This only keeps extra candidates for the WGS84 distance check.
-CHORD_BOUND_ROUNDING = 32 * math.ulp(2.0)
-
 
 @njit(cache=True)
 def wrapped_column_gap(

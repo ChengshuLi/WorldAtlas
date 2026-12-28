@@ -2,7 +2,7 @@
 import unittest
 import numpy as np
 from pyproj import Geod
-from worldatlas.geodesy.wgs84 import earth_centered_points, geodesic_distances
+from worldatlas.geodesy.wgs84 import ecef_points, geodesic_distances
 from worldatlas.map_build.water import shore_distance as shore
 
 
@@ -35,7 +35,7 @@ class SparseShoreTests(unittest.TestCase):
             ]
         )
         actual = shore.measure_nearest_shore_distances(
-            earth_centered_points(qlat, qlon), qlon, qlat, data, tree
+            ecef_points(qlat, qlon), qlon, qlat, data, tree
         )
         np.testing.assert_array_equal(actual, expected)
 
@@ -49,7 +49,7 @@ class SparseShoreTests(unittest.TestCase):
         (_, tree) = shore.build_owner_shore_indexes(data, [17])[17]
         # The northern shores have shorter chords but are 10 m farther
         # along the surface. The eastern shore must survive the fallback.
-        query = earth_centered_points([0.0], [0.0])
+        query = ecef_points([0.0], [0.0])
         self.assertEqual(tree.query(query, k=5001)[1][0, -1], 5000)
         expected = geodesic_distances([0.0], [0.0], [lon[-1]], [0.0])[0]
         actual = shore.measure_nearest_shore_distances(
@@ -94,11 +94,11 @@ class SparseShoreTests(unittest.TestCase):
             indexes[code] = (data, BoundedTree(tree))
         q = np.zeros(20)
         lower, best, upper = shore.bound_nearest_shore_distances(
-            q, q, earth_centered_points(q, q), owners, indexes
+            q, q, ecef_points(q, q), owners, indexes
         )
         self.assertEqual(len(checked), 2)
         chord = np.linalg.norm(
-            earth_centered_points(lat, lon)[0] - earth_centered_points(q, q)[0]
+            ecef_points(lat, lon)[0] - ecef_points(q, q)[0]
         )
         self.assertTrue(all(chord < limit < 400000 for limit in checked))
         self.assertTrue(np.all(lower[:, 2] > upper))

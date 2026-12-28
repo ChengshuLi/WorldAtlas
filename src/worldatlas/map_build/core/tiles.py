@@ -5,10 +5,11 @@ from typing import NamedTuple
 
 import numpy as np
 
+from worldatlas.geodesy.wgs84 import MAX_RADIUS
 from worldatlas.map_build.core.grid import Grid
 
 
-def tile_centers_and_angular_radii(
+def tile_centers_and_radii(
     grid: Grid,
     left: np.ndarray,
     right: np.ndarray,
@@ -25,17 +26,17 @@ def tile_centers_and_angular_radii(
         bottom: Exclusive end rows.
 
     Returns:
-        Centre latitudes and longitudes in degrees and angular bounds in radians.
+        Centre latitudes and longitudes in degrees and upper bounds on WGS84
+        surface distances in metres.
     """
     latitudes = grid.north - (top + bottom) * grid.step / 2
     longitudes = grid.west + (left + right) * grid.step / 2
-    # Follow a straight path in latitude and longitude to any cell centre.
-    # The widest longitude step along it occurs nearest the equator. Using
-    # that width for the whole diagonal bounds the shorter great-circle arc.
+    # Bound the path to any cell centre using the widest longitude step
+    # in the tile and the largest radius of curvature on WGS84.
     half_lat = (bottom - top - 1) * grid.step / 2
     half_lon = (right - left - 1) * grid.step / 2
     closest = np.maximum(0, np.abs(latitudes) - half_lat)
-    radii = np.hypot(
+    radii = MAX_RADIUS * np.hypot(
         np.deg2rad(half_lat), np.cos(np.deg2rad(closest)) * np.deg2rad(half_lon)
     )
     return latitudes, longitudes, radii

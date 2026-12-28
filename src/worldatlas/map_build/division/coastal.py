@@ -9,7 +9,7 @@ import numpy as np
 from numba import njit
 from numba.extending import register_jitable
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS, earth_centered_points
+from worldatlas.geodesy.wgs84 import MIN_RADIUS, ecef_points
 from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import OwnedShoreRuns
@@ -286,9 +286,7 @@ def coastal_rows(
         np.searchsorted(owners, shores.owner_entity_ids_by_run).astype(np.int32),
     )
     joined = _join_gaps(runs)
-    polar = earth_centered_points(
-        grid.latitude(np.arange(grid.height)), np.zeros(grid.height)
-    )
+    polar = ecef_points(grid.latitude(np.arange(grid.height)), np.zeros(grid.height))
     for rows in batched(scope.assignment_row_range, 256):
         check_cancelled()
         ends, codes = zip(

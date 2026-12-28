@@ -129,32 +129,15 @@ def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]
     return parts
 
 
-def unit_sphere(latitudes: ArrayLike, longitudes: ArrayLike) -> np.ndarray:
-    """Convert paired coordinates into Cartesian positions on a unit sphere.
-
-    Args:
-        latitudes: Latitudes in degrees.
-        longitudes: Matching longitudes in degrees.
-
-    Returns:
-        N-by-3 float array, one XYZ position per input point.
-    """
-    lat, lon = np.deg2rad(latitudes), np.deg2rad(longitudes)
-    cosine = np.cos(lat)
-    return np.column_stack((cosine * np.cos(lon), cosine * np.sin(lon), np.sin(lat)))
-
-
-def earth_centered_points(
-    latitudes: ArrayLike, longitudes: ArrayLike
-) -> NDArray[np.float64]:
-    """Convert WGS84 surface points to Earth-centred Cartesian metres.
+def ecef_points(latitudes: ArrayLike, longitudes: ArrayLike) -> NDArray[np.float64]:
+    """Convert WGS84 surface points to Earth-centred, Earth-fixed (ECEF) coordinates.
 
     Args:
         latitudes: N geodetic latitudes in degrees.
         longitudes: N matching longitudes in degrees.
 
     Returns:
-        An N-by-3 array of (x, y, z) positions at zero ellipsoidal height.
+        An N-by-3 array of (x, y, z) positions in metres at zero ellipsoidal height.
     """
     heights = np.zeros_like(latitudes, dtype=np.float64)
     return np.column_stack(_TO_ECEF.transform(longitudes, latitudes, heights))

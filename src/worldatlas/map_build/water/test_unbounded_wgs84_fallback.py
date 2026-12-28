@@ -1,15 +1,15 @@
 import unittest
 import numpy as np
 from scipy.spatial import cKDTree
-from worldatlas.geodesy.wgs84 import earth_centered_points
+from worldatlas.geodesy.wgs84 import ecef_points
 from worldatlas.geodesy.wgs84 import geodesic_distances
 from worldatlas.map_build.water import shore_distance as s
 
 
 def run(lat, lon, qlat, qlon):
     d = {"latitudes": np.asarray(lat, dtype=float), "longitudes": np.asarray(lon, dtype=float)}
-    t = cKDTree(earth_centered_points(d["latitudes"], d["longitudes"]))
-    p = earth_centered_points([qlat], [qlon])[0]
+    t = cKDTree(ecef_points(d["latitudes"], d["longitudes"]))
+    p = ecef_points([qlat], [qlon])[0]
 
     class Track:
         n = t.n
@@ -68,8 +68,8 @@ class Tests(unittest.TestCase):
         lat[16] = 0.0
         lon[16] = 8.983119323728861
         data = {"latitudes": lat, "longitudes": lon}
-        points = earth_centered_points(lat, lon)
-        point = earth_centered_points([0.0], [0.0])[0]
+        points = ecef_points(lat, lon)
+        point = ecef_points([0.0], [0.0])[0]
         chord = np.linalg.norm(points[0] - point)
         self.assertAlmostEqual(chord, np.linalg.norm(points[16] - point), delta=0.001)
 

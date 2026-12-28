@@ -114,11 +114,11 @@ class AssignmentTests(unittest.TestCase):
             expected[ident] = winner
         self.assertEqual(observed, expected)
 
-    def test_exact_distance_can_replace_the_candidate_from_the_sphere(self):
+    def test_closest_tile_center_can_have_a_more_distant_shore(self):
         grid = Grid(3600, 1800, 0.1)
         island_row, island_column = 900, 1800
-        # The eastern sample is closest on the sphere. The northern sample
-        # wins on WGS84 because a degree north is shorter near the equator.
+        # The eastern shore shares a tile with the island. The northern
+        # shore is closer by WGS84 distance despite lying in another tile.
         reference_rows = (
             (885, np.array([[1801, 1802, 101]], dtype=np.uint32)),
             (900, np.array([[1815, 1816, 205]], dtype=np.uint32)),

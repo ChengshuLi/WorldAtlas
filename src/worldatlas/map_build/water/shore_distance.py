@@ -17,7 +17,7 @@ from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
 from worldatlas.geodesy.wgs84 import (
     MAX_RADIUS,
-    earth_centered_points,
+    ecef_points,
     geodesic_distances,
 )
 from worldatlas.map_build.core.distances import DISTANCE_BOUND_ROUNDING_METRES
@@ -90,7 +90,7 @@ def build_owner_shore_indexes(
         ValueError: A participating entity has no shore cells.
     """
     rows, columns = np.indices((_TILE_ROWS, _TILE_COLUMNS))
-    centres = earth_centered_points(
+    centres = ecef_points(
         (rows.ravel() + 0.5) * _TILE_DEGREES - 90,
         (columns.ravel() + 0.5) * _TILE_DEGREES - 180,
     )
@@ -101,7 +101,7 @@ def build_owner_shore_indexes(
             raise ValueError(f"no shore cells for participating entity {entity_id}")
         latitudes = centers["latitudes"][owner_cells]
         longitudes = centers["longitudes"][owner_cells]
-        points = earth_centered_points(latitudes, longitudes)
+        points = ecef_points(latitudes, longitudes)
         occupied = np.zeros(len(centres), dtype=bool)
         occupied[_tile_ids(latitudes, longitudes)] = True
         distances, _ = cKDTree(centres[occupied]).query(centres)
@@ -342,7 +342,7 @@ def assign_points_to_nearest_shore(
     # Distance columns follow entity ID order, so argmin breaks exact ties.
     owner_entity_ids = sorted(indexes)
     entity_ids_by_column = np.asarray(owner_entity_ids, dtype=np.uint32)
-    points = earth_centered_points(latitudes, longitudes)
+    points = ecef_points(latitudes, longitudes)
     bounds = bound_nearest_shore_distances(
         latitudes,
         longitudes,

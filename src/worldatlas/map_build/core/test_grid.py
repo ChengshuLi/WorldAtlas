@@ -5,10 +5,11 @@ import unittest
 
 import numpy as np
 
+from worldatlas.geodesy.wgs84 import geodesic_distances
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
-    tile_centers_and_angular_radii,
+    tile_centers_and_radii,
 )
 
 
@@ -31,20 +32,13 @@ class GridTests(unittest.TestCase):
             [110, 145, 83, 96],
             [0, 360, 0, 180],
         ])
-        lat, lon, radius = tile_centers_and_angular_radii(grid, *boxes.T)
+        lat, lon, radius = tile_centers_and_radii(grid, *boxes.T)
         self.assertEqual(radius[0], 0)
         self.assertLess(radius[1], radius[3])
         for (left, right, top, bottom), y, x, bound in zip(boxes, lat, lon, radius):
             rows, cols = np.mgrid[top:bottom, left:right]
-            phi = np.deg2rad(grid.latitude(rows))
-            delta = np.deg2rad(grid.longitude(cols) - x)
-            origin = math.radians(y)
-            hav = (
-                np.sin((phi - origin) / 2) ** 2
-                + math.cos(origin) * np.cos(phi) * np.sin(delta / 2) ** 2
-            )
-            arc = 2 * np.arcsin(np.sqrt(hav))
-            self.assertLessEqual(arc.max(), bound + 1e-14)
+            distances = geodesic_distances(x, y, grid.longitude(cols), grid.latitude(rows))
+            self.assertLessEqual(distances.max(), bound)
 
     def test_grid_rejects_bad_origins_steps_and_dimensions(self):
         for change in (

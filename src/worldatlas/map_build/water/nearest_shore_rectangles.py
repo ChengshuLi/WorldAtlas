@@ -10,9 +10,9 @@ from typing import NamedTuple
 import numpy as np
 from numba import njit
 
-from worldatlas.geodesy.wgs84 import MAX_RADIUS, earth_centered_points
+from worldatlas.geodesy.wgs84 import ecef_points
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.tiles import tile_centers_and_angular_radii
+from worldatlas.map_build.core.tiles import tile_centers_and_radii
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.water import shore_distance
 from worldatlas.map_build.water.shore_distance import ShoreIndexes
@@ -132,19 +132,19 @@ class _ShoreSearch:
             proven, and a Boolean array marking rectangles beyond the band.
         """
         top, bottom, left, right = rectangles
-        latitudes, longitudes, angles = tile_centers_and_angular_radii(
+        latitudes, longitudes, radii = tile_centers_and_radii(
             self.grid,
             self.first_column + left,
             self.first_column + right,
             self.first_row + top,
             self.first_row + bottom,
         )
-        radii = MAX_RADIUS * angles + 0.01
+        radii += 0.01
 
         owners = np.zeros(len(top), dtype=np.uint32)
         band = self.band
         owner_ids = self.owner_entity_ids
-        points = earth_centered_points(latitudes, longitudes)
+        points = ecef_points(latitudes, longitudes)
         distances = shore_distance.bound_nearest_shore_distances(
             latitudes,
             longitudes,

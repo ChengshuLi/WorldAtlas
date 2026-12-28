@@ -1,4 +1,4 @@
-"""Use one spherical index to bound whole islands and search individual runs."""
+"""Use one ECEF index to bound whole islands and search individual runs."""
 
 from collections.abc import Iterator
 from itertools import chain
@@ -6,15 +6,14 @@ from itertools import chain
 import numpy as np
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
 
-from worldatlas.geodesy.wgs84 import MIN_RADIUS, geodesic_distances, unit_sphere
+from worldatlas.geodesy.wgs84 import MAX_RADIUS, ecef_points, geodesic_distances
 from worldatlas.map_build.core.distances import (
-    CHORD_BOUND_ROUNDING,
     DISTANCE_BOUND_ROUNDING_METRES,
     measure_run_pairs,
     wrapped_column_gap,
 )
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.tiles import tile_centers_and_angular_radii
+from worldatlas.map_build.core.tiles import tile_centers_and_radii
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.land.reference_index import ShoreReferenceIndex
 
@@ -40,14 +39,14 @@ class ShoreSearch:
         side = index.side
         left = col // side * side
         top = row // side * side
-        lat, lon, radius = tile_centers_and_angular_radii(
+        lat, lon, radius = tile_centers_and_radii(
             grid,
             left,
             np.minimum(left + side, grid.width),
             top,
             np.minimum(top + side, grid.height),
         )
-        self.tree = cKDTree(unit_sphere(lat, lon))
+        self.tree = cKDTree(ecef_points(lat, lon))
         self.tile_radius = float(radius.max())
         self.mixed = np.maximum.reduceat(
             runs[:, 3], index.offsets[:-1]
@@ -59,26 +58,21 @@ class ShoreSearch:
         """Find all tiles that could match or beat a measured distance.
 
         Args:
-            points: Query centres on the unit sphere.
-            radii: Angular radii of the queries in radians.
+            points: Query centres in ECEF metres.
+            radii: Query radii in metres.
             limits: Upper distance bounds in metres.
 
         Yields:
             Matching arrays of query and tile indices.
         """
-        # The triangle inequality covers both the query and the entire tile.
-        # A wide component across the date line can conservatively cover Earth.
-        angle = (
-            radii
-            + self.tile_radius
-            + (limits + DISTANCE_BOUND_ROUNDING_METRES) / MIN_RADIUS
-        )
-        chord = 2 * np.sin(np.minimum(np.pi, angle) / 2) + CHORD_BOUND_ROUNDING
+        # The straight line between centres cannot be longer than a path
+        # through the closest cells. Allow both radii to reach those cells.
+        reach = limits + radii + self.tile_radius + DISTANCE_BOUND_ROUNDING_METRES
         for first in range(0, len(points), 4096):
             check_cancelled()
             batch = slice(first, first + 4096)
             nearby = self.tree.query_ball_point(
-                points[batch], chord[batch], return_sorted=False
+                points[batch], reach[batch], return_sorted=False
             )
             counts = np.fromiter(map(len, nearby), np.intp)
             yield (
@@ -99,7 +93,7 @@ class ShoreSearch:
         Args:
             latitudes: Component rectangle centre latitudes in degrees.
             longitudes: Matching longitudes in degrees.
-            radii: Angular bounds for the rectangles in radians.
+            radii: Upper bounds on rectangle radii in metres.
             rows: First cell row of each component.
             columns: Matching first cell columns.
 
@@ -107,7 +101,7 @@ class ShoreSearch:
             Candidate owners, distance limits in metres, and a mask of
             components with possible competitors.
         """
-        centers = unit_sphere(latitudes, longitudes)
+        centers = ecef_points(latitudes, longitudes)
         _, nearest = self.tree.query(centers)
         owners = self.samples[nearest, 3].astype(np.uint32)
         limits = self._sample_distances(rows, columns, columns + 1, nearest)
@@ -134,12 +128,12 @@ class ShoreSearch:
     def _run_centers(
         self, rows: np.ndarray, left: np.ndarray, right: np.ndarray
     ) -> np.ndarray:
-        """Locate run midpoints on the unit sphere.
+        """Locate run midpoints in ECEF metres.
 
         Returns:
             One Cartesian point per run.
         """
-        return unit_sphere(
+        return ecef_points(
             self.grid.latitude(rows), self.grid.longitude((left + right - 1) * 0.5)
         )
 
@@ -176,7 +170,7 @@ class ShoreSearch:
             winners: Corresponding owner IDs, updated in place.
         """
         centers = self._run_centers(rows, left, right)
-        radii = (right - left - 1) * (np.deg2rad(self.grid.step) / 2)
+        radii = (right - left - 1) * (MAX_RADIUS * np.deg2rad(self.grid.step) / 2)
         for query, tiles in self._neighbors(centers, radii, limits[positions]):
             for first in range(0, len(tiles), 2048):
                 check_cancelled()

@@ -5,7 +5,7 @@ from collections.abc import Set
 import numpy as np
 
 from worldatlas.map_build.core.component_grid import ComponentGrid
-from worldatlas.map_build.core.tiles import tile_centers_and_angular_radii
+from worldatlas.map_build.core.tiles import tile_centers_and_radii
 from worldatlas.map_build.land.exact_search import ShoreSearch
 from worldatlas.map_build.land.reference_index import ShoreReferenceIndex
 from worldatlas.map_build.land.search_engine import (
@@ -34,7 +34,7 @@ def assign_components(
     left, right, rows, bottom, cols = component_bounds(components, ids)
     with shore_index.open_runs(components.grid) as runs:
         search = ShoreSearch(components.grid, shore_index, runs)
-        lat, lon, radius = tile_centers_and_angular_radii(
+        lat, lon, radius = tile_centers_and_radii(
             components.grid, left, right, rows, bottom
         )
         owners, limits, pending = search.initial_owners(lat, lon, radius, rows, cols)

@@ -12,7 +12,7 @@ Suppose a rule assigns an island to the closest mainland owner. A reference poin
 
 The search groups all reference shores into one tile index. It measures the WGS84 distance from the component’s first cell to a shore cell in a nearby tile. This gives an upper bound on the shortest distance. If all shores in the tiles that could match or beat that distance belong to one owner, that owner wins.
 
-When several owners remain, the search tightens the bound using runs of adjacent cells on the component. It then [measures the closest cell pairs](../core/distances.py) for the runs that can still win or tie. The search rounds its radius outward and allows an extra millimetre in the distance bounds to avoid discarding candidates.
+When several owners remain, the search tightens the bound using runs of adjacent cells on the component. It then [measures the closest cell pairs](../core/distances.py) for the runs that can still win or tie. The search adds one millimetre to the distance bounds so rounding cannot exclude a candidate.
 
 The [division engine’s distance and tie rules](../division/README.md#process-claims) determine the winner. One owner receives all eligible cells in the component, even when individual cells lie closer to another owner’s shore.
 
