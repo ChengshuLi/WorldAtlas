@@ -1,6 +1,5 @@
 """Fetch and rasterize one checkpointed inland-water shard."""
 
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
@@ -11,7 +10,7 @@ from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import TaskTiming
 from worldatlas.map_build.inputs.configuration import WaterSettings
 from worldatlas.map_build.physical import water
-from worldatlas.map_build.physical.sources import ShardMask
+from worldatlas.map_build.physical.sources import ShardMask, open_physical_cache
 from worldatlas.shared.files import FilePin
 from worldatlas.source_assets.cache import SourceCache
 from worldatlas.source_assets.pins import R2ObjectPin
@@ -131,16 +130,11 @@ def rasterize_water_shard_in_process(
         Verified shard result from this build attempt or a saved checkpoint.
     """
     checkpoints = Checkpoints(checkpoint_root, attempt_id)
-    with closing(
-        SourceCache(
-            cache_directory,
-            checksum=checkpoints.files.source_digest,
-            check_cancelled=check_cancelled,
-            pending_download_directory=pending_download_directory,
-            measure_download=lambda key: timing.measure(
-                'physical', f'download/{key}', timing_kind='download'
-            ),
-        )
+    with open_physical_cache(
+        cache_directory,
+        checkpoints.files,
+        timing,
+        pending_download_directory=pending_download_directory,
     ) as cache:
         return rasterize_water_shard(
             job,

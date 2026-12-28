@@ -38,7 +38,7 @@ from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
     LandMasks,
 )
-from worldatlas.map_build.physical.sources import ShardMask
+from worldatlas.map_build.physical.sources import ShardMask, open_physical_cache
 from worldatlas.map_build.physical.water_shards import (
     WaterShardJob,
     acquire_water_shard,
@@ -214,15 +214,8 @@ class PhysicalBuild:
         if shutil.disk_usage(self.output.parent).free < self.minimum_free_bytes:
             raise ValueError('free disk below pipeline reserve')
 
-        with closing(
-            SourceCache(
-                Path(self.configuration['source_directory']),
-                checksum=self.files.source_digest,
-                check_cancelled=control.check_cancelled,
-                measure_download=lambda key: self.timing.measure(
-                    'physical', f'download/{key}', timing_kind='download'
-                ),
-            )
+        with open_physical_cache(
+            Path(self.configuration['source_directory']), self.files, self.timing
         ) as cache:
             land_settings, coastline_sources = plan_land_inputs(
                 self.configuration['land_config'], cache

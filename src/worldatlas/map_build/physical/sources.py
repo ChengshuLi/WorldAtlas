@@ -1,6 +1,7 @@
 """Verify and open selected physical raster and vector inputs."""
 
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 from typing import Literal
 
@@ -10,9 +11,12 @@ import shapely as shp
 from osgeo import gdal, ogr, osr
 
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.runtime import RunFilePins
+from worldatlas.map_build.execution.timing import TaskTiming
 from worldatlas.map_build.inputs.configuration import LandLayer
 from worldatlas.shared.files import FilePin
+from worldatlas.source_assets.cache import SourceCache
 
 
 class ShardMask(FilePin):
@@ -20,6 +24,37 @@ class ShardMask(FilePin):
 
     status: Literal['candidate-only']
     report: FilePin
+
+
+def open_physical_cache(
+    directory: Path,
+    pins: RunFilePins,
+    timing: TaskTiming,
+    *,
+    pending_download_directory: Path | None = None,
+) -> closing[SourceCache]:
+    """Open a process-local cache for the physical build.
+
+    Args:
+        directory: Shared directory for verified source files.
+        pins: Checksum verifier for this build attempt.
+        timing: Recorder for physical source downloads.
+        pending_download_directory: Staging directory for parallel downloads.
+
+    Returns:
+        A context manager that closes the cache on exit.
+    """
+    return closing(
+        SourceCache(
+            directory,
+            checksum=pins.source_digest,
+            check_cancelled=check_cancelled,
+            pending_download_directory=pending_download_directory,
+            measure_download=lambda key: timing.measure(
+                'physical', f'download/{key}', timing_kind='download'
+            ),
+        )
+    )
 
 
 def checked_files(spec: LandLayer[FilePin], pins: RunFilePins) -> dict[str, str]:
