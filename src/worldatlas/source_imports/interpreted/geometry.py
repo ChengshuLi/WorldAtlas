@@ -2,9 +2,9 @@
 
 import time
 from itertools import pairwise
-from typing import TypedDict
 
 import numpy as np
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString, Point, Polygon, Position
 from worldatlas.geodesy.topology import line_topology

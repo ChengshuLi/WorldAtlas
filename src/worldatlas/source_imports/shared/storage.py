@@ -2,9 +2,10 @@
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import NotRequired
 
 from psycopg.types.json import Jsonb
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import validate_geometry
 from worldatlas.shared.files import JSONValue

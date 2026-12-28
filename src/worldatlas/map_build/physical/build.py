@@ -8,7 +8,9 @@ from collections.abc import Callable, Sequence
 from contextlib import closing, suppress
 from functools import partial
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
+
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.execution import control

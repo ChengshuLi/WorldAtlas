@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple
 
 import numpy as np
 
 # SciPy publishes the compiled tree without type information.
 from scipy.spatial import cKDTree  # pyright: ignore[reportAttributeAccessIssue]
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.wgs84 import (
     MAX_RADIUS,

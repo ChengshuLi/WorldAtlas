@@ -20,7 +20,6 @@ from typing import (
     Any,
     NotRequired,
     Required,
-    TypedDict,
     Union,
     cast,
     get_args,
@@ -32,7 +31,7 @@ from psycopg.sql import quote
 from pydantic import TypeAdapter
 from pydantic.json_schema import GenerateJsonSchema, JsonSchemaValue
 from pydantic_core.core_schema import DictSchema, TypedDictSchema
-from typing_extensions import TypeForm, is_typeddict
+from typing_extensions import TypedDict, TypeForm, is_typeddict
 
 from worldatlas.shared.files import JSONValue
 from worldatlas.shared.text import NONBLANK_PATTERN

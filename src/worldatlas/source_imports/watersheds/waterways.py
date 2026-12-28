@@ -15,7 +15,7 @@ from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import NotRequired, TypedDict, cast
+from typing import NotRequired, cast
 
 import numpy as np
 import osmium
@@ -31,6 +31,7 @@ from shapely import line_merge, to_wkb
 from shapely.geometry import LineString, MultiLineString, Point, Polygon
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.longitude import (
     LongitudePath,

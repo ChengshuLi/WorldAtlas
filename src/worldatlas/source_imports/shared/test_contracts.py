@@ -7,13 +7,13 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Any, NotRequired, TypedDict
+from typing import Any, NotRequired
 import unittest
 from unittest.mock import patch
 
 import psycopg
 from psycopg.types.json import Jsonb
-from typing_extensions import TypedDict as ClosedTypedDict
+from typing_extensions import TypedDict
 
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.shared.contracts import (
@@ -42,7 +42,7 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(source_paths(Any), [])
 
     def test_source_paths_include_optional_ids_in_closed_recipe_records(self):
-        class Selection(ClosedTypedDict, closed=True):
+        class Selection(TypedDict, closed=True):
             source_feature_id: str
             evidence: NotRequired[SourceId]
 

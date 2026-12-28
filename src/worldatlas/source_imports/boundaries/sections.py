@@ -2,7 +2,8 @@
 
 import hashlib
 from collections.abc import Mapping
-from typing import TypedDict
+
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
 from worldatlas.shared.files import JSONValue, Sha256Digest, compact_json_bytes

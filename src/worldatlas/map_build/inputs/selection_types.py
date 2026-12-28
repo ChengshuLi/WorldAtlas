@@ -1,8 +1,9 @@
 """Describe the geographic records and source catalog saved with a map build."""
 
-from typing import TYPE_CHECKING, Annotated, Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Annotated, Literal, NotRequired
 
 from pydantic import Field, JsonValue
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
 

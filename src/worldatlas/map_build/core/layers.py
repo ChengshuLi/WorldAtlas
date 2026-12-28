@@ -5,10 +5,10 @@ import itertools
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import TypedDict
 
 import numpy as np
 from numba import njit
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid, column_windows
 from worldatlas.map_build.core.rle import (

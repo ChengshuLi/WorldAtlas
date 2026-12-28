@@ -3,10 +3,11 @@
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, TypedDict, cast
+from typing import Literal, NamedTuple, cast
 
 from pydantic import TypeAdapter, ValidationError
 from shapely.geometry import mapping
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry, GeoJSONLineString, Point
 from worldatlas.geodesy.longitude import line_envelope

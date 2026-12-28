@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, MutableMapping
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING
 
 import numpy as np
 from numba import njit
 from numba.core.types import int64, uint64
 from numba.typed.typeddict import Dict as NumbaDict
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.rle import row_intervals
 

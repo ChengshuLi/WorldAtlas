@@ -3,9 +3,10 @@
 import hashlib
 import json
 import re
-from typing import NotRequired, TypedDict, cast
+from typing import NotRequired, cast
 
 from psycopg import Connection
+from typing_extensions import TypedDict
 
 from worldatlas.shared.files import SHA256_PATTERN, JSONValue
 from worldatlas.shared.r2 import R2Client

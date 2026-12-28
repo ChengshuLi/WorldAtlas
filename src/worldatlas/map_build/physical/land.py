@@ -7,12 +7,13 @@ import shutil
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict, cast
+from typing import cast
 
 import numpy as np
 import pyarrow as pa
 import shapely as shp
 from osgeo import gdal, osr
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.map_build.core.grid import Grid, GridWindow

@@ -15,7 +15,9 @@ from functools import partial
 from multiprocessing.reduction import DupFd
 from pathlib import Path
 from stat import S_ISREG
-from typing import NamedTuple, Protocol, TypedDict, cast
+from typing import NamedTuple, Protocol, cast
+
+from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import capture_source, write_source

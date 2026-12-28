@@ -3,13 +3,14 @@
 from collections.abc import Collection, Mapping, Sequence
 from itertools import pairwise
 from math import floor
-from typing import TypedDict, cast
+from typing import cast
 
 import numpy as np
 from pyproj import CRS, Transformer
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
 from shapely.geometry import LineString, Point
+from typing_extensions import TypedDict
 
 from worldatlas.geodesy.longitude import (
     dateline_point_key,
