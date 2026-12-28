@@ -6,7 +6,7 @@ from math import ulp
 from pathlib import Path
 
 import numpy as np
-from osgeo import gdal, gdal_array
+from osgeo import gdal, gdal_array, osr
 from pyproj import CRS, Transformer
 
 gdal.UseExceptions()
@@ -132,6 +132,23 @@ class _GridAxis:
             delta = -delta
         return nearest + int(delta > 0) if stop else nearest - int(delta < 0)
 
+    def positions(self, coordinates: np.ndarray) -> np.ndarray:
+        """Locate vertices relative to native edges before applying a crop.
+
+        Args:
+            coordinates: Projected positions along this axis.
+
+        Returns:
+            Fractional cell positions. Exact edges have integer positions.
+        """
+        nearest = np.rint((coordinates - self.origin) / self.step)
+        delta = (coordinates - self.edge(nearest)) / self.step
+        # Preserve the side of an edge even if addition rounds onto it.
+        position = nearest + delta
+        below = (delta < 0) & (position == nearest)
+        position[below] = np.nextafter(nearest[below], -np.inf)
+        return position
+
     def published_offset(self, start: float, step: float, count: int) -> int:
         """Check both edges of a tile against the declared grid.
 
@@ -211,7 +228,7 @@ class TerrainGrid:
         """Project the crop edges to WGS84.
 
         Args:
-            force_over: Retain the native longitude turn for projected hint queries.
+            force_over: Keep the native longitude turn when projecting the crop.
 
         Returns:
             West, south, east, and north in degrees.
@@ -230,6 +247,39 @@ class TerrainGrid:
             float(top),
             densify_pts=21,
             errcheck=True,
+        )
+
+    def longitude_reference(self) -> float:
+        """Choose the same longitude turn for all crops of the native grid.
+
+        Returns:
+            Unwrapped longitude of the original raster's northwest corner.
+        """
+        left, _, _, top, _, _ = self.native_origin or self.transform
+        return Transformer.from_crs(
+            self.crs, 4326, always_xy=True, force_over=True
+        ).transform(left, top, errcheck=True)[0]
+
+    def pixel_positions(self, points: np.ndarray) -> np.ndarray:
+        """Project WGS84 vertices onto the native grid before cropping.
+
+        Args:
+            points: N-by-2 longitude and latitude array in degrees.
+
+        Returns:
+            Fractional column and row coordinates for GDAL. Subtracting the
+            origin before scaling keeps a vertex on the first edge at zero.
+        """
+        left, dx, _, top, _, dy = self.native_origin or self.transform
+        row, column = self.window_offset
+        x, y = Transformer.from_crs(4326, self.crs, always_xy=True).transform(
+            points[:, 0], points[:, 1], errcheck=True
+        )
+        return np.column_stack(
+            (
+                _GridAxis(left, dx).positions(x) - column,
+                _GridAxis(top, dy).positions(y) - row,
+            )
         )
 
     def cell_indices(self, x: float, y: float) -> tuple[int, int]:
@@ -454,12 +504,12 @@ def _copy_native_tile(
     elevation[y0:y1, x0:x1][usable] = values[usable]
 
 
-def wrap_array_as_raster(values: np.ndarray, grid: TerrainGrid) -> gdal.Dataset:
+def wrap_array_as_raster(values: np.ndarray, grid: TerrainGrid | None) -> gdal.Dataset:
     """Let GDAL write into an existing NumPy array at known map positions.
 
     Args:
         values: NumPy array with the terrain grid's shape.
-        grid: Terrain coordinate reference and affine transform.
+        grid: Terrain grid, or None for geometry already in pixel coordinates.
 
     Returns:
         An in-memory GDAL dataset. Changes GDAL makes appear in ``values``.
@@ -467,8 +517,14 @@ def wrap_array_as_raster(values: np.ndarray, grid: TerrainGrid) -> gdal.Dataset:
     destination = gdal_array.OpenArray(values)
     if destination is None:
         raise ValueError("GDAL could not open the terrain array")
-    destination.SetGeoTransform(grid.transform)
-    destination.SetProjection(CRS.from_user_input(grid.crs).to_wkt())
+    if grid is None:
+        local = osr.SpatialReference()
+        local.SetLocalCS("Pixel coordinates")
+        destination.SetSpatialRef(local)
+        destination.SetGeoTransform((0, 1, 0, 0, 0, 1))
+    else:
+        destination.SetGeoTransform(grid.transform)
+        destination.SetProjection(CRS.from_user_input(grid.crs).to_wkt())
     return destination
 
 

@@ -299,7 +299,9 @@ def cell_containing_point(
     Raises:
         ValueError: A required point is outside the crop.
     """
-    longitude, latitude = longitude_key(point)
+    longitude, latitude = point
+    if abs(longitude) == 180:
+        longitude, latitude = on_native_meridian(point, grid.longitude_reference())
     x, y = Transformer.from_crs(4326, grid.crs, always_xy=True).transform(
         longitude, latitude, errcheck=True
     )

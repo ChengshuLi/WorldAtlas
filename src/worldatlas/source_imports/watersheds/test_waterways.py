@@ -8,8 +8,10 @@ import zipfile
 
 import numpy as np
 import osmium
+from pyproj import Transformer
 from shapely.geometry import LineString
 
+from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
 from worldatlas.source_imports.watersheds.drainage import unique_destination_labels
 from worldatlas.source_imports.watersheds.waterways import (
@@ -309,11 +311,59 @@ class WaterwayTests(unittest.TestCase):
                 across = LineString([(edge, 0), (edge, .5)])
                 result = network.check_boundary_crossings(across, followed_source_line=across)
                 self.assertEqual(result['crossings'], [])
-            grid = TerrainGrid(np.zeros((2, 2)), (-180., .5, 0., 1., 0., -.5), 'EPSG:4326')
             assigned, _ = network.trace_destinations_from_ways({3: [20]})
-            masks, report, _ = rasterize_waterway_destinations(network, assigned, grid)
-            self.assertEqual(report['nearby_ways'], 2)
-            np.testing.assert_array_equal(masks[3], [[True, False], [True, False]])
+            for crs in ('EPSG:4326', 'EPSG:3857', 'EPSG:3832'):
+                with self.subTest(sign=sign, crs=crs):
+                    project = Transformer.from_crs(4326, crs, always_xy=True)
+                    west, top = project.transform(-180., 1.)
+                    east, bottom = project.transform(-179., 0.)
+                    grid = TerrainGrid(
+                        np.zeros((2, 2)),
+                        (west, (east - west) / 2, 0., top, 0., (bottom - top) / 2), crs,
+                    )
+                    masks, report, _ = rasterize_waterway_destinations(network, assigned, grid)
+                    self.assertEqual(report['nearby_ways'], 2)
+                    np.testing.assert_array_equal(masks[3], [[True, False], [True, False]])
+
+    def test_meridian_runs_do_not_move_the_approach_or_fill_a_gap(self):
+        # Two stretches on 180° are separated by a bend outside the western crop.
+        path = [(179, .95), (180, .95), (180, .8), (179, .75), (179, .25),
+                (180, .2), (180, .05), (179, .05)]
+        for points in (path, path[::-1]):
+            line = LineString(points)
+            for crs in ('EPSG:4326', 'EPSG:3857'):
+                project = Transformer.from_crs(4326, crs, always_xy=True)
+                west, top = project.transform(-180., 1.)
+                east, bottom = project.transform(-179., 0.)
+                dx, dy = (east - west) / 4, (bottom - top) / 4
+                grid = TerrainGrid(np.zeros((4, 4)), (west, dx, 0., top, 0., dy), crs)
+                self.assertEqual(np.flatnonzero(rasterize_waterways([line], grid)).tolist(), [0, 12])
+                middle = TerrainGrid(np.zeros((4, 4)), (0., dx, 0., top, 0., dy), crs)
+                self.assertFalse(rasterize_waterways([line], middle).any())
+
+    def test_projected_stream_on_first_edge_survives_cropping(self):
+        crs = 'EPSG:3857'
+        x, y = Transformer.from_crs(4326, crs, always_xy=True).transform(-180., 2.)
+        origin = (x, 30., 0., y + 105, 0., -30.)
+        grid = TerrainGrid(np.zeros((8, 8)), origin, crs)
+        crop = TerrainGrid(np.zeros((4, 4)), (x, 30., 0., y + 45, 0., -30.), crs,
+                           native_origin=origin, window_offset=(2, 0))
+        for edge in (-180, 180):
+            river = LineString([(edge, 1.99975), (edge, 2.00025)])
+            full = rasterize_waterways([river], grid)
+            self.assertEqual(np.flatnonzero(full).tolist(), [16, 24, 32])
+            np.testing.assert_array_equal(rasterize_waterways([river], crop), full[2:6, :4])
+
+    def test_projected_meridian_marks_only_one_column(self):
+        # The two signs can round to opposite sides of one native pixel edge.
+        crs = 'EPSG:3832'
+        project = Transformer.from_crs(4326, crs, always_xy=True)
+        x, y = project.transform(180., 1.)
+        grid = TerrainGrid(np.zeros((4, 4)), (x - 30000, 30000., 0., y, 0., -30000.), crs)
+        for edge in (180., -180.):
+            self.assertEqual(cell_containing_point(grid, (edge, .5)), (1, 1))
+            river = LineString([(edge, .85), (edge, .15)])
+            self.assertEqual(np.flatnonzero(rasterize_waterways([river], grid)).tolist(), [1, 5, 9, 13])
 
     def test_boundary_contacts_include_stream_ends_on_both_sides(self):
         nodes = (self.node(1, 179, .25) + self.node(2, 180, .25)

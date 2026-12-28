@@ -76,6 +76,14 @@ class LakeTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'expected outlet'):
                     self.read([exit_way], {'8': [1]}, reverse=[1], bounds=bounds)
 
+    def test_date_line_contact_does_not_paint_lake_area_across_the_edge(self):
+        grid = TerrainGrid(np.zeros((2, 2)), (-180., .5, 0., 1., 0., -.5), 'EPSG:4326')
+        lakes = {8: [box(179.5, 0, 180, 1)], 9: [box(-180, 0, -179.5, 1)]}
+        seeds = {group: np.zeros(grid.elevation.shape, bool) for group in lakes}
+        seed_lake_outlets(grid, lakes, seeds, None)
+        self.assertFalse(seeds[8].any())
+        np.testing.assert_array_equal(seeds[9], [[True, False], [True, False]])
+
     def test_two_outlets_require_one_destination(self):
         ways = [self.outflow, [(1.2, 4), (0, 4)]]
         for outlet in [1, 2]:
