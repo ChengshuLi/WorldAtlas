@@ -11,7 +11,7 @@ import sys
 import traceback
 import uuid
 from collections.abc import Callable, Generator, Iterable
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from functools import partial
 from multiprocessing.reduction import DupFd
 from pathlib import Path
@@ -728,7 +728,8 @@ def open_run_attempt(
                 attempt_directory, timing, checkpoints, run_lock, completed_checkpoints
             )
     finally:
-        shutil.rmtree(checkpoints.source_checks)
+        with suppress(FileNotFoundError):
+            shutil.rmtree(checkpoints.source_checks)
 
 
 def save_attempt_code_snapshot(attempt_directory: Path) -> None:

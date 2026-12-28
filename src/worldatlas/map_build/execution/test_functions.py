@@ -1,3 +1,4 @@
+from contextlib import closing
 from functools import partial
 from pathlib import Path
 import subprocess
@@ -10,6 +11,8 @@ from worldatlas.map_build.execution.journal import journal_anchor, verify_anchor
 from worldatlas.map_build.execution.runtime import (
     Checkpoints,
     RunFilePins,
+    RunLock,
+    open_run_attempt,
     repository_identity,
     task_scratch,
 )
@@ -50,6 +53,17 @@ class RepositoryIdentityTests(unittest.TestCase):
 
 
 class FilePinsTests(unittest.TestCase):
+    def test_missing_source_checks_during_cleanup_preserves_build_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                closing(RunLock(root / 'run.lock')) as lock,
+                self.assertRaisesRegex(ValueError, 'build failed'),
+                open_run_attempt(root, resume=False, run_lock=lock) as attempt,
+            ):
+                attempt.checkpoints.source_checks.rmdir()
+                raise ValueError('build failed')
+
     def test_missing_configured_source_directory_raises(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
