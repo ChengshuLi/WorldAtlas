@@ -180,6 +180,28 @@ class StrictNearest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "no eligible physical shores"):
             references.indexes
 
+    def test_single_owner_preserves_shared_physical_spans(self):
+        grid = Grid(24, 12, 15)
+        references = OwnedShoreRuns(
+            grid,
+            RowRunIndex(2, np.array([0, 1], dtype=np.uint32)),
+            np.array([0], dtype=np.uint32),
+            np.array([2], dtype=np.uint32),
+            np.array([807], dtype=np.uint32),
+        )
+        spans = np.array([[0, 2, 1], [5, 8, 1]], dtype=np.uint32)
+        spans.flags.writeable = False
+        with TemporaryDirectory() as temp:
+            claims = Path(temp) / "claims"
+            write_nearest_water_cell_claims(
+                grid, iter([(3, spans)]), references,
+                column_windows=((0, grid.width),), directory=claims,
+            )
+            with open_grid(claims, grid) as saved:
+                ends, codes = saved.row(3)
+                self.assertEqual(ends.tolist(), [2, 5, 8, grid.width])
+                self.assertEqual(codes.tolist(), [807, 0, 807, 0])
+
     def test_water_claims_reject_owner_missing_from_complete_shores(self):
         grid = Grid(8, 4, 45)
         references = OwnedShoreRuns(

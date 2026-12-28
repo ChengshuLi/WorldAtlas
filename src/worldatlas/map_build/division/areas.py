@@ -60,39 +60,6 @@ def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport
     return write_run_rows(directory, scope.grid, rows(), trim_empty_rows=True)
 
 
-def write_single_owner_claims(
-    grid: Grid,
-    eligible_rows: Iterator[tuple[int, np.ndarray]],
-    target: int,
-    directory: Path | str,
-) -> LayerReport:
-    """Give every cell in the supplied spans to the same child.
-
-    Args:
-        grid: Full map dimensions.
-        eligible_rows: Sorted (row, spans) records. Each span gives the first
-            column, exclusive end column, and mask value 1.
-        target: Child entity ID to assign.
-        directory: New directory for the claim layer.
-
-    Returns:
-        Claim layer report with bounds and cell counts.
-    """
-
-    def rows() -> Iterator[tuple[int, np.ndarray]]:
-        """Replace the mask code without changing the basin's physical spans.
-
-        Yields:
-            Row number and spans labelled with the target child.
-        """
-        for y, spans in eligible_rows:
-            claims = spans.copy()
-            claims[:, 2] = target
-            yield y, claims
-
-    return write_layer(directory, grid, rows())
-
-
 def owner_spans(runs: np.ndarray, ids: np.ndarray, owners: np.ndarray) -> np.ndarray:
     """Replace selected face or component IDs with their child IDs.
 

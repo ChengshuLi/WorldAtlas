@@ -11,11 +11,7 @@ from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.physical_codes import LAND_CELL_CODE
 from worldatlas.map_build.core.rle import open_grid
-from worldatlas.map_build.division.areas import (
-    divide_area,
-    owner_spans,
-    write_single_owner_claims,
-)
+from worldatlas.map_build.division.areas import divide_area, owner_spans
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.component_builder import build_components
@@ -24,17 +20,6 @@ from worldatlas.map_build.test_support import open_test_scope_grids
 
 class AreaOperations(unittest.TestCase):
     grid = Grid(24, 12, 15)
-
-    def test_single_owner_preserves_shared_physical_spans(self):
-        spans = np.array([[0, 2, 1], [5, 8, 1]], dtype=np.uint32)
-        spans.flags.writeable = False
-        with tempfile.TemporaryDirectory() as temp:
-            claims = Path(temp) / "claims"
-            write_single_owner_claims(self.grid, iter([(3, spans)]), 807, claims)
-            with open_grid(claims, self.grid) as saved:
-                ends, codes = saved.row(3)
-                self.assertEqual(ends.tolist(), [2, 5, 8, self.grid.width])
-                self.assertEqual(codes.tolist(), [807, 0, 807, 0])
 
     def coordinate(self, x, y):
         return [

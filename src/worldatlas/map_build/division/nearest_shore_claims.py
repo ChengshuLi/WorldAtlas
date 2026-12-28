@@ -14,7 +14,7 @@ from worldatlas.map_build.core.layers import (
     patch_rows,
     write_layer,
 )
-from worldatlas.map_build.division.areas import owner_spans, write_single_owner_claims
+from worldatlas.map_build.division.areas import owner_spans
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.execution.runtime import task_scratch
@@ -159,6 +159,24 @@ def iter_shore_search_masks(
         yield search_windows
 
 
+def _single_owner_rows(
+    eligible_rows: Iterator[tuple[int, np.ndarray]], target: int
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Label eligible water spans without changing the shared input arrays.
+
+    Args:
+        eligible_rows: Sorted rows of (start column, exclusive end column, 1) spans.
+        target: The only eligible shore owner.
+
+    Yields:
+        Row number and a copy of its spans labelled with the target child.
+    """
+    for y, spans in eligible_rows:
+        claims = spans.copy()
+        claims[:, 2] = target
+        yield y, claims
+
+
 def write_nearest_water_cell_claims(
     grid: Grid,
     eligible_rows: Iterator[tuple[int, np.ndarray]],
@@ -201,8 +219,10 @@ def write_nearest_water_cell_claims(
         return write_layer(directory, grid, ())
     if len(shore_owner_entity_ids) == 1 and distance_limit is None:
         # Every eligible cell goes to the sole owner, so skip the distance search.
-        return write_single_owner_claims(
-            grid, eligible_rows, shore_owner_entity_ids[0], directory
+        return write_layer(
+            directory,
+            grid,
+            _single_owner_rows(eligible_rows, shore_owner_entity_ids[0]),
         )
     reference_indexes = reference_cells.indexes
     try:
