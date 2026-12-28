@@ -1,7 +1,7 @@
 """Measure distances and sample paths on the WGS84 ellipsoid."""
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from fractions import Fraction
 from typing import Literal, cast
 
@@ -156,14 +156,12 @@ class LongitudePath:
 
 
 def align_longitudes(
-    paths: Sequence[LongitudePath], *, fixed_longitudes: Iterable[float] | None = None
+    paths: Sequence[LongitudePath],
 ) -> tuple[LongitudeOrigin, list[NDArray[np.int64]]]:
     """Place lines or polygon rings on one continuous longitude grid.
 
     Args:
         paths: Source longitudes with their cumulative offsets in degrees.
-        fixed_longitudes: Coordinates that must stay on the signed grid.
-            These can be unordered vertices of a native terrain graph.
 
     Returns:
         Western grid edge and whole-turn offsets to add to each path.
@@ -172,18 +170,10 @@ def align_longitudes(
     Raises:
         ValueError: Neither supported grid keeps every path continuous.
     """
-    # Only vertices on a grid edge constrain which copy all paths must use.
-    fixed_edges = (
-        set()
-        if fixed_longitudes is None
-        else {x for x in fixed_longitudes if abs(x) == 180}
-    )
+    # Test the two equivalent copies of a grid edge. Use the same copy
+    # for all paths so that a shared meridian stays shared.
     for origin in (-180, 0):
-        if origin == 0 and fixed_longitudes is not None:
-            raise ValueError('native terrain requires a common signed longitude grid')
         for edge in (origin, origin + 360):
-            if fixed_edges and fixed_edges != {edge}:
-                continue
             result = []
             for path in paths:
                 x = path.x
@@ -215,26 +205,23 @@ def longitude_key(point: Sequence[float]) -> tuple[float, float]:
     return (-180.0 if x == 180 else x), y
 
 
-def point_on_grid(
-    point: Sequence[float], section: LineString, origin: LongitudeOrigin
-) -> tuple[float, float]:
-    """Use the same representation of a meridian as the line being trimmed.
+def grid_edge(x: np.ndarray, turns: np.ndarray, origin: LongitudeOrigin) -> int | None:
+    """Locate a path's copy of the meridian at the edge of its grid.
 
     Args:
-        point: Source endpoint as longitude and latitude.
-        section: Line in the working grid.
-        origin: Western edge of that grid in degrees.
+        x: Original longitudes in degrees.
+        turns: Whole-turn offsets chosen by align_longitudes.
+        origin: Western edge of the grid in degrees.
 
     Returns:
-        Longitude and latitude on the section's side of the grid edge.
+        The edge the path touches, or None if it stays in the interior.
+        Test the original values so rounding cannot create a contact.
     """
-    x = longitude_in_range(point[0], origin)
-    if point[0] in (origin, origin + 360):
-        x = min(
-            (origin, origin + 360),
-            key=lambda edge: section.distance(Point(edge, point[1])),
-        )
-    return x, point[1]
+    hits = np.flatnonzero((x == origin) | (x == origin + 360))
+    if not len(hits):
+        return None
+    i = hits[0]
+    return int(x[i] + turns[i])
 
 
 def section_vertices(
@@ -272,21 +259,6 @@ def section_vertices(
                 )
         result.append((lon, y))
     return result
-
-
-def sign_meridians(longitudes: NDArray[np.float64]) -> None:
-    """Use one date-line sign for the entire retained boundary in place.
-
-    Args:
-        longitudes: Joined section longitudes with Greenwich still at
-            its location on the continuous grid.
-    """
-    # A half-turn between 180 and 360 must become −180 to 0. The shared
-    # vertex at 180 may have come from the preceding section.
-    greenwich = longitudes == 360
-    if greenwich.any():
-        longitudes[longitudes == 180] = -180
-        longitudes[greenwich] = 0
 
 
 def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:

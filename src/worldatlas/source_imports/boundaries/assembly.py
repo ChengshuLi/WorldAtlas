@@ -34,13 +34,12 @@ from worldatlas.geodesy.wgs84 import (
     geodesic_distance,
     geodesic_distances,
     geodesic_length,
+    grid_edge,
     longitude_copies,
     longitude_in_range,
     longitude_key,
     longitude_shift,
-    point_on_grid,
     section_vertices,
-    sign_meridians,
 )
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
@@ -115,17 +114,15 @@ def choose_intersection_join(
     Raises:
         ValueError: The two sections have no intersection.
     """
-    first, second = Section(left), Section(right)
-    align_sections((first, second))
-    return section_join(first, second, near)
+    return section_join(Section(left), Section(right), near)
 
 
 def section_join(first: Section, second: Section, near: Sequence[float]) -> Join:
-    """Choose a join between two sections already on the same grid.
+    """Choose a join between two independently resolved sections.
 
     Args:
-        first: First aligned section.
-        second: Second aligned section.
+        first: First source section.
+        second: Second source section.
         near: Signed WGS84 hint for choosing a meeting point.
 
     Returns:
@@ -138,7 +135,20 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
     left, right = first.path, second.path
     if isinstance(left, LineString) and not isinstance(right, LineString):
         left, right = right, left
-    if not isinstance(left, LineString):
+        first, second = second, first
+    # GEOS can use the native coordinates directly when the query
+    # needs no other longitude copy. Otherwise compare original edges
+    # with integer turns, including queries against native terrain.
+    if isinstance(right, LineString) and (
+        first.offsets is not None
+        or second.offsets is not None
+        or (
+            second.edge is not None
+            and (not isinstance(left, LineString) or first.edge == -second.edge)
+        )
+    ):
+        candidates = _grid_contacts(first, second)
+    elif not isinstance(left, LineString):
         edges, lines = left.edge_ids_and_lines()
         if not isinstance(right, LineString):
             other_edges, other_lines = right.edge_ids_and_lines()
@@ -157,8 +167,6 @@ def section_join(first: Section, second: Section, near: Sequence[float]) -> Join
                 for i, hit in zip(indices, hits, strict=True)
                 for point in _join_candidate_points(hit)
             ]
-    elif first.offsets is not None:
-        candidates = _grid_contacts(first, second)
     else:
         hit = left.intersection(cast(LineString, right))
         candidates = [Join(point) for point in _join_candidate_points(hit)]
@@ -378,38 +386,6 @@ def _edge_position(
     return _LinePosition(i, (point[axis] - a[axis]) / (b[axis] - a[axis]))
 
 
-def align_sections(sections: Sequence[Section]) -> LongitudeOrigin:
-    """Align a route once for intersections and cuts.
-
-    Args:
-        sections: Source lines and native divide graphs in route order.
-
-    Returns:
-        Western edge of the chosen longitude grid in degrees.
-
-    Raises:
-        ValueError: The route cannot share a grid with its terrain.
-    """
-    lines = [s for s in sections if isinstance(s.path, LineString)]
-    paths = [cast(LineString, s.path) for s in lines]
-    if all(map(fits_signed_grid, paths)):
-        return -180
-    coordinates = [get_coordinates(path) for path in paths]
-    divides = {s.path for s in sections if not isinstance(s.path, LineString)}
-    fixed = (x for divide in divides for x, _ in divide.coordinates.values())
-    origin, shifts = align_longitudes(
-        [LongitudePath(xy[:, 0]) for xy in coordinates],
-        fixed_longitudes=fixed if divides else None,
-    )
-    for section, xy, offsets in zip(lines, coordinates, shifts, strict=True):
-        if origin == 0:
-            section.offsets = offsets
-        elif offsets.any():
-            xy[:, 0] += offsets
-            section.path = LineString(xy)
-    return origin
-
-
 class Waypoints(NamedTuple):
     """Locate the source points and sampling interval for a divide detour."""
 
@@ -426,10 +402,42 @@ class Section:
     arc_through: Sequence[float] | None = None
     waypoints: Waypoints | None = None
     connector_start: int | None = None
-    offsets: np.ndarray | None = None
+    offsets: np.ndarray | None = field(init=False, default=None)
+    edge: int | None = field(init=False, default=None)
+
+    def __post_init__(self) -> None:
+        """Choose a continuous grid using only this source's directed edges."""
+        if isinstance(self.path, LineString) and not fits_signed_grid(self.path):
+            xy = get_coordinates(self.path)
+            origin, (turns,) = align_longitudes([LongitudePath(xy[:, 0])])
+            self.edge = grid_edge(xy[:, 0], turns, origin)
+            if origin == 0:
+                self.offsets = turns
+            elif turns.any():
+                xy[:, 0] += turns
+                self.path = LineString(xy)
+
+    @property
+    def origin(self) -> LongitudeOrigin:
+        """Return the western edge of the section's grid in degrees."""
+        return -180 if self.offsets is None else 0
+
+    def point_on_grid(self, point: tuple[float, float]) -> tuple[float, float]:
+        """Use the same longitude copy for a cut as for its source path.
+
+        Args:
+            point: A resolved join in WGS84 degrees.
+
+        Returns:
+            The coordinates on this section's grid.
+        """
+        x, y = point
+        if self.edge is not None and x in (self.origin, self.origin + 360):
+            return self.edge, y
+        return longitude_in_range(x, self.origin), y
 
     def coordinates(self) -> PlanarPath:
-        """Pair a source line with the shifts chosen for the route.
+        """Pair a source line with its own longitude shifts.
 
         Returns:
             Original coordinates and any offsets in degrees.
@@ -443,50 +451,55 @@ def _grid_contacts(
     """Find contacts and positions before rounding shifted longitudes.
 
     Args:
-        first: Aligned source line.
+        first: Indexed source line or native divide.
         second: Another aligned line or a point in signed degrees.
 
     Yields:
         Contacts with positions on the original source edges. Shifted
         floats are used only to prune disjoint bounding boxes.
     """
-    left = cast(LineString, first.path)
-    source = first.coordinates()
-    aligned = source.aligned
+    left = first.path
+    if isinstance(left, LineString):
+        source = first.coordinates()
+        edges = line_edges(source.aligned)
+        ids = []
+        stride = 1
+    else:
+        # Graph edges are independent pairs, not consecutive vertices.
+        ids, edges = left.edge_ids_and_lines()
+        source = PlanarPath(get_coordinates(edges))
+        stride = 2
     if isinstance(second, Section):
         right = cast(LineString, second.path)
         other = second.coordinates()
-        queries = line_edges(other.aligned)
     else:
         right = None
-        point = point_on_grid(second, LineString(aligned), 0)
-        queries = np.array([Point(point)])
-        other = PlanarPath(
-            np.asarray([second, second], dtype=float),
-            np.full(2, longitude_shift(point[0], second[0])),
-        )
-    # Share exact vertices across adjacent edges for just this search.
-    first_point, second_point = cache(source.point), cache(other.point)
-    for j, candidates in edge_candidates(line_edges(aligned), queries):
-        for i in candidates.tolist():
-            a, b = first_point(i), first_point(i + 1)
-            c, d = second_point(j), second_point(j + 1)
-            for hit in edge_contacts(a, b, c, d):
-                x, y = hit
-                join = Join((float(longitude_in_range(x, -180)), float(y)))
-                join.positions.append((left, _edge_position(i, a, b, hit)))
-                if right is not None:
-                    join.positions.append((right, _edge_position(j, c, d, hit)))
-                yield join
+        other = PlanarPath(np.asarray([second, second], dtype=float))
+    first_point = cache(source.point)
+    for copy in other.copies_on(first.origin):
+        second_point = cache(copy.point)
+        for j, candidates in edge_candidates(edges, line_edges(copy.aligned)):
+            for i in candidates.tolist():
+                a, b = first_point(i * stride), first_point(i * stride + 1)
+                c, d = second_point(j), second_point(j + 1)
+                for hit in edge_contacts(a, b, c, d):
+                    x, y = hit
+                    join = Join((float(longitude_in_range(x, -180)), float(y)))
+                    if isinstance(left, LineString):
+                        join.positions.append((left, _edge_position(i, a, b, hit)))
+                    else:
+                        join.edges[left] = ids[i]
+                    if right is not None:
+                        join.positions.append((right, _edge_position(j, c, d, hit)))
+                    yield join
 
 
-def covers_point(section: Section, join: Join, origin: LongitudeOrigin) -> bool:
+def covers_point(section: Section, join: Join) -> bool:
     """Check a separately selected endpoint against the uncut source.
 
     Args:
         section: Aligned line being trimmed.
         join: Source endpoint to locate on the line.
-        origin: Western edge of the working grid.
 
     Returns:
         Whether the source passes through the endpoint.
@@ -503,7 +516,7 @@ def covers_point(section: Section, join: Join, origin: LongitudeOrigin) -> bool:
         join.positions.extend(hit.positions)
         return True
     path = cast(LineString, section.path)
-    return path.covers(Point(point_on_grid(point, path, origin)))
+    return path.covers(Point(section.point_on_grid(point)))
 
 
 class AssembledLine(NamedTuple):
@@ -520,7 +533,6 @@ def _trim_line(
     section: Section,
     first: Join,
     last: Join,
-    origin: LongitudeOrigin,
 ) -> tuple[list[tuple[float, ...]], _LinePosition, _LinePosition]:
     """Cut a line by source index, retaining the original signed coordinates.
 
@@ -528,7 +540,6 @@ def _trim_line(
         section: Published line, flow path or geodesic.
         first: Starting join.
         last: Ending join.
-        origin: Western edge of the working grid in degrees.
 
     Returns:
         Retained vertices and the two cut positions in source order.
@@ -539,10 +550,10 @@ def _trim_line(
     source = cast(LineString, section.path)
     path = section.coordinates()
     xy = path.aligned
-    line = LineString(xy) if section.offsets is not None else source
 
-    start_point = point_on_grid(first.point, line, origin)
-    end_point = point_on_grid(last.point, line, origin)
+    origin = section.origin
+    start_point = section.point_on_grid(first.point)
+    end_point = section.point_on_grid(last.point)
     through = section.arc_through
     shifts = np.array(
         [
@@ -658,8 +669,8 @@ def assemble_boundary_line(
     joins: Sequence[Join],
     start: Join,
     end: Join,
-    longitude_origin: LongitudeOrigin,
     *,
+    signed_only: bool = False,
     collect_followed_sources: bool = False,
 ) -> AssembledLine:
     """Trim each section at its joins and put the pieces together.
@@ -673,7 +684,7 @@ def assemble_boundary_line(
         joins: One resolved join for each consecutive pair of sections.
         start: First endpoint before shifting to the working grid.
         end: Last endpoint before shifting to the working grid.
-        longitude_origin: Western edge of the continuous longitude grid in degrees.
+        signed_only: Require the retained route to fit the native terrain grid.
         collect_followed_sources: Keep published stretches for river crossing checks.
 
     Returns:
@@ -683,10 +694,8 @@ def assemble_boundary_line(
         ValueError: Sections cannot meet at the declared joins or form an invalid line.
     """
     ends = [start, *joins, end]
-    breaks: list[int] = []
-    count = 1
     lengths: dict[int, float] = {}
-    coordinates, followed_sources = [], []
+    parts: list[np.ndarray] = []
     connections: dict[str, WaypointConnection] = {}
     for index, selected in enumerate(sections):
         section = selected.path
@@ -698,33 +707,31 @@ def assemble_boundary_line(
                 connections[str(index)] = {'waypoints': receipts}
             points = list(cut.coords)
         else:
-            points, start_position, end_position = _trim_line(
-                selected, first, last, longitude_origin
-            )
+            points, start_position, end_position = _trim_line(selected, first, last)
             if selected.connector_start is not None:
                 lengths[index] = _connector_length(
                     selected.connector_start, points, start_position, end_position
                 )
-        if collect_followed_sources and selected.source is not None:
-            followed_sources.append(LineString(points))
-        # The shared join is the last vertex of the preceding section.
-        part = np.asarray(points)
-        distinct = np.any(part[1:] != part[:-1], axis=1)
-        if not distinct.any():
-            raise ValueError('boundary section has coincident or invalid joins')
-        if index:
-            breaks.append(count - 1)
-        else:
-            coordinates.append(part[:1])
-        retained = part[1:][distinct]
-        coordinates.append(retained)
-        count += len(retained)
+        parts.append(np.asarray(points))
 
-    vertices = np.concatenate(coordinates)
-    if longitude_origin == 0:
-        sign_meridians(vertices[:, 0])
-    line = line_topology(vertices, signed_only=longitude_origin == -180)
+    # The same join may end one section at +180 and start the next at
+    # −180. Let both incident edges establish its sign before deduplication.
+    line = line_topology(np.concatenate(parts), signed_only=signed_only)
     values = line.vertices
+    distinct = np.any(values[1:] != values[:-1], axis=1)
+    section_ends = np.cumsum([len(part) for part in parts]) - 1
+    counts = np.r_[0, np.cumsum(distinct)[section_ends - 1]]
+    if np.any(np.diff(counts) == 0):
+        raise ValueError('boundary section has coincident or invalid joins')
+    values = values[np.r_[True, distinct]]
+    breaks = counts[1:-1].tolist()
+    followed_sources = []
+    if collect_followed_sources:
+        followed_sources = [
+            LineString(values[a : b + 1])
+            for selected, (a, b) in zip(sections, pairwise(counts), strict=True)
+            if selected.source is not None
+        ]
     if (
         not line.is_simple
         or not np.isfinite(values).all()

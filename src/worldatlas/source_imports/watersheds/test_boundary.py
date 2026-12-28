@@ -186,7 +186,7 @@ class BoundaryTests(unittest.TestCase):
         joins = [choose_intersection_join(before, graph, (0., 0.)), choose_intersection_join(graph, after, (.02, 0.))]
         geometry = assemble_boundary_line(
             [Section(before), Section(graph), Section(after)], joins,
-            Join((-.01, -.01)), Join((.03, .01)), -180,
+            Join((-.01, -.01)), Join((.03, .01)),
         ).geometry
         self.assertEqual(geometry['coordinates'][0], [-.01, -.01])
         self.assertEqual(geometry['coordinates'][-1], [.03, .01])

@@ -25,7 +25,6 @@ from worldatlas.source_imports.boundaries.assembly import (
     Section,
     WaypointConnection,
     Waypoints,
-    align_sections,
     assemble_boundary_line,
     choose_intersection_join,
     covers_point,
@@ -317,9 +316,6 @@ def _assemble_sections(
                     connector_start=0,
                 )
             )
-    longitude_origin = align_sections(resolved)
-    if longitude_origin == 0 and divides:
-        raise ValueError('terrain drainage checks require signed longitudes')
     chosen_joins = [
         section_join(a, b, choice['near'])
         for (a, b), choice in zip(pairwise(resolved), joins, strict=True)
@@ -330,7 +326,7 @@ def _assemble_sections(
 
         Args:
             specification: Selection for the first or last boundary point.
-            selected: Section being trimmed on the common longitude grid.
+            selected: Section being trimmed on its source grid.
 
         Returns:
             The original endpoint with any supporting divide edges.
@@ -351,7 +347,7 @@ def _assemble_sections(
             'intersection' in specification
             and selected.source in specification['intersection']
         ):
-            if not covers_point(selected, join, longitude_origin):
+            if not covers_point(selected, join):
                 raise ValueError('boundary endpoint is not on its selected section')
         return join
 
@@ -362,7 +358,7 @@ def _assemble_sections(
         chosen_joins,
         first_join,
         last_join,
-        longitude_origin,
+        signed_only=bool(divides),
         collect_followed_sources=bool(watersheds.networks),
     )
     # Only the retained span belongs in the report and saved measurements.

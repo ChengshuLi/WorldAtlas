@@ -1,13 +1,13 @@
 """Select a boundary path by its distance from a recipe hint."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import cached_property
 
 import numpy as np
 
-from worldatlas.geodesy.wgs84 import ExactPoint, exact_point
+from worldatlas.geodesy.wgs84 import ExactPoint, LongitudeOrigin, exact_point
 
 
 def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fraction:
@@ -62,6 +62,31 @@ class PlanarPath:
         if self.offsets is None:
             return self.xy
         return np.column_stack((self.xy[:, 0] + self.offsets, self.xy[:, 1]))
+
+    def copies_on(self, origin: LongitudeOrigin) -> Iterator['PlanarPath']:
+        """Place this path beside another independently aligned path.
+
+        Args:
+            origin: Western edge of the target longitude grid in degrees.
+
+        Yields:
+            Whole turns whose bounds reach the closed target interval.
+            Shift the integer offsets so the source digits stay intact.
+        """
+        x = self.aligned[:, 0]
+        west, east = x.min(), x.max()
+        for turn in (-360, 0, 360):
+            if east < origin - turn or west > origin + 360 - turn:
+                continue
+            if turn == 0:
+                yield self
+            else:
+                offsets = (
+                    np.full(len(x), turn)
+                    if self.offsets is None
+                    else self.offsets + turn
+                )
+                yield PlanarPath(self.xy, offsets)
 
     def nearest_edge(self, point: ExactPoint) -> tuple[Fraction, int]:
         """Locate the closest edge, breaking exact ties in source order.

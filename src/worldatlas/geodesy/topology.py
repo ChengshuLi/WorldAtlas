@@ -15,6 +15,7 @@ from worldatlas.geodesy.wgs84 import (
     LongitudePath,
     align_longitudes,
     exact_point,
+    grid_edge,
 )
 
 
@@ -159,19 +160,25 @@ def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:
     """
     working = xy
     path = LongitudePath(xy[:, 0])
-    shifted = path.offsets.any()
-    if signed_only and shifted:
-        raise ValueError('assembled boundary is not a continuous WGS84 line')
-    # Reuse the grid choice on the retained path. A discarded segment
-    # cannot choose the sign of a run that stays on the date line.
-    if shifted or np.any(np.abs(path.x) == 180):
+    # Keep both copies of a shared endpoint until the incident edges
+    # have determined its sign. This also preserves directed half-turns.
+    if path.offsets.any() or np.any(np.abs(path.x) >= 180):
         origin, shifts = align_longitudes([path])
+        if signed_only and origin == 0:
+            raise ValueError('terrain drainage requires a continuous signed WGS84 line')
         plane = _exact_plane([xy], origin, shifts)
+        stored = xy
+        if origin == 0 and np.any((np.abs(path.x) == 180) | (path.x == 360)):
+            # Preserve all other source digits. A directed half-turn from
+            # 180 to 360 must be written as −180 to 0.
+            stored = xy.copy()
+            edge = grid_edge(path.x, shifts[0], origin)
+            stored[np.abs(path.x) == 180, 0] = -180 if edge == 360 else 180
+            stored[path.x == 360, 0] = 0
         if plane is None:
-            return _indexed_line(xy, shifts[0])
+            return _indexed_line(xy, shifts[0])._replace(vertices=stored)
         working = plane[0]
-        if origin == -180:
-            xy = working
+        xy = working if origin == -180 else stored
     line = LineString(working)
     return LineTopology(xy, line.is_valid and line.is_simple, line.is_closed)
 

@@ -336,6 +336,44 @@ class ConstructionTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'requires one continuous terrain domain'):
                 build_fixture(recipe, files)
 
+    def test_disconnected_terrain_does_not_constrain_a_published_section(self):
+        # Two small terrain crops touch opposite map edges at different latitudes.
+        with tempfile.TemporaryDirectory() as directory:
+            files, recipe = fixtures(Path(directory))
+            step = 1 / 16
+            width = int(360 / step)
+            dem = gdal.GetDriverByName('GTiff').Create(str(files['dem']), width, 12, 1, gdal.GDT_Float32)
+            dem.SetProjection(CRS.from_epsg(4326).to_wkt())
+            dem.SetGeoTransform((-180, step, 0, 3 * step, 0, -step))
+            dem.GetRasterBand(1).WriteArray(np.tile([0, 1, 2, 2, 1, 0] * 2, (width, 1)).T)
+            dem = None
+            west = 180 - 6 * step
+            files['basins'] = Path(directory) / 'both.shp'
+            write_basin_shapefile(files['basins'], 'BASIN', [
+                (41, box(west, 0, 180, 1)), (99, box(west, -1, 180, 0)),
+                (42, box(-180, -6 * step, -west, 1)), (98, box(-180, -1, -west, -6 * step)),
+            ])
+            recipe['drainage']['local'].update(
+                basins=[{'source': 'basins'}], groups={'3': [41, 42], '100': [99, 98]})
+            primary = {'bounds': [west, -3 * step, 180, 3 * step]}
+            remote = {'bounds': [-180, -9 * step, -west, -3 * step]}
+            bank = [[180 - 2 * step, 0], [180, step]]
+            data = json.loads(files['lines'].read_text())
+            data['features'][0]['geometry']['coordinates'] = [[west, 0], [west, step]]
+            data['features'][1]['geometry']['coordinates'] = bank
+            files['lines'].write_text(json.dumps(data))
+            recipe.update(
+                sections=[{'divide': 'ridge'}, {'line': 'after'}], joins=[{'near': bank[0]}],
+                start={'nearest_divide': 'ridge', 'near': {'line': 'before', 'vertex': 0}},
+            )
+            expected = [[west + i * step, 0] for i in range(5)] + [bank[-1]]
+            for domains in ([primary], [primary, remote], [remote, primary]):
+                recipe['terrains']['ridge']['domains'] = domains
+                geometry, report = build_fixture(recipe, files)
+                self.assertEqual(geometry['coordinates'], expected)
+                self.assertEqual(report['joins'], bank[:1])
+                self.assertEqual(report['after_edges'], [4])
+
     def test_divide_endpoint_cannot_use_false_greenwich_crossing(self):
         with tempfile.TemporaryDirectory() as directory:
             files, recipe = fixtures(Path(directory))
@@ -345,7 +383,7 @@ class ConstructionTests(unittest.TestCase):
                 start={'intersection': ['ridge', 'reference'], 'near': [.003, .0045]},
                 end={'nearest_divide': 'ridge', 'near': [.003, .001]},
             )
-            with self.assertRaisesRegex(ValueError, 'native terrain'):
+            with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
                 build_fixture(recipe, files)
 
     def test_ring_vertex_selection_keeps_the_closing_position(self):

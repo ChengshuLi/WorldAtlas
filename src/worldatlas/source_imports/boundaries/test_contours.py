@@ -230,20 +230,20 @@ class OceanTests(unittest.TestCase):
     def test_following_the_dateline_does_not_split_a_line(self):
         seam = [(-180, 0), (-180, 1), (-180, 2)]
         east = [(179, 0), (180, 1), (180, 2), (179, 3)]
-        for points, origin, expected in [
-            (seam, -180, seam),
-            ([(180, 0), (180, 1), (180, 2)], 0, seam),
-            (east, 0, east),
+        for points, expected in [
+            (seam, seam),
+            ([(180, 0), (180, 1), (180, 2)], seam),
+            (east, east),
         ]:
             result = assemble_boundary_line(
-                [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), origin,
+                [Section(LineString(points))], [], Join(points[0]), Join(points[-1]),
             ).geometry
             self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, expected))})
 
     def test_crossing_keeps_each_source_vertex_on_the_dateline_once(self):
         points = [(181, 0), (180, 1), (180, 2), (179, 3)]
         result = assemble_boundary_line(
-            [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), 0,
+            [Section(LineString(points))], [], Join(points[0]), Join(points[-1]),
         ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [
             [-179, 0], [180, 1], [180, 2], [179, 3],
@@ -252,13 +252,13 @@ class OceanTests(unittest.TestCase):
     def test_multiple_crossings_retain_order_and_exact_contacts(self):
         line = LineString([(179, 0), (181, 2), (179, 4)])
         result = assemble_boundary_line(
-            [Section(line)], [], Join((179, 0)), Join((179, 4)), 0,
+            [Section(line)], [], Join((179, 0)), Join((179, 4)),
         ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [
             [179, 0], [-179, 2], [179, 4],
         ]})
         result = assemble_boundary_line(
-            [Section(line)], [], Join((180, 1)), Join((181, 2)), 0,
+            [Section(line)], [], Join((180, 1)), Join((181, 2)),
         ).geometry
         # Only the western span remains, so its endpoint belongs on the west.
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-180, 1], [-179, 2]]})

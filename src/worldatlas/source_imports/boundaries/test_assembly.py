@@ -1,6 +1,7 @@
 """Check section joins, waypoint routes, longitude grids and finished lines."""
 
 import unittest
+from fractions import Fraction
 from unittest.mock import patch
 
 import numpy as np
@@ -13,7 +14,6 @@ from worldatlas.source_imports.boundaries.assembly import (
     Section,
     assemble_boundary_line,
     choose_intersection_join,
-    align_sections,
     section_join,
     route_line_through_waypoints,
 )
@@ -75,14 +75,14 @@ class AssemblyTests(unittest.TestCase):
     def test_repeated_source_coordinates_do_not_create_zero_length_output_segments(self):
         source = LineString([(0., 0.), (.01, 0.), (.01, 0.), (.02, .01)])
         geometry = assemble_boundary_line(
-            [Section(source)], [], Join((0., 0.)), Join((.02, .01)), -180,
+            [Section(source)], [], Join((0., 0.)), Join((.02, .01)),
         ).geometry
         self.assertEqual(geometry['coordinates'], [[0., 0.], [.01, 0.], [.02, .01]])
         self.assertTrue(LineString(geometry['coordinates']).equals(source))
 
     def test_source_line_can_be_cut_at_an_actual_interior_endpoint(self):
         source = LineString([(0., 0.), (.01, 0.), (.02, 0.)])
-        args = ([Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)), -180)
+        args = ([Section(source, source='ridge')], [], Join((.005, 0.)), Join((.015, 0.)))
         plain = assemble_boundary_line(*args)
         self.assertEqual(plain.followed_sources, [])
         assembled = assemble_boundary_line(*args, collect_followed_sources=True)
@@ -101,7 +101,7 @@ class AssemblyTests(unittest.TestCase):
                 join = choose_intersection_join(a, b, (1, 0))
                 first = Join((start, 0), vertex=points.index((start, 0)))
                 result = assemble_boundary_line(
-                    [Section(a), Section(b)], [join], first, Join((x, 1)), -180,
+                    [Section(a), Section(b)], [join], first, Join((x, 1)),
                 )
                 self.assertEqual(
                     result.geometry['coordinates'], [[start, 0], [1, 0], [x, 0], [x, 1]],
@@ -113,7 +113,7 @@ class AssemblyTests(unittest.TestCase):
         for start, end in (((-150, 0), (1, 0)), ((1, 0), (-150, 0))):
             result = assemble_boundary_line(
                 [Section(LineString([start, end]))], [],
-                Join((x, 0)), Join((y, 0)), -180,
+                Join((x, 0)), Join((y, 0)),
             )
             self.assertEqual(result.geometry['coordinates'], [[x, 0], [y, 0]])
 
@@ -128,7 +128,7 @@ class AssemblyTests(unittest.TestCase):
         ):
             with self.subTest(first=first, last=last, through=through):
                 geometry = assemble_boundary_line(
-                    [Section(ring, arc_through=through)], [], Join(first), Join(last), -180,
+                    [Section(ring, arc_through=through)], [], Join(first), Join(last),
                 ).geometry
                 self.assertEqual(geometry['coordinates'], [list(point) for point in expected])
         for line, last, through in (
@@ -139,7 +139,7 @@ class AssemblyTests(unittest.TestCase):
         ):
             with self.subTest(last=last, through=through), self.assertRaisesRegex(ValueError, 'arc_through'):
                 assemble_boundary_line(
-                    [Section(line, arc_through=through)], [], Join(start), Join(last), -180,
+                    [Section(line, arc_through=through)], [], Join(start), Join(last),
                 )
 
     def test_half_turns_keep_the_source_direction_on_both_grids(self):
@@ -156,9 +156,8 @@ class AssemblyTests(unittest.TestCase):
             for start, end in (((a, 0.), (b, 2.)), ((b, 2.), (a, 0.))):
                 with self.subTest(start=start, end=end):
                     sections = [Section(LineString([start, end]))]
-                    origin = align_sections(sections)
                     result = assemble_boundary_line(
-                        sections, [], Join(start), Join(end), origin,
+                        sections, [], Join(start), Join(end),
                     ).geometry
                     self.assertEqual(result['type'], 'LineString')
                     points = result['coordinates']
@@ -174,11 +173,10 @@ class AssemblyTests(unittest.TestCase):
             for prefix in ([], [(179., 0.)], [(-179., 0.)]):
                 points = prefix + retained
                 section = Section(LineString(points))
-                origin = align_sections([section])
                 first = Join(retained[0], vertex=len(prefix))
                 last = Join(retained[-1], vertex=len(points) - 1)
                 for a, b, step in [(first, last, 1), (last, first, -1)]:
-                    result = assemble_boundary_line([section], [], a, b, origin)
+                    result = assemble_boundary_line([section], [], a, b)
                     self.assertEqual(result.geometry['coordinates'], list(map(list, retained[::step])))
 
     def test_overlapping_boxes_stream_one_query_edge_at_a_time(self):
@@ -189,7 +187,7 @@ class AssemblyTests(unittest.TestCase):
         xy = np.column_stack((np.where(side, -160., 50.) + i / 256,
                               np.where(side, 60., -60.) - i / 256))
         left, right = Section(LineString(xy[:80])), Section(LineString(xy[79:]))
-        self.assertEqual(align_sections([left, right]), 0)
+        self.assertEqual([left.origin, right.origin], [0, 0])
         query = STRtree.query
 
         def one_edge(tree, edge):
@@ -213,6 +211,32 @@ class AssemblyTests(unittest.TestCase):
                 gap = LineString([(point[0], np.nextafter(.5, 1.)), (point[0], 2.)])
                 with self.assertRaisesRegex(ValueError, 'no source-supported'):
                     choose_intersection_join(a, gap, point)
+
+    def test_independent_grids_preserve_exact_intersections_in_both_directions(self):
+        # At latitude 0 the two sources are a units apart. At latitude 1
+        # they are b units apart in the opposite order. They meet at a/(a+b).
+        rng = np.random.default_rng(55)
+        for _ in range(32):
+            x, y = sorted(map(int, rng.choice(128, size=2, replace=False)))
+            v, u = sorted(map(int, rng.choice(128, size=2, replace=False)))
+            a, b = y - x, u - v
+            latitude = Fraction(a, a + b)
+            longitude = 176 + (x + (u - x) * latitude) / 16
+            contact = (longitude, latitude)
+            first = [(176 + x / 16, 0), (176 + u / 16, 1)]
+            second = [(176 + y / 16, 0), (176 + v / 16, 1)]
+            signed = [(lon if lon <= 180 else lon - 360, lat) for lon, lat in second]
+            route = [first[0], contact, second[1]]
+            west = all(lon >= 180 for lon, _ in route)
+            expected = [[float(lon - 360 if west or lon > 180 else lon), float(lat)]
+                        for lon, lat in route]
+            for step in (1, -1):
+                sections = [Section(LineString(first)), Section(LineString(signed))][::step]
+                join = section_join(*sections, (180, 0))
+                ends = [Join(first[0]), Join(signed[-1])]
+                result = assemble_boundary_line(sections, [join], *ends[::step])
+                self.assertEqual(result.after_edges, [1])
+                self.assertEqual(result.geometry['coordinates'], expected[::step])
 
     def test_sloping_edges_with_overlapping_bounds_can_miss(self):
         a = LineString([(178., 0.), (-179., 1.)])
@@ -240,12 +264,11 @@ class AssemblyTests(unittest.TestCase):
                 for step in (1, -1):
                     with self.subTest(side=side, source=source, step=step):
                         sections = [Section(divide), Section(bank)][::step]
-                        origin = align_sections(sections)
                         join = section_join(*sections, corner)
                         ends = [divide.join_at_nearest_corner(interior),
                                 Join((source, 2.), vertex=1)]
                         result = assemble_boundary_line(
-                            sections, [join], *ends[::step], origin,
+                            sections, [join], *ends[::step],
                         )
                         self.assertEqual(result.after_edges, [1])
                         self.assertEqual(result.geometry['coordinates'],
@@ -255,14 +278,77 @@ class AssemblyTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'no source-supported'):
                 choose_intersection_join(divide, gap, corner)
 
+    def test_native_divide_uses_only_the_retained_side_of_a_crossing(self):
+        for sign in (-1, 1):
+            start, bottom = (179 * sign, 1), (179 * sign, -1)
+            crossing, end = (179 * sign, 0), (178 * sign, 0)
+            divide = Divide()
+            edge = ((0, 0), (1, 0))
+            divide.coordinates = dict(zip(edge, [start, bottom], strict=True))
+            divide.edges = {edge}
+            for extra in (False, True):
+                if extra:
+                    divide.coordinates.update({(3, 0): (-180 * sign, 4), (3, 1): (-179 * sign, 4)})
+                    divide.edges.add(((3, 0), (3, 1)))
+                for tail in ([], [(-179 * sign, 0)]):
+                    bank = LineString([end, (180 * sign, 0), *tail])
+                    for step in (1, -1):
+                        with self.subTest(sign=sign, extra=extra, tail=tail, step=step):
+                            sections = [Section(divide), Section(bank, source='bank')][::step]
+                            join = section_join(*sections, crossing)
+                            self.assertEqual(join.edges, {divide: edge})
+                            first = divide.join_at_nearest_corner(start)
+                            ends = [first, Join(end, vertex=0)]
+                            result = assemble_boundary_line(
+                                sections, [join], *ends[::step], signed_only=True,
+                                collect_followed_sources=True,
+                            )
+                            self.assertEqual(result.geometry['coordinates'],
+                                             list(map(list, [start, crossing, end][::step])))
+                            self.assertEqual(result.after_edges, [1])
+                            self.assertEqual(list(result.followed_sources[0].coords),
+                                             [crossing, end][::step])
+                            if tail:
+                                ends = [first, Join(tail[0], vertex=2)]
+                                with self.assertRaisesRegex(ValueError, 'terrain drainage'):
+                                    assemble_boundary_line(sections, [join], *ends[::step],
+                                                           signed_only=True)
+
+    def test_only_retained_edges_must_share_one_grid(self):
+        # Neither line fits the other's grid. Their common stretch is signed.
+        a = [(179, 0), (-179, 1), (-30, 2)]
+        b = [(-30, 2), (-10, 3), (10, 4)]
+        for step in (1, -1):
+            sections = [Section(LineString(a)), Section(LineString(b))][::step]
+            join = section_join(*sections, (-30, 2))
+            ends = [Join(a[1]), Join(b[1])]
+            result = assemble_boundary_line(sections, [join], *ends[::step])
+            self.assertEqual(result.geometry['coordinates'], [[-179, 1], [-30, 2], [-10, 3]][::step])
+            self.assertEqual(result.after_edges, [1])
+            ends = [Join(a[0]), Join(b[-1])]
+            with self.assertRaisesRegex(ValueError, 'Greenwich'):
+                assemble_boundary_line(sections, [join], *ends[::step])
+
+    def test_section_boundaries_preserve_the_direction_of_a_half_turn(self):
+        for sign in (1, -1):
+            for step in (1, -1):
+                first = [(sign * 179, 0), (sign * 180, 1)]
+                last = [(-sign * 180, 1), (0, 2)]
+                sections = [Section(LineString(first)), Section(LineString(last))][::step]
+                join = section_join(*sections, (180, 1))
+                ends = [Join(first[0]), Join(last[1])]
+                result = assemble_boundary_line(sections, [join], *ends[::step])
+                self.assertEqual(result.geometry['coordinates'],
+                                 [[sign * 179, 0], [-sign * 180, 1], [0, 2]][::step])
+                self.assertEqual(result.after_edges, [1])
+
     def test_opposite_seam_signs_meet_only_at_the_same_latitude(self):
         left = LineString([(179, 0), (180, 1)])
         right = LineString([(-180, 1), (-179, 2)])
         a, b = Section(left), Section(right)
-        origin = align_sections([a, b])
         join = section_join(a, b, (-180, 1))
         result = assemble_boundary_line(
-            [a, b], [join], Join((179, 0)), Join((-179, 2)), origin,
+            [a, b], [join], Join((179, 0)), Join((-179, 2)),
         ).geometry
         self.assertEqual(result['coordinates'], [
             [179, 0], [180, 1], [-179, 2],
@@ -275,10 +361,9 @@ class AssemblyTests(unittest.TestCase):
         west = LineString([(359, 0), (360, 1)])
         east = LineString([(0, 1), (1, 2)])
         a, b = Section(west), Section(east)
-        origin = align_sections([a, b])
         join = section_join(a, b, (0, 1))
         result = assemble_boundary_line(
-            [a, b], [join], Join((-1, 0)), Join((1, 2)), origin,
+            [a, b], [join], Join((-1, 0)), Join((1, 2)),
         ).geometry
         self.assertEqual(result, {'type': 'LineString', 'coordinates': [[-1, 0], [0, 1], [1, 2]]})
         offset = LineString([(0, 1.001), (1, 2)])
@@ -292,11 +377,10 @@ class AssemblyTests(unittest.TestCase):
             expected = list(map(list, points))
             for coords in (points, [(x % 360, y) for x, y in points]):
                 sections = [Section(LineString(coords))]
-                origin = align_sections(sections)
                 for first, last, parts in [(points[0], points[-1], expected),
                                            (points[-1], points[0], expected[::-1])]:
                     result = assemble_boundary_line(
-                        sections, [], Join(first), Join(last), origin,
+                        sections, [], Join(first), Join(last),
                     ).geometry
                     self.assertEqual(result, {'type': 'LineString', 'coordinates': parts})
 
@@ -308,14 +392,13 @@ class AssemblyTests(unittest.TestCase):
             for x in (0., -sign * tiny, sign * tiny):
                 points = [*path, (x, 3)]
                 for order in (points, points[::-1]):
-                    sections = [Section(LineString(order))]
                     if x == sign * tiny:
                         with self.assertRaisesRegex(ValueError, 'Greenwich'):
-                            align_sections(sections)
+                            Section(LineString(order))
                     else:
-                        origin = align_sections(sections)
+                        sections = [Section(LineString(order))]
                         line = assemble_boundary_line(
-                            sections, [], Join(order[0]), Join(order[-1]), origin,
+                            sections, [], Join(order[0]), Join(order[-1]),
                         )
                         self.assertEqual(line.geometry['coordinates'], list(map(list, order)))
 
@@ -328,7 +411,7 @@ class AssemblyTests(unittest.TestCase):
                     with self.subTest(side=sign, hint=hint, path=path):
                         result = assemble_boundary_line(
                             [Section(LineString(path), arc_through=(hint, 1))], [],
-                            Join((mid, 0)), Join((mid, 2)), -180,
+                            Join((mid, 0)), Join((mid, 2)),
                         ).geometry
                         self.assertEqual(result['coordinates'], [
                             [mid, 0], [near, 0], [near, 2], [mid, 2],
@@ -351,8 +434,7 @@ class AssemblyTests(unittest.TestCase):
                         start, end = (first, last) if sign == 1 else (last, first)
                         seam = sign * 180.
                         section = Section(LineString(ring), arc_through=(seam, hint_y))
-                        origin = align_sections([section])
-                        args = ([section], [], Join(start), Join(end), origin)
+                        args = ([section], [], Join(start), Join(end))
                         with self.assertRaisesRegex(ValueError, 'unique arc'):
                             assemble_boundary_line(*args)
                         section.arc_through = (float(np.nextafter(seam, 0.)), hint_y)
@@ -369,8 +451,7 @@ class AssemblyTests(unittest.TestCase):
                 path = [(sign * x, y) for x, y in points]
                 for coords in (path, path[::-1]):
                     sections = [Section(LineString(coords))]
-                    args = (sections, [], Join(coords[0]), Join(coords[-1]),
-                            align_sections(sections))
+                    args = (sections, [], Join(coords[0]), Join(coords[-1]))
                     if simple:
                         result = assemble_boundary_line(*args)
                         self.assertEqual(result.geometry['coordinates'], list(map(list, coords)))
@@ -382,26 +463,25 @@ class AssemblyTests(unittest.TestCase):
         west = -110.877
         ring = LineString([(179, 0), (west, 0), (west, 1), (179, 1), (179, 0)])
         sections = [Section(ring, arc_through=(west, .5))]
-        origin = align_sections(sections)
         result = assemble_boundary_line(
-            sections, [], Join((179, 0)), Join((179, 1)), origin,
+            sections, [], Join((179, 0)), Join((179, 1)),
         ).geometry
         self.assertEqual(result['coordinates'], [
             [179, 0], [west, 0], [west, 1], [179, 1],
         ])
 
-    def test_shift_cannot_invent_an_intersection_or_move_a_native_grid(self):
+    def test_crossing_cannot_invent_a_greenwich_intersection(self):
         line = LineString([(179, 0), (-179, 1)])
-        with self.assertRaisesRegex(ValueError, 'Greenwich'):
-            align_sections([Section(line), Section(LineString([(-1, 1), (1, 1)]))])
-        with self.assertRaisesRegex(ValueError, 'native terrain'):
-            align_sections([Section(line), Section(Divide())])
+        with self.assertRaisesRegex(ValueError, 'no source-supported'):
+            choose_intersection_join(line, LineString([(-1, 1), (1, 1)]), (0, 1))
+        with self.assertRaisesRegex(ValueError, 'no source-supported intersection'):
+            choose_intersection_join(line, Divide(), (180, 0))
 
     def test_invalid_latitude_and_uncut_longitude_discontinuity_are_rejected(self):
         for points in [[(0., 91.), (1., 89.)], [(179., 0.), (-179., 1.)]]:
             with self.subTest(points=points), self.assertRaisesRegex(ValueError, 'WGS84 line'):
                 assemble_boundary_line(
-                    [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), -180,
+                    [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), signed_only=True,
                 )
 
     def test_explicit_geodesic_connector_has_no_old_length_requirement(self):
@@ -431,10 +511,10 @@ class AssemblyTests(unittest.TestCase):
         path = LineString([(0,0),(0,0),(1,0)])
         with self.assertRaisesRegex(ValueError, 'coincident'):
             assemble_boundary_line(
-                [Section(path)], [], Join((0,0),vertex=0), Join((0,0),vertex=1), -180)
+                [Section(path)], [], Join((0,0),vertex=0), Join((0,0),vertex=1))
 
     def test_assembly_rejects_coincident_joins(self):
         line = LineString([(0., 0.), (.01, 0.)])
         same = Join((.005, 0.))
         with self.assertRaisesRegex(ValueError, 'coincident or invalid joins'):
-            assemble_boundary_line([Section(line)], [], same, same, -180)
+            assemble_boundary_line([Section(line)], [], same, same)
