@@ -8,7 +8,7 @@ from worldatlas.geodesy.geojson import GeoJSONLineString, validate_geometry
 from worldatlas.geodesy.longitude import edge_longitude_offset
 from worldatlas.geodesy.wgs84 import sample_geodesic
 from worldatlas.shared.text import NonEmptyText
-from worldatlas.source_imports.shared.recipe_types import SourceId
+from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat, SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
 from worldatlas.source_imports.shared.storage import LineResult, save_features
 
@@ -68,7 +68,7 @@ def geodesic_trace(
     source_ids: list[SourceId],
     feature_id: NonEmptyText,
     points: list[tuple[float, float]],
-    max_step_metres: float,
+    max_step_metres: PositiveFiniteFloat,
 ) -> LineResult:
     """Save the WGS84 trace of reviewed source-figure control points.
 

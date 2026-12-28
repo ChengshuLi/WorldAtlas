@@ -37,6 +37,7 @@ from worldatlas.source_imports.boundaries.contours import (
     trace_elevation_contour,
     trace_ocean_contours,
 )
+from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat
 from worldatlas.source_imports.shared.sources import gdal_dataset_path
 from worldatlas.source_imports.vector.features import (
     read_provider_geometries,
@@ -102,7 +103,7 @@ class ElevationContourSettings(TypedDict, closed=True):
     bounds: tuple[FiniteFloat, FiniteFloat, FiniteFloat, FiniteFloat]
     elevation_m: FiniteFloat
     near: Position
-    smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
+    smoothing_sigma_cells: NotRequired[PositiveFiniteFloat]
 
 
 class ElevationContourLine(TypedDict, closed=True):

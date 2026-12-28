@@ -18,6 +18,8 @@ from worldatlas.source_imports.boundaries.assembly import JoinedLine, Vertex
 from worldatlas.source_imports.boundaries.recipe import (
     BoundarySection,
     FlowSettings,
+    GroupId,
+    GroupKey,
 )
 from worldatlas.source_imports.boundaries.sources import (
     FileSelection,
@@ -66,7 +68,7 @@ class ClosedSink(TypedDict, closed=True):
     """Stop flow at a reviewed inland location and label its destination."""
 
     point: GridReference
-    group: int | NonEmptyText
+    group: GroupId
 
 
 class TerrainDomain(TypedDict):
@@ -92,11 +94,11 @@ class DrainageSettings(TypedDict):
 
     basins: list[NonEmptyText | FileSelection]
     basin_attribute: NonEmptyText
-    groups: dict[NonEmptyText, list[NonEmptyText | int]]
+    groups: dict[GroupKey, list[NonEmptyText | int]]
     waterways: NotRequired[list[NonEmptyText | FileSelection]]
     lakes: NotRequired[list[LakeLayer]]
     reverse_waterways: NotRequired[list[NonEmptyText | int]]
-    waterway_groups: NotRequired[dict[NonEmptyText, list[NonEmptyText | int]]]
+    waterway_groups: NotRequired[dict[GroupKey, list[NonEmptyText | int]]]
 
 
 class TerrainSettings(TypedDict):
@@ -110,7 +112,7 @@ class TerrainSettings(TypedDict):
     domains: list[TerrainDomain]
     primary: list[NonEmptyText | FileSelection]
     drainage: NonEmptyText
-    interfaces: list[tuple[int | NonEmptyText, int | NonEmptyText]]
+    interfaces: list[tuple[GroupId, GroupId]]
     secondary: NotRequired[list[NonEmptyText | FileSelection]]
     height_offset: NotRequired[NonEmptyText]
     closed_sinks: NotRequired[list[ClosedSink]]

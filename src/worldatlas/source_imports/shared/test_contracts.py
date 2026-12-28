@@ -147,6 +147,24 @@ class DatabaseContractTests(unittest.TestCase):
             "SELECT source_id FROM atlas.construction_sources WHERE construction_id='__evidence_required'"
         ).fetchall(), [("raw",)])
 
+    def test_geodesic_spacing_must_be_positive(self):
+        boundary = ARGUMENTS["assembled_boundary"]
+        for step, valid in [(1, True), (0.5, True), (0, False), (-1, False),
+                            (True, False), ("Infinity", False)]:
+            connector = dict(start=boundary["start"], end=boundary["end"], max_step_m=step)
+            self.check("assembled_boundary", dict(boundary, sections=[{"geodesic": connector}]), valid)
+            self.check("geodesic_trace", dict(ARGUMENTS["geodesic_trace"], max_step_metres=step), valid)
+
+    def test_flow_requires_numeric_groups_on_both_sides(self):
+        method = "assembled_boundary"
+        for inside, outside, valid in [
+            (0, [1], True), ("3", [0, 1], True), ("river", [1], False),
+            (-1, [1], False), (1, [-1], False), (1, [], False),
+        ]:
+            flow = dict(terrain="local", point={"source": "raw", "node": 1},
+                        inside_group=inside, outside_groups=outside)
+            self.check(method, dict(ARGUMENTS[method], sections=[{"flow": flow}]), valid)
+
     def test_invalid_nested_watershed_settings_are_rejected_in_neon(self):
         base = ARGUMENTS["assembled_boundary"]
         cases = (
@@ -283,6 +301,8 @@ class DatabaseContractTests(unittest.TestCase):
         arguments = dict(ARGUMENTS[method], lines={'coast': line}, terrains={'divide': terrain},
                          drainage={'local': drainage})
         self.check(method, arguments, True)
+        self.check(method, dict(arguments, drainage={'local': dict(drainage, groups={'river': [40]})}), False)
+        self.check(method, dict(arguments, terrains={'divide': dict(terrain, interfaces=[[-1, 2]])}), False)
         self.check(method, dict(arguments, terrains={'divide': dict(terrain, drainage=' ')}), False)
         self.check(method, dict(arguments, drainage={'local': dict(drainage, basin_attribute=42)}), False)
         self.check(method, dict(arguments, lines={'coast': [line]}), False)

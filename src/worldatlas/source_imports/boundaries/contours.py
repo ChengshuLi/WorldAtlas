@@ -24,6 +24,7 @@ from worldatlas.geodesy.longitude import (
 )
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
+from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat
 from worldatlas.source_imports.watersheds.terrain import (
     TerrainGrid,
     wrap_array_as_raster,
@@ -38,7 +39,7 @@ class OceanContourSettings(TypedDict, closed=True):
     level: FiniteFloat
     near: Position
     longitude_origin: LongitudeOrigin
-    smoothing_sigma_cells: NotRequired[Annotated[FiniteFloat, Field(gt=0)]]
+    smoothing_sigma_cells: NotRequired[PositiveFiniteFloat]
 
 
 def _nearest_contour(

@@ -1,12 +1,14 @@
 """Describe the ordered sections and endpoint choices of a boundary recipe."""
 
-from typing import NotRequired
+from typing import Annotated, NotRequired
 
+from pydantic import Field, NonNegativeInt
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.boundaries.sources import GridReference, SourcePoint
+from worldatlas.source_imports.shared.recipe_types import PositiveFiniteFloat
 
 
 class DivideCorner(TypedDict, closed=True):
@@ -33,13 +35,18 @@ class DivideSection(TypedDict, closed=True):
     reviewed_forks: NotRequired[list[int | NonEmptyText]]
 
 
+# JSON object keys are strings. Group references also accept integer IDs.
+GroupKey = Annotated[str, Field(pattern=r"^[0-9]+$")]
+GroupId = NonNegativeInt | GroupKey
+
+
 class FlowSettings(TypedDict, closed=True):
     """Trace drainage from a divide to the adjacent published stream."""
 
     terrain: NonEmptyText
     point: SourcePoint
-    inside_group: int | NonEmptyText
-    outside_groups: list[int]
+    inside_group: GroupId
+    outside_groups: Annotated[list[NonNegativeInt], Field(min_length=1)]
 
 
 class FlowSection(TypedDict, closed=True):
@@ -53,7 +60,7 @@ class GeodesicConnector(TypedDict, closed=True):
 
     start: BoundaryPoint
     end: BoundaryPoint
-    max_step_m: float
+    max_step_m: PositiveFiniteFloat
 
 
 class GeodesicSection(TypedDict, closed=True):
