@@ -1,6 +1,6 @@
 """Represent continuous WGS84 paths for planar topology operations."""
 
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from fractions import Fraction
 from itertools import pairwise
 from typing import NamedTuple, cast
@@ -50,6 +50,23 @@ def line_edges(xy: np.ndarray) -> np.ndarray:
         One Shapely line per consecutive pair of vertices.
     """
     return cast(np.ndarray, linestrings(np.stack((xy[:-1], xy[1:]), axis=1)))
+
+
+def edge_candidates(
+    edges: np.ndarray, queries: np.ndarray
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Query one bounding box at a time to keep candidate storage linear.
+
+    Args:
+        edges: Shapely edges of the indexed path in source order.
+        queries: Edges or points on the same continuous grid.
+
+    Yields:
+        Each query index and the indices of potentially touching edges.
+    """
+    tree = STRtree(edges)
+    for i, query in enumerate(queries):
+        yield i, tree.query(query)
 
 
 def edge_contacts(
@@ -141,10 +158,14 @@ def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:
         ValueError: The line cannot use the required grid.
     """
     working = xy
-    if longitude_offsets(xy[:, 0]).any():
-        if signed_only:
-            raise ValueError('assembled boundary is not a continuous WGS84 line')
-        origin, shifts = align_longitudes([xy[:, 0]])
+    x = xy[:, 0]
+    shifted = longitude_offsets(x).any()
+    if signed_only and shifted:
+        raise ValueError('assembled boundary is not a continuous WGS84 line')
+    # Reuse the grid choice on the retained path. A discarded segment
+    # cannot choose the sign of a run that stays on the date line.
+    if shifted or np.any(np.abs(x) == 180):
+        origin, shifts = align_longitudes([x])
         plane = _exact_plane([xy], origin, shifts)
         if plane is None:
             return _indexed_line(xy, shifts[0])
@@ -172,11 +193,8 @@ def _indexed_line(xy: np.ndarray, turns: np.ndarray) -> LineTopology:
     points = [points[i] for i in keep]
     closed = points[0] == points[-1]
     edges = line_edges(np.column_stack((xy[:, 0] + turns, xy[:, 1]))[keep])
-    tree = STRtree(edges)
-    # Query one edge at a time so even overlapping boxes use linear storage.
-    for i, edge in enumerate(edges):
+    for i, candidates in edge_candidates(edges, edges):
         a, b = points[i], points[i + 1]
-        candidates = tree.query(edge)
         for j in candidates[candidates > i].tolist():
             c, d = points[j], points[j + 1]
             # Consecutive edges meet at b. They can only overlap if they

@@ -226,23 +226,24 @@ def point_on_grid(
     return x, point[1]
 
 
-def signed_path(
+def section_vertices(
     source: Sequence[tuple[float, ...]], aligned: Sequence[tuple[float, ...]]
 ) -> list[tuple[float, ...]]:
-    """Encode a continuous date-line path as signed WGS84 vertices.
+    """Preserve edge directions while trimming a section on the 0° to 360° grid.
 
     Args:
         source: Retained original vertices and cuts in traversal order.
         aligned: Corresponding points on the continuous 0 to 360 grid.
 
     Returns:
-        Signed vertices, inserting a midpoint only to preserve the direction
-        of an exact half-turn.
+        Original signed vertices with Greenwich kept at 0° or 360° until
+        all sections meet. Only an otherwise ambiguous half-turn needs
+        a midpoint.
     """
     result: list[tuple[float, ...]] = []
     for i, (x, y) in enumerate(source):
         lon = longitude_in_range(x, -180)
-        if abs(lon) == 180:
+        if lon == 0 or abs(lon) == 180:
             lon = aligned[i][0]
         if i and abs(lon - result[-1][0]) == 180:
             # A half-turn from 90 to 270 goes east. Its signed endpoints
@@ -260,6 +261,21 @@ def signed_path(
                 )
         result.append((lon, y))
     return result
+
+
+def sign_meridians(longitudes: NDArray[np.float64]) -> None:
+    """Use one date-line sign for the entire retained boundary in place.
+
+    Args:
+        longitudes: Joined section longitudes with Greenwich still at
+            its location on the continuous grid.
+    """
+    # A half-turn between 180 and 360 must become −180 to 0. The shared
+    # vertex at 180 may have come from the preceding section.
+    greenwich = longitudes == 360
+    if greenwich.any():
+        longitudes[longitudes == 180] = -180
+        longitudes[greenwich] = 0
 
 
 def split_dateline(points: Sequence[Sequence[float]]) -> list[list[list[float]]]:

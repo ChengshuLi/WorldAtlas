@@ -6,6 +6,7 @@ import math
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import cache
 from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple, TypedDict, cast
 
@@ -17,7 +18,12 @@ from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.topology import edge_contacts, line_edges, line_topology
+from worldatlas.geodesy.topology import (
+    edge_candidates,
+    edge_contacts,
+    line_edges,
+    line_topology,
+)
 from worldatlas.geodesy.wgs84 import (
     ExactPoint,
     LongitudeOrigin,
@@ -32,7 +38,8 @@ from worldatlas.geodesy.wgs84 import (
     longitude_key,
     longitude_shift,
     point_on_grid,
-    signed_path,
+    section_vertices,
+    sign_meridians,
 )
 from worldatlas.source_imports.boundaries.proximity import PlanarPath, nearest_line
 
@@ -426,23 +433,6 @@ class Section:
         return PlanarPath(get_coordinates(cast(LineString, self.path)), self.offsets)
 
 
-def _candidate_vertices(
-    path: PlanarPath,
-    edges: np.ndarray,
-) -> dict[int, ExactPoint]:
-    """Convert each candidate vertex once, even along a long shared edge.
-
-    Args:
-        path: Original vertices and their offsets.
-        edges: Indices of edges selected by the spatial index.
-
-    Returns:
-        Exact working points keyed by source vertex index.
-    """
-    indices = set(edges.tolist())
-    return {i: path.point(i) for i in indices | {j + 1 for j in indices}}
-
-
 def _grid_contacts(
     first: Section, second: Section | tuple[float, float]
 ) -> Iterator[Join]:
@@ -459,7 +449,6 @@ def _grid_contacts(
     left = cast(LineString, first.path)
     source = first.coordinates()
     aligned = source.aligned
-    tree = STRtree(line_edges(aligned))
     if isinstance(second, Section):
         right = cast(LineString, second.path)
         other = second.coordinates()
@@ -472,19 +461,19 @@ def _grid_contacts(
             np.asarray([second, second], dtype=float),
             np.full(2, longitude_shift(point[0], second[0])),
         )
-    rows, columns = tree.query(queries)
-    first_points = _candidate_vertices(source, columns)
-    second_points = _candidate_vertices(other, rows)
-    for j, i in zip(rows.tolist(), columns.tolist(), strict=True):
-        a, b = first_points[i], first_points[i + 1]
-        c, d = second_points[j], second_points[j + 1]
-        for hit in edge_contacts(a, b, c, d):
-            x, y = hit
-            join = Join((float(longitude_in_range(x, -180)), float(y)))
-            join.positions.append((left, _edge_position(i, a, b, hit)))
-            if right is not None:
-                join.positions.append((right, _edge_position(j, c, d, hit)))
-            yield join
+    # Share exact vertices across adjacent edges for just this search.
+    first_point, second_point = cache(source.point), cache(other.point)
+    for j, candidates in edge_candidates(line_edges(aligned), queries):
+        for i in candidates.tolist():
+            a, b = first_point(i), first_point(i + 1)
+            c, d = second_point(j), second_point(j + 1)
+            for hit in edge_contacts(a, b, c, d):
+                x, y = hit
+                join = Join((float(longitude_in_range(x, -180)), float(y)))
+                join.positions.append((left, _edge_position(i, a, b, hit)))
+                if right is not None:
+                    join.positions.append((right, _edge_position(j, c, d, hit)))
+                yield join
 
 
 def covers_point(section: Section, join: Join, origin: LongitudeOrigin) -> bool:
@@ -538,7 +527,7 @@ def _trim_line(
         origin: Western edge of the working grid in degrees.
 
     Returns:
-        Signed vertices and the two cut positions in source order.
+        Retained vertices and the two cut positions in source order.
 
     Raises:
         ValueError: The cut is empty or the arc hint is ambiguous.
@@ -629,7 +618,7 @@ def _trim_line(
     raw = path.xy[indices]
     signed = [first.point, *map(tuple, raw), last.point]
     aligned = [start_point, *map(tuple, xy[indices]), end_point]
-    return signed_path(signed, aligned), start, end
+    return section_vertices(signed, aligned), start, end
 
 
 def _connector_length(
@@ -727,9 +716,10 @@ def assemble_boundary_line(
         coordinates.append(retained)
         count += len(retained)
 
-    line = line_topology(
-        np.concatenate(coordinates), signed_only=longitude_origin == -180
-    )
+    vertices = np.concatenate(coordinates)
+    if longitude_origin == 0:
+        sign_meridians(vertices[:, 0])
+    line = line_topology(vertices, signed_only=longitude_origin == -180)
     values = line.vertices
     if (
         not line.is_simple

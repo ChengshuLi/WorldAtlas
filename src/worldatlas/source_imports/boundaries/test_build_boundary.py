@@ -1126,6 +1126,35 @@ class StorageTests(unittest.TestCase):
         self.build()
         self.assertEqual(self.row()[0]['coordinates'], [[178., 0.], contact])
 
+    def test_discarded_prefix_cannot_subdivide_a_half_turn_or_move_a_cut(self):
+        # Rounding the latitude of a midpoint would move the boundary
+        # across a cell centre on this grid.
+        grid = Grid(8, 4, 45.)
+        points = [[-180., 2.0000000000000018], [0., 56.666666666666664]]
+        self.vector_recipe({'coast': [[179., 0.], *points]})
+        for start, end, expected in [(1, 2, points), (2, 1, points[::-1])]:
+            self.recipe.update(start=dict(line='coast', vertex=start),
+                               end=dict(line='coast', vertex=end))
+            self.store()
+            self.build()
+            saved = self.row()[0]
+            cuts = geographic_cuts([saved], grid)
+            self.assertEqual(cuts.horizontal, {1: {0}})
+            self.assertEqual(cuts.vertical, {1: {0}, 0: {1, 2, 3}})
+            self.assertEqual(saved['coordinates'], expected)
+
+    def test_half_turn_at_a_join_uses_the_retained_side_in_both_directions(self):
+        self.vector_recipe({'front': [[179, 9], [180, 10]], 'bank': [[-180, 10], [0, 10]]})
+        expected = [[179, 9], [-180, 10], [0, 10]]
+        for direction in (1, -1):
+            self.store()
+            report = self.build()
+            self.assertEqual(report['joins'], [[-180, 10]])
+            self.assertEqual(report['after_edges'], [1])
+            self.assertEqual(self.row()[0]['coordinates'], expected[::direction])
+            self.recipe['sections'].reverse()
+            self.recipe['start'], self.recipe['end'] = self.recipe['end'], self.recipe['start']
+
     def test_import_preserves_the_side_of_a_cell_centre_at_the_date_line(self):
         grid = Grid(131072, 54613, 360 / 131072)
         # The edge hits the last column's centre exactly. A rounded vertex

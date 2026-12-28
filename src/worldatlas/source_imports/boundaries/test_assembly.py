@@ -1,9 +1,11 @@
 """Check section joins, waypoint routes, longitude grids and finished lines."""
 
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 from shapely.geometry import LineString
+from shapely.strtree import STRtree
 
 from worldatlas.geodesy.wgs84 import geodesic, geodesic_distance, split_dateline
 from worldatlas.source_imports.boundaries.assembly import (
@@ -163,6 +165,41 @@ class AssemblyTests(unittest.TestCase):
                     self.assertEqual(len(points), 3 if b == 270 else 2)
                     self.assertEqual(len(split_dateline(points)), 2 if crosses else 1)
                     self.assertEqual(split_dateline(points), split_dateline([start, end]))
+
+    def test_retained_vertices_are_independent_of_the_discarded_side(self):
+        # Check both sides of the seam and the nearest representable
+        # longitudes to a half-turn. The prefix selects the working grid.
+        for x in (-180., np.nextafter(-180., 0.), np.nextafter(0., -1.), 0.):
+            retained = [(-180., 1.), (-180., 2.), (float(x), 3.)]
+            for prefix in ([], [(179., 0.)], [(-179., 0.)]):
+                points = prefix + retained
+                section = Section(LineString(points))
+                origin = align_sections([section])
+                first = Join(retained[0], vertex=len(prefix))
+                last = Join(retained[-1], vertex=len(points) - 1)
+                for a, b, step in [(first, last, 1), (last, first, -1)]:
+                    result = assemble_boundary_line([section], [], a, b, origin)
+                    self.assertEqual(result.geometry['coordinates'], list(map(list, retained[::step])))
+
+    def test_overlapping_boxes_stream_one_query_edge_at_a_time(self):
+        # Parallel diagonals have overlapping boxes but the two paths
+        # only touch at their common endpoint.
+        i = np.arange(159)
+        side = (i % 4 == 1) | (i % 4 == 2)
+        xy = np.column_stack((np.where(side, -160., 50.) + i / 256,
+                              np.where(side, 60., -60.) - i / 256))
+        left, right = Section(LineString(xy[:80])), Section(LineString(xy[79:]))
+        self.assertEqual(align_sections([left, right]), 0)
+        query = STRtree.query
+
+        def one_edge(tree, edge):
+            self.assertIsInstance(edge, LineString)
+            return query(tree, edge)
+
+        with patch.object(STRtree, 'query', one_edge):
+            join = section_join(left, right, xy[79])
+        self.assertEqual(join.point, tuple(xy[79]))
+        self.assertEqual([p.vertex for _, p in join.positions], [79, 0])
 
     def test_sloping_edge_uses_exact_contacts_before_any_display_split(self):
         crossing = [(178., 0.), (-179., 1.)]

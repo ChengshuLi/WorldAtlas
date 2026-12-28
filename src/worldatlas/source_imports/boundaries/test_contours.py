@@ -228,14 +228,17 @@ class OceanTests(unittest.TestCase):
         self.assertEqual(geom['coordinates'], [*front, [-179.25, 1.]])
 
     def test_following_the_dateline_does_not_split_a_line(self):
-        for points in [
-            [(180, 0), (180, 1), (180, 2)],
-            [(179, 0), (180, 1), (180, 2), (179, 3)],
+        seam = [(-180, 0), (-180, 1), (-180, 2)]
+        east = [(179, 0), (180, 1), (180, 2), (179, 3)]
+        for points, origin, expected in [
+            (seam, -180, seam),
+            ([(180, 0), (180, 1), (180, 2)], 0, seam),
+            (east, 0, east),
         ]:
             result = assemble_boundary_line(
-                [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), 0,
+                [Section(LineString(points))], [], Join(points[0]), Join(points[-1]), origin,
             ).geometry
-            self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, points))})
+            self.assertEqual(result, {'type': 'LineString', 'coordinates': list(map(list, expected))})
 
     def test_crossing_keeps_each_source_vertex_on_the_dateline_once(self):
         points = [(181, 0), (180, 1), (180, 2), (179, 3)]
