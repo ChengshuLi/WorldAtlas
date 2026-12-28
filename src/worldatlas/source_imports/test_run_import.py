@@ -16,14 +16,8 @@ ARGUMENTS = {
     "interpreted_geometry": dict(
         source_ids=["raw"],
         selections=[
-            dict(feature_id="context", geometry=dict(type="Point", coordinates=[1, 2]))
+            dict(feature_id="line", geometry=dict(type="LineString", coordinates=[[1, 1], [0, 0]]))
         ],
-    ),
-    "geodesic_trace": dict(
-        source_ids=["raw"],
-        feature_id="line",
-        points=[[1, 1], [0, 0]],
-        max_step_metres=1000,
     ),
     "assembled_boundary": dict(
         feature_id="boundary",
@@ -82,10 +76,10 @@ class ImportSelectionTests(unittest.TestCase):
             return runtime
 
         with (
-            patch.dict(IMPORTERS, {"geodesic_trace": trace}),
+            patch.dict(IMPORTERS, {"interpreted_geometry": trace}),
             patch(
                 "worldatlas.source_imports.run_import.read_recipe",
-                return_value=("geodesic_trace", ARGUMENTS["geodesic_trace"]),
+                return_value=("interpreted_geometry", ARGUMENTS["interpreted_geometry"]),
             ),
         ):
             runtime = run_import(self.connect, "trace")

@@ -97,7 +97,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Build with production methods
 
-1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry` or a figure trace. For a [figure trace](../src/worldatlas/source_imports/traces/README.md), verify the control points against the published figure.
+1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry`. For a [figure trace](../src/worldatlas/source_imports/interpreted/README.md#figure-traces), verify the control points against the published figure.
 
 2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/boundaries/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
 
@@ -143,7 +143,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 
 ### What the division viewer should show
 
-1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/traces/README.md) separately from connectors between segments.
+1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/interpreted/README.md#figure-traces) separately from connectors between segments.
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
 3. **Water.** Show each named basin, its source and the remaining-water rule where applicable. For water-only parents, review the actual dividing lines or assigned extents.
 

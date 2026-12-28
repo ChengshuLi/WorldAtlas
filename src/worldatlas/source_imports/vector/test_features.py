@@ -356,6 +356,20 @@ class VectorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fill_holes requires a polygon source"):
             read_features(self.path, **self.recipe)
 
+    def test_interior_point_of_combined_polygons(self):
+        path = self.write_geoparquet(
+            ["north", "south"],
+            [MultiPolygon([box(0, 0, 6, 8), box(20, 0, 23, 2)]), box(6, 0, 12, 8)],
+        )
+        selection = dict(feature_id="combined", interior_point_of=["north", "south"])
+        expected = [{"feature_id": "combined", "geometry": {"type": "Point", "coordinates": [6, 4]}}]
+        self.assertEqual(read_features(path, id_field="provider_id", selections=[selection]), expected)
+        selection["interior_point_of"].reverse()
+        self.assertEqual(read_features(path, id_field="provider_id", selections=[selection]), expected)
+        selection["interior_point_of"] = ["north", "north"]
+        with self.assertRaisesRegex(ValueError, "distinct"):
+            read_features(path, id_field="provider_id", selections=[selection])
+
     def test_land_between_water_features(self):
         water = box(0, 0, 12, 12).difference(box(2, 2, 10, 10))
         path = self.write_geoparquet(

@@ -137,10 +137,10 @@ class DatabaseContractTests(unittest.TestCase):
 
     def test_requires_a_source_when_inserting_or_editing(self):
         insert = ("INSERT INTO atlas.construction_records(id,method,arguments,basis) VALUES "
-                  "('__evidence_required','geodesic_trace',%s,'Trace source figure')")
+                  "('__evidence_required','interpreted_geometry',%s,'Trace source figure')")
         update = ("UPDATE atlas.construction_records SET arguments=%s "
                   "WHERE id='__evidence_required'")
-        arguments = ARGUMENTS["geodesic_trace"]
+        arguments = ARGUMENTS["interpreted_geometry"]
         source_free = Jsonb(dict(arguments, source_ids=[]))
 
         with self.assertRaises(psycopg.errors.CheckViolation) as failure, self.database.transaction():
@@ -161,7 +161,6 @@ class DatabaseContractTests(unittest.TestCase):
                             (True, False), ("Infinity", False)]:
             connector = dict(start=boundary["start"], end=boundary["end"], max_step_m=step)
             self.check("assembled_boundary", dict(boundary, sections=[{"geodesic": connector}]), valid)
-            self.check("geodesic_trace", dict(ARGUMENTS["geodesic_trace"], max_step_metres=step), valid)
 
     def test_drainage_group_keys_cannot_collide_when_read_as_integers(self):
         method = "assembled_boundary"
@@ -259,8 +258,8 @@ class DatabaseContractTests(unittest.TestCase):
             changed,
         )
         self.database.execute(
-            "UPDATE atlas.construction_records SET method='geodesic_trace',arguments=%s WHERE id='__links'",
-            (Jsonb(dict(ARGUMENTS["geodesic_trace"], source_ids=["evidence"])),),
+            "UPDATE atlas.construction_records SET method='interpreted_geometry',arguments=%s WHERE id='__links'",
+            (Jsonb(dict(ARGUMENTS["interpreted_geometry"], source_ids=["evidence"])),),
         )
         self.assertEqual(links(), ["evidence"])
         self.database.execute(
@@ -293,7 +292,7 @@ class DatabaseContractTests(unittest.TestCase):
                 self.check(method, dict(arguments, runtime="unexpected"), False)
                 self.check(method, dict(arguments, unexpected="unused"), False)
                 self.check(method, dict(arguments, basis="Explanation belongs on the row"), False)
-        self.check("unknown", ARGUMENTS["geodesic_trace"], False)
+        self.check("unknown", ARGUMENTS["interpreted_geometry"], False)
 
     def test_required_freeform_json_cannot_be_omitted(self):
         schema = recipe_schema("example", {"value": (Any, True)})
@@ -428,8 +427,8 @@ class DatabaseContractTests(unittest.TestCase):
 
     def test_optional_fields_nested_fields_and_numeric_values(self):
         cases = [
-            ("geodesic_trace", dict(source_ids=[1]), False),
-            ("geodesic_trace", dict(source_ids=[" \t"]), False),
+            ("interpreted_geometry", dict(source_ids=[1]), False),
+            ("interpreted_geometry", dict(source_ids=[" \t"]), False),
             ("assembled_boundary", dict(sources={" ": "raw"}), False),
             ("assembled_boundary", dict(sources={"\u00a0": "raw"}), False),
             ("assembled_boundary", dict(sources={"valid": None}), False),
@@ -491,10 +490,12 @@ class DatabaseContractTests(unittest.TestCase):
                                       expected_tags={"place": 1})]),
                 False,
             ),
-            ("geodesic_trace", dict(points=[[1, True], [0, 0]]), False),
-            ("geodesic_trace", dict(points=[[1, 1, 1], [0, 0]]), False),
-            ("geodesic_trace", dict(source_feature_id="Figure 1"), False),
-            ("geodesic_trace", dict(source_location="Page 2"), False),
+            ("interpreted_geometry", dict(max_step_metres=1000), False),
+            ("selected_vector_features", dict(selections=[dict(feature_id="f", interior_point_of=["a","b"])]), True),
+            ("selected_vector_features", dict(selections=[dict(feature_id="f", interior_point_of=["a"])]), False),
+            ("selected_vector_features", dict(selections=[dict(feature_id="f", interior_point_of=["a","b"], source_feature_id="a")]), False),
+            ("interpreted_geometry", dict(source_feature_id="Figure 1"), False),
+            ("interpreted_geometry", dict(source_location="Page 2"), False),
         ]
         for method, changes, expected in cases:
             with self.subTest(method=method, changes=changes):

@@ -22,14 +22,12 @@ from worldatlas.source_imports.boundaries.boundary_import import (
 )
 from worldatlas.source_imports.interpreted.geometry import interpreted_geometry
 from worldatlas.source_imports.shared.runtime import Runtime
-from worldatlas.source_imports.shared.storage import FeatureResult, LineResult
-from worldatlas.source_imports.traces.geodesic import geodesic_trace
+from worldatlas.source_imports.shared.storage import FeatureResult
 from worldatlas.source_imports.vector.features import selected_vector_features
 
 IMPORTERS = {
     constructor.__name__: constructor
     for constructor in (
-        geodesic_trace,
         assembled_boundary,
         selected_vector_features,
         interpreted_geometry,
@@ -66,7 +64,7 @@ def run_import(
     recipe_id: str,
     *,
     cache_dir: Path | None = None,
-) -> FeatureResult | LineResult | BoundaryResult:
+) -> FeatureResult | BoundaryResult:
     """Run a construction validated when it was saved in Neon.
 
     Pass the saved keyword arguments and a separate ``Runtime`` object
@@ -90,7 +88,7 @@ def run_import(
     if importer is None:
         raise ValueError(f"unsupported source construction method: {method!r}")
     # The database has checked these keyword arguments against this method.
-    invoke = cast(Callable[..., FeatureResult | LineResult | BoundaryResult], importer)
+    invoke = cast(Callable[..., FeatureResult | BoundaryResult], importer)
     return invoke(
         Runtime(
             connect=connect,

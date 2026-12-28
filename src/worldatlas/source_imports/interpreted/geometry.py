@@ -1,9 +1,14 @@
-"""Import explicitly interpreted points and scope areas from cataloged sources."""
+"""Import reviewed points, lines and polygons from cataloged sources."""
 
 import time
+from itertools import pairwise
 from typing import TypedDict
 
-from worldatlas.geodesy.geojson import Point, Polygon
+import numpy as np
+
+from worldatlas.geodesy.geojson import GeoJSONLineString, Point, Polygon, Position
+from worldatlas.geodesy.topology import line_topology
+from worldatlas.geodesy.wgs84 import geodesic_distance
 from worldatlas.shared.text import NonEmptyText
 from worldatlas.source_imports.shared.recipe_types import SourceId
 from worldatlas.source_imports.shared.runtime import Runtime
@@ -19,7 +24,7 @@ class Selection(TypedDict):
     """Name an output feature and supply its reviewed geometry."""
 
     feature_id: NonEmptyText
-    geometry: Point | Polygon
+    geometry: Point | GeoJSONLineString[Position] | Polygon
 
 
 def interpreted_geometry(
@@ -28,7 +33,7 @@ def interpreted_geometry(
     source_ids: list[SourceId],
     selections: list[Selection],
 ) -> FeatureResult:
-    """Store reviewed label points and computation scopes from the recipe.
+    """Save the reviewed coordinates in the recipe without interpolation.
 
     Args:
         runtime: Import resources and saved recipe snapshot.
@@ -46,16 +51,18 @@ def interpreted_geometry(
         raise ValueError(
             "interpreted geometry needs a nonempty list of distinct source IDs"
         )
-    if not selections:
-        raise ValueError("interpreted geometry needs at least one selection")
 
     started = time.monotonic()
-    features: list[Feature] = [
-        {
-            "feature_id": selection["feature_id"],
-            "geometry": selection["geometry"],
-        }
-        for selection in selections
-    ]
+    features: list[Feature] = []
+    for selection in selections:
+        geometry = selection["geometry"]
+        if geometry["type"] == "LineString":
+            # A valid GeoJSON line can still retrace itself or repeat a vertex.
+            points = geometry["coordinates"]
+            if any(geodesic_distance(a, b) == 0 for a, b in pairwise(points)):
+                raise ValueError("consecutive trace points must be distinct")
+            if not line_topology(np.asarray(points, dtype=float)).is_simple:
+                raise ValueError("a figure trace must not cross or retrace itself")
+        features.append({"feature_id": selection["feature_id"], "geometry": geometry})
     feature_ids = save_features(runtime, features)
     return feature_result(feature_ids, time.monotonic() - started)

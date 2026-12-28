@@ -22,6 +22,8 @@ Polygons retain holes by default (`fill_holes: false`). Set `fill_holes: true` t
 
 For a label point, set `"interior_point": {}` on a Polygon selection. For a MultiPolygon, use `"interior_point": {"part": 2}` to choose the third part in the provider's order. The importer validates the selected part and saves a point inside it using Shapely's `representative_point()`. The calculation respects holes, so leave out `fill_holes` and `polygon_containing` for these selections. Check that the point falls in the intended piece after the division boundaries are applied.
 
+For one point inside the combined area of several polygon records on the same layer, supply `feature_id` and `interior_point_of` with at least two distinct provider IDs. The importer takes the union first, then computes one representative point. For example, the open-water reference for the Atlantic Ocean uses the North and South Atlantic S-130 areas together. Check that the result lies in the intended water component.
+
 ### IHO S-130 sea areas
 
 Set `member` to the exact GML file path inside the ZIP archive and omit `layer`. With `id_field` set to `@s130_mrn`, use the IHO Maritime Resource Name (MRN) as `source_feature_id`.

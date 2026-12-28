@@ -36,13 +36,6 @@ class FeatureResult(TypedDict):
     timing: ImportTiming
 
 
-class LineResult(TypedDict):
-    """Identify a saved line and report how many vertices it contains."""
-
-    feature_id: str
-    vertices: int
-
-
 def validate_features(features: Sequence[Feature]) -> list[str]:
     """Check the final batch before preview or storage.
 

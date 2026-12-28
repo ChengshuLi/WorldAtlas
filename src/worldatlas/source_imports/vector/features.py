@@ -48,6 +48,13 @@ class EnclosedLandPoint(TypedDict, closed=True):
     land_containing: tuple[float, float]
 
 
+class UnionInteriorPoint(TypedDict, closed=True):
+    """Label the combined area of several provider polygons."""
+
+    feature_id: NonEmptyText
+    interior_point_of: Annotated[list[NonEmptyText | int], Field(min_length=2)]
+
+
 class VectorSelection(TypedDict, closed=True):
     """Select a provider geometry and optionally refine it or derive a point."""
 
@@ -57,6 +64,9 @@ class VectorSelection(TypedDict, closed=True):
     polygon_containing: NotRequired[tuple[float, float]]
     fill_holes: NotRequired[bool]
     interior_point: NotRequired[PolygonInteriorPoint]
+
+
+type Selection = VectorSelection | EnclosedLandPoint | UnionInteriorPoint
 
 
 def native_geojson_geometry(
@@ -137,11 +147,11 @@ def _polygon_interior_point(
     return _interior_point(polygon)
 
 
-def _interior_point(polygon: Polygon) -> dict[str, Any]:
+def _interior_point(polygon: BaseGeometry) -> dict[str, Any]:
     """Return a verified GeoJSON label inside the polygon.
 
     Args:
-        polygon: Selected land or source polygon, including its holes.
+        polygon: Selected polygon or multipolygon, including its holes.
 
     Returns:
         A point strictly inside the polygon.
@@ -164,31 +174,40 @@ def _fill_holes(shape: BaseGeometry) -> BaseGeometry:
     return union_all([Polygon(part.exterior) for part in get_parts(shape)])
 
 
-def _enclosed_land_point(
-    selection: EnclosedLandPoint, geometries: dict[str, dict[str, Any]]
-) -> dict[str, Any]:
-    """Label one bounded dry area in the union of the selected water records.
+def _polygon_union(
+    ids: list[str | int], geometries: dict[str, dict[str, Any]]
+) -> BaseGeometry:
+    """Combine the selected areas in stable provider ID order.
 
     Args:
-        selection: Water feature IDs and a longitude, latitude hint.
-        geometries: Original provider records indexed by string ID.
+        ids: Polygon IDs from a single source layer.
+        geometries: Provider geometries indexed by string ID.
+
+    Returns:
+        The union of the selected polygons, including any remaining holes.
+    """
+    areas = [validate_geometry(geometries[key]) for key in sorted(set(map(str, ids)))]
+    if not all(isinstance(area, (Polygon, MultiPolygon)) for area in areas):
+        raise ValueError("an area union requires polygon sources")
+    return union_all(areas)
+
+
+def _enclosed_land_point(
+    merged: BaseGeometry, land_containing: tuple[float, float]
+) -> dict[str, Any]:
+    """Label one bounded dry area inside the selected water.
+
+    Args:
+        merged: Union of the water polygons.
+        land_containing: Longitude and latitude inside the intended land.
 
     Returns:
         A point computed from the enclosed polygon, independent of the hint.
 
     Raises:
-        ValueError: The sources are not polygons or the hint is outside land.
+        ValueError: The hint is outside enclosed land.
     """
-    hint = validate_geometry(
-        {"type": "Point", "coordinates": selection["land_containing"]}
-    )
-    water = [
-        validate_geometry(geometries[key])
-        for key in sorted(set(map(str, selection["enclosed_by"])))
-    ]
-    if not all(isinstance(g, (Polygon, MultiPolygon)) for g in water):
-        raise ValueError("enclosed_by requires polygon water sources")
-    merged = union_all(water)
+    hint = validate_geometry({"type": "Point", "coordinates": land_containing})
     # Filling adds only enclosed land. Subtract all water again to keep
     # lakes inside the island out of the label calculation.
     enclosed = _fill_holes(merged).difference(merged)
@@ -435,7 +454,7 @@ def read_features(
     path: Path | str,
     *,
     id_field: str,
-    selections: list[VectorSelection | EnclosedLandPoint],
+    selections: list[Selection],
     member: str | None = None,
     layer: str | None = None,
 ) -> list[Feature]:
@@ -462,7 +481,7 @@ def read_features(
 def _select_features(
     path: Path | str,
     id_field: str,
-    selections: list[VectorSelection | EnclosedLandPoint],
+    selections: list[Selection],
     member: str | None,
     layer: str | None,
 ) -> list[Feature]:
@@ -481,15 +500,14 @@ def _select_features(
     Returns:
         Constructed features in selection order.
     """
-    source_feature_ids = (
-        key
-        for item in selections
-        for key in (
-            item["enclosed_by"]
-            if "enclosed_by" in item
-            else [item["source_feature_id"]]
-        )
-    )
+    source_feature_ids: list[str | int] = []
+    for item in selections:
+        if "enclosed_by" in item:
+            source_feature_ids.extend(item["enclosed_by"])
+        elif "interior_point_of" in item:
+            source_feature_ids.extend(item["interior_point_of"])
+        else:
+            source_feature_ids.append(item["source_feature_id"])
     if Path(path).suffix.lower() in {".osm", ".pbf"}:
         if id_field != "osm_id" or member is not None or layer is not None:
             raise ValueError("raw OSM nodes require osm_id and a standalone file")
@@ -510,7 +528,15 @@ def _select_features(
     result = []
     for selection in selections:
         if "enclosed_by" in selection:
-            value = _enclosed_land_point(selection, geometries)
+            water = _polygon_union(selection["enclosed_by"], geometries)
+            value = _enclosed_land_point(water, selection["land_containing"])
+        elif "interior_point_of" in selection:
+            ids = selection["interior_point_of"]
+            if len(set(map(str, ids))) < 2:
+                raise ValueError(
+                    "interior_point_of needs at least two distinct polygons"
+                )
+            value = _interior_point(_polygon_union(ids, geometries))
         else:
             key = str(selection["source_feature_id"])
             if "expected_tags" in selection:
@@ -528,7 +554,7 @@ def selected_vector_features(
     *,
     source_id: SourceId,
     id_field: NonEmptyText,
-    selections: list[VectorSelection | EnclosedLandPoint],
+    selections: list[Selection],
     member: NonEmptyText | None = None,
     layer: NonEmptyText | None = None,
 ) -> FeatureResult:

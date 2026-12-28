@@ -6,12 +6,12 @@ VALUES ('raw','Test','Test','test:raw','Test','test:license','Test','test/files'
        ('other','Test','Test','test:other','Test','test:license','Test','test/files','other',repeat('b',64),1);
 DO $$
 DECLARE
- input jsonb := '{"source_ids":["raw"],"feature_id":"boundary","points":[[1,1],[0,0]],"max_step_metres":1000}';
+ input jsonb := '{"source_ids":["raw"],"selections":[{"feature_id":"boundary","geometry":{"type":"LineString","coordinates":[[1,1],[0,0]]}}]}';
  invalid jsonb;
  explanation text;
 BEGIN
  INSERT INTO atlas.construction_records(id,method,arguments,basis)
- VALUES ('__construction','geodesic_trace',input,'Trace source figure');
+ VALUES ('__construction','interpreted_geometry',input,'Trace source figure');
  UPDATE atlas.construction_records SET basis=U&'\00a0東京\3000' WHERE id='__construction';
  IF (SELECT basis FROM atlas.construction_records WHERE id='__construction') IS DISTINCT FROM U&'\00a0東京\3000' THEN
   RAISE EXCEPTION 'construction explanation edit was not saved'; END IF;
@@ -23,12 +23,12 @@ BEGIN
  END LOOP;
  BEGIN
   INSERT INTO atlas.construction_records(id,method,arguments,basis)
-  VALUES ('__construction','geodesic_trace',input,'Trace source figure');
+  VALUES ('__construction','interpreted_geometry',input,'Trace source figure');
   RAISE EXCEPTION 'duplicate construction ID accepted';
  EXCEPTION WHEN unique_violation THEN NULL; END;
- FOREACH invalid IN ARRAY ARRAY['[]'::jsonb,'{}'::jsonb,input-'feature_id',input-'source_ids',
+ FOREACH invalid IN ARRAY ARRAY['[]'::jsonb,'{}'::jsonb,input-'selections',input-'source_ids',
  input || '{"source_ids":[1]}',
- input || '{"method":"geodesic_trace"}',input || '{"basis":"Duplicated explanation"}',input || '{"extra":true}'] LOOP
+ input || '{"method":"interpreted_geometry"}',input || '{"basis":"Duplicated explanation"}',input || '{"extra":true}'] LOOP
   BEGIN
    UPDATE atlas.construction_records SET arguments=invalid WHERE id='__construction';
    RAISE EXCEPTION 'invalid construction edit accepted: %',invalid;
