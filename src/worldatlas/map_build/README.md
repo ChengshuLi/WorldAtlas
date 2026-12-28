@@ -60,14 +60,26 @@ All physical stages use the same `Grid`. The builder saves its dimensions and so
 
 For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "osm-land-polygons-split-4326"`. For a ZIP member, put the ID inside `archive`. A direct R2 reference supplies the bucket, key, byte size and SHA-256 in the configuration. [File verification and caching](../source_assets/README.md#how-it-works)
 
-Both worker limits default to the number of logical CPUs available to the Python process, or one if Python cannot determine the count. Set either limit in the build configuration to override it.
-
-- `physical_controls.max_parallel_shards` limits concurrent water shards, source indexing and polygon tile work. Each shard worker acquires and verifies its file before rasterizing it, so one process can download while another rasterizes.
-- `division_workers` limits concurrent work at each hierarchy level. With one worker, the main process runs parents sequentially. With more workers, a lone parent can run independent rules or tiles in parallel, without nesting thread pools. Multiple parents run in separate processes, each handling its own rules in order. Waiting parents start as processes finish. If the level has fewer parents than workers, the parents split the budget evenly for tile work at the start of the level. For example, with 18 workers and 10 parents, the first eight parents in ID order can each process two tiles at once and the other two process one each.
-
 #### Geographic assignments
 
 The builder freezes [the selected Neon records](inputs/README.md#how-it-works) in `input-selection.json`. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
+
+#### Concurrency
+
+Both worker limits default to the number of logical CPUs available to Python, or one if Python cannot determine the count. You can override either limit in the build configuration.
+
+`physical_controls.max_parallel_shards` limits parallel work on water shards, source indexing and polygon tiles. Each shard worker acquires and verifies its file before rasterizing it, so one process can download while another rasterizes.
+
+`division_workers` limits parallel work at each hierarchy level.
+
+- **One worker.** The main process runs all parents sequentially.
+- **One parent with multiple workers.** The main process uses threads for independent rules or for tiles within a single rule. These thread pools never nest.
+- **Multiple parents with multiple workers.** Each active parent runs its rules in order in a separate process. Waiting parents start as processes finish.
+
+Each parent's tile limit stays fixed for the entire level, even as other parents finish.
+
+- **At least as many parents as workers.** Each active parent processes one tile at a time.
+- **Fewer parents than workers.** Parents split the workers evenly, with the remainder going to the first parents in ID order. With 18 workers and 10 parents, the first eight can each process two tiles at once and the last two process one each.
 
 ### From source files to cells
 
