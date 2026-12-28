@@ -146,17 +146,21 @@ def _index_water_tiles(
     tiles: TileGeometryRows = {}
     strip_shapes = []
     west, south, east, north = bounds.T
-    left = np.floor((west - grid.west) / grid.step / tile)
+    # Check bounds in grid coordinates. A point just inside the eastern or
+    # southern edge can round to the exclusive end and produce an invalid key.
+    first_x = (west - grid.west) / grid.step
+    first_y = (grid.north - north) / grid.step
+    left = np.floor(first_x / tile)
     right = np.floor((east - grid.west) / grid.step / tile)
-    top = np.floor((grid.north - north) / grid.step / tile)
+    top = np.floor(first_y / tile)
     bottom = np.floor((grid.north - south) / grid.step / tile)
     single = (
         (left == right)
         & (top == bottom)
-        & (left >= 0)
-        & (top >= 0)
-        & (west < grid.west + grid.width * grid.step)
-        & (north > grid.north - grid.height * grid.step)
+        & (first_x >= 0)
+        & (first_x < grid.width)
+        & (first_y >= 0)
+        & (first_y < grid.height)
     )
     across = (grid.width + tile - 1) // tile
     keys = (top[single] * across + left[single]).astype(np.int64)

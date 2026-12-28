@@ -14,7 +14,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from pydantic import TypeAdapter
 from osgeo import gdal, ogr
-from shapely import contains_xy, from_wkb
+from shapely import box, contains_xy, from_wkb, to_wkb
 from worldatlas.geodesy.ogr import PolygonStrips
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.inputs.configuration import WaterSettings
@@ -22,6 +22,7 @@ from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.physical import water as build
 from worldatlas.shared.text import UNICODE_WHITESPACE
 from worldatlas.map_build.physical import water_batch
+from worldatlas.map_build.physical.sources import create_mask
 from worldatlas.map_build.physical.water_batch import WaterBatch
 from worldatlas.shared.files import sha256_file
 
@@ -420,6 +421,23 @@ class WaterShardTests(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertIsNone(created[0]())
         self.assertEqual(int(raster.ReadAsArray().sum()), 0)
+
+    def test_rounded_bounds_cannot_index_a_tile_past_the_grid(self):
+        grid = Grid(32, 12, 11.25)
+        # The two slivers overlap the grid, but their first column or row
+        # rounds to the exclusive end. Only the last polygon covers a centre.
+        geometry = pa.array([
+            to_wkb(box(np.nextafter(180.0, 0.0), -44, 180, -39)),
+            to_wkb(box(-130, -46, -129, np.nextafter(-45.0, 0.0))),
+            to_wkb(box(170, -44, 179, -35)),
+        ])
+        with create_mask(self.path / 'edges.tif', grid) as raster:
+            status, failed = WaterBatch().burn(raster, geometry, [1, 1, 1], grid, 4)
+            self.assertIsNone(failed)
+            self.assertEqual(status.tolist(), [1, 1, 1])
+            expected = np.zeros((grid.height, grid.width), dtype=np.uint8)
+            expected[-1, -1] = 1
+            np.testing.assert_array_equal(raster.ReadAsArray(), expected)
 
     def test_borrowed_tile_buffer_preserves_existing_burns_and_partial_edge_tiles(self):
         out = self.path / 'edge-kernel'
