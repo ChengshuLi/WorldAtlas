@@ -243,8 +243,7 @@ class RasterizeLandTests(unittest.TestCase):
         self.cfg['land'][0].update(where='keep = 1', files=[{'path': str(self.p), 'sha256': sha256_file(self.p)}])
         self.config.write_text(json.dumps(self.cfg))
         output = self.d / 'selected'
-        batches = b.coastline_batches
-        with patch.object(b, 'coastline_batches', lambda layer, size: batches(layer, 1)), patch.object(
+        with patch.object(b, '_COASTLINE_BATCH_SIZE', 1), patch.object(
             ogr.Layer, 'GetFeature', side_effect=AssertionError('unexpected second read')
         ):
             report = self.rasterize(self.config, output, self.grid)

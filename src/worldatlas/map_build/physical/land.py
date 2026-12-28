@@ -34,6 +34,8 @@ from worldatlas.shared.files import FilePin, write_json
 
 gdal.UseExceptions()
 
+_COASTLINE_BATCH_SIZE = 16_384
+
 
 @dataclass
 class _IndexedLandLayer:
@@ -64,7 +66,7 @@ def _index_land_layer(
     feature_count = 0
     with dataset:
         srs = layer.GetSpatialRef().Clone()
-        for ids, data, shapes in coastline_batches(layer, 16384):
+        for ids, data, shapes in coastline_batches(layer, _COASTLINE_BATCH_SIZE):
             check_cancelled()
             for invalid, reason in (
                 (shp.is_missing(shapes) | shp.is_empty(shapes), 'empty'),
@@ -134,30 +136,28 @@ def run(
     # Check the input files and index the selected polygons before creating outputs.
     for spec in specs:
         checked_files(spec, files)
-    strips = shp.STRtree(
-        [
-            GridWindow(0, width, y, min(y + strip_rows, height)).polygon(grid)
-            for y in range(0, height, strip_rows)
-        ]
-    )
-    layers = [_index_land_layer(spec, strips) for spec in specs]
+    strips = [
+        GridWindow(0, width, y, min(y + strip_rows, height))
+        for y in range(0, height, strip_rows)
+    ]
+    strip_index = shp.STRtree([strip.polygon(grid) for strip in strips])
+    layers = [_index_land_layer(spec, strip_index) for spec in specs]
     feature_counts = [source.feature_count for source in layers]
     os.mkdir(output)
     land_mask = create_mask(output / 'land.tif', grid)
     land_cells = 0
-    for strip, first_row in enumerate(range(0, height, strip_rows)):
+    for i, strip in enumerate(strips):
         check_cancelled()
         if shutil.disk_usage(output).free < minimum_free_bytes:
             raise ValueError(
                 'free disk below configured reserve; partial output left in place'
             )
-        row_count = min(strip_rows, height - first_row)
         strip_raster = gdal.GetDriverByName('MEM').Create(
-            '', width, row_count, 1, gdal.GDT_Byte
+            '', width, strip.bottom - strip.top, 1, gdal.GDT_Byte
         )
-        strip_raster.SetGeoTransform(grid.geotransform(0, first_row))
+        strip_raster.SetGeoTransform(grid.geotransform(strip.left, strip.top))
         for source in layers:
-            batches = source.strips[strip]
+            batches = source.strips[i]
             if batches:
                 polygons = pa.concat_arrays(
                     [data.take(indices) for data, indices in batches]
@@ -167,8 +167,8 @@ def run(
                     gdal.RasterizeLayer(strip_raster, [1], layer, burn_values=[1])
         values = strip_raster.ReadAsArray()
         land_cells += int(np.count_nonzero(values))
-        land_mask.GetRasterBand(1).WriteArray(values, 0, first_row)
-        emit(json.dumps({'rows_done': first_row + row_count, 'land_cells': land_cells}))
+        land_mask.GetRasterBand(1).WriteArray(values, strip.left, strip.top)
+        emit(json.dumps({'rows_done': strip.bottom, 'land_cells': land_cells}))
     check_cancelled()
     land_mask.Close()
     for spec in specs:
