@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator, Sequence
 from fractions import Fraction
+from math import ceil, floor, isfinite
 from typing import Literal, cast
 
 import numpy as np
@@ -152,10 +153,18 @@ def overlapping_grid_shifts(
         Whole-turn shifts in degrees, preferring the original interval when
         it overlaps. Both grid edges count so contacts at either edge survive.
     """
-    # Shift the integer grid limits to avoid rounding the source bounds.
-    for shift in (0, 360, -360):
-        if west <= origin + 360 - shift and east >= origin - shift:
-            yield shift
+    if not (isfinite(west) and isfinite(east)):
+        return
+    # A continuous ring can wind across the date line more than once.
+    # Grid edges are integers. Round the source bounds inward before
+    # subtraction so a near miss cannot round to an exact edge contact.
+    first = -((floor(east) - origin) // 360)
+    last = (origin + 360 - ceil(west)) // 360
+    if first <= 0 <= last:
+        yield 0
+    for turn in range(last, first - 1, -1):
+        if turn:
+            yield 360 * turn
 
 
 def copies_on_signed_grid[T: BaseGeometry](shape: T) -> Iterator[T]:

@@ -43,7 +43,7 @@ The WGS84 distance functions return metres. `geodesic_distance()` takes two `(lo
 | File | Responsibility |
 | --- | --- |
 | [`geojson.py`](geojson.py) | Read GeoJSON into Shapely and check coordinates and geometry validity. |
-| [`topology.py`](topology.py) | Check line crossings and align polygon rings for validation and shared-edge detection. |
+| [`topology.py`](topology.py) | Check line crossings, align polygon rings and extract polygon parts from overlays. |
 | [`longitude.py`](longitude.py) | Align paths and polygon rings, match date-line coordinates and split lines for display. |
 | [`wgs84.py`](wgs84.py) | Measure distances, sample geodesics and convert surface points to ECEF coordinates. |
 | [`ogr.py`](ogr.py) | Load batches of encoded shapes into GDAL. `PolygonStrips` selects the polygon edges needed for each strip of map rows. |

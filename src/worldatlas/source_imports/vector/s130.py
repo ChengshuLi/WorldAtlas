@@ -4,7 +4,6 @@ Recipes select areas by IHO area ID. The XML uses a separate record ID to
 link the records that hold the polygons for one area.
 """
 
-import math
 from collections.abc import Set
 from itertools import pairwise
 from pathlib import Path
@@ -12,12 +11,16 @@ from typing import Any
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
-from shapely import union_all
-from shapely.affinity import translate
-from shapely.geometry import GeometryCollection, MultiPolygon, Polygon, box, mapping
+from shapely import intersection, union_all
+from shapely.geometry import LineString, Polygon, box, mapping
 from shapely.geometry.base import BaseGeometry
 
-from worldatlas.geodesy.longitude import edge_longitude_offset
+from worldatlas.geodesy.longitude import (
+    copies_on_signed_grid,
+    edge_longitude_offset,
+    overlapping_grid_shifts,
+)
+from worldatlas.geodesy.topology import polygon_parts
 from worldatlas.source_assets.archives import archive_member
 
 NS = {"s130": "http://www.iho.int/S130/2.0", "gml": "http://www.opengis.net/gml/3.2"}
@@ -53,25 +56,6 @@ def read_s130_geometries(
         with archive.open(archive_member(archive, member)) as source:
             reader = SeaAreas(ElementTree.parse(source).getroot())
     return {key: reader.geometry(key) for key in provider_ids}
-
-
-def polygon_parts(geometry: BaseGeometry) -> list[Polygon]:
-    """Collect the polygon pieces of a geometry after longitude clipping.
-
-    Args:
-        geometry: Shapely result that may include lines where a polygon
-            only touches a clipping edge.
-
-    Returns:
-        A list of nonempty polygons.
-    """
-    if geometry.is_empty:
-        return []
-    if isinstance(geometry, Polygon):
-        return [geometry]
-    if isinstance(geometry, (MultiPolygon, GeometryCollection)):
-        return [part for child in geometry.geoms for part in polygon_parts(child)]
-    return []
 
 
 def read_ring_coordinates(
@@ -132,31 +116,33 @@ def read_polygon_patch(patch: ElementTree.Element) -> BaseGeometry:
         ValueError: An outline or hole is malformed, or the polygon is invalid.
     """
     exterior = read_ring_coordinates(patch.find(f"gml:exterior/{RING_COORDINATES}", NS))
-    outer_mean_longitude = sum(longitude for longitude, _ in exterior) / len(exterior)
+    polygon = Polygon(exterior)
+    if not polygon.is_valid:
+        raise ValueError("invalid S-130 exterior")
+    west, _, east, _ = polygon.bounds
     holes = []
     for interior in patch.findall("gml:interior", NS):
         hole = read_ring_coordinates(interior.find(RING_COORDINATES, NS))
-        hole_mean_longitude = sum(longitude for longitude, _ in hole) / len(hole)
-        # The outline and hole were unwrapped independently. Bring them into
-        # the same longitude range before building the polygon.
-        shift = 360 * round((outer_mean_longitude - hole_mean_longitude) / 360)
-        holes.append([(x + shift, y) for x, y in hole])
-    polygon = Polygon(exterior, holes)
-    if polygon.is_empty or not polygon.is_valid:
-        raise ValueError("S-130 source surface is empty or invalid")
-    west, _, east, _ = polygon.bounds
+        # The hole starts on the signed grid. Reverse each shift that brings
+        # the exterior there to place the hole on the exterior's grid.
+        for shift in overlapping_grid_shifts(west, east):
+            candidate = [(x - shift, y) for x, y in hole]
+            if polygon.covers(LineString(candidate)):
+                holes.append(candidate)
+                break
+        else:
+            raise ValueError("S-130 hole lies outside its exterior")
+    if holes:
+        polygon = Polygon(exterior, holes)
+        if not polygon.is_valid:
+            raise ValueError("invalid S-130 polygon with holes")
+
     if west >= -180 and east <= 180:
         return polygon
 
-    # Clip every shifted copy that intersects the standard longitude range.
-    world = box(-180, -90, 180, 90)
-    first_turn = math.ceil((-180 - east) / 360)
-    last_turn = math.floor((180 - west) / 360)
-    pieces = []
-    for turn in range(first_turn, last_turn + 1):
-        shifted = translate(polygon, xoff=360 * turn)
-        pieces.extend(polygon_parts(shifted.intersection(world)))
-    return union_all(pieces)
+    copies = list(copies_on_signed_grid(polygon))
+    clipped = intersection(copies, box(-180, -90, 180, 90))
+    return union_all(polygon_parts(clipped))
 
 
 def _linked_record_ids(record: ElementTree.Element, link_tag: str) -> list[str]:

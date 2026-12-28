@@ -15,8 +15,6 @@ from zipfile import ZipFile
 import psycopg
 from psycopg.types.json import Jsonb
 from shapely.geometry import (
-    GeometryCollection,
-    LineString,
     MultiPolygon,
     Point,
     Polygon,
@@ -30,7 +28,6 @@ from worldatlas.source_imports.vector.s130 import (
     EPSG_4326,
     NS,
     SeaAreas,
-    polygon_parts,
     read_polygon_patch,
     read_ring_coordinates,
 )
@@ -270,12 +267,25 @@ class AreaTests(unittest.TestCase):
                     self.assertEqual(area.contains(Point(179, 0.5)), crosses)
                     self.assertEqual(area.contains(Point(0, 0.5)), not crosses)
 
-    def test_clipping_keeps_polygon_area_and_discards_edge_contacts(self):
-        polygon = box(179, 0, 180, 1)
-        clipped = GeometryCollection(
-            [polygon, LineString([(180, 2), (180, 3)]), Polygon()]
-        )
-        self.assertEqual(polygon_parts(clipped), [polygon])
+    def test_date_line_clipping_preserves_holes_on_the_opposite_copy(self):
+        shell = [(178, 0), (-178, 0), (-178, 4), (178, 4), (178, 0)]
+        hole = [(-179.5, 1), (-178.5, 1), (-178.5, 3), (-179.5, 3), (-179.5, 1)]
+        patch = parse_document(polygon_xml(shell, hole))[0]
+        expected = MultiPolygon([
+            box(178, 0, 180, 4),
+            Polygon(box(-180, 0, -178, 4).exterior, [hole]),
+        ])
+        self.assertTrue(read_polygon_patch(patch).equals(expected))
+
+    def test_date_line_clipping_keeps_the_far_end_of_a_winding_strip(self):
+        # The last vertex of the lower edge is at 560° on the continuous grid.
+        edge = [(170, 0), (-60, 10), (70, 20), (-160, 30)]
+        ring = edge + [(x, y + 1) for x, y in reversed(edge)] + [edge[0]]
+        for sign in (1, -1):
+            patch = parse_document(polygon_xml([(sign * x, y) for x, y in ring]))[0]
+            area = read_polygon_patch(patch)
+            self.assertTrue(area.contains(Point(sign * -161, 30)))
+            self.assertAlmostEqual(area.area, 390)
 
     def test_duplicate_xml_ids_and_missing_provider_ids_are_rejected(self):
         cases = (
@@ -323,6 +333,23 @@ class AreaTests(unittest.TestCase):
         )
         self.assertTrue(result.is_valid)
         self.assertEqual(result.bounds, (-180, 70, 180, 90))
+
+    def test_polar_hole_placement_is_independent_of_the_first_vertex(self):
+        shell = [(180, 70), (0, 75), (-180, 70), (-180, 90), (180, 90)]
+        hole = [(-178, 80), (-177, 80), (-177, 81), (-178, 81), (-178, 80)]
+        expected = Polygon(shell, [hole])
+        for i in range(len(shell)):
+            ring = shell[i:] + shell[:i+1]
+            patch = parse_document(polygon_xml(ring, hole))[0]
+            self.assertTrue(read_polygon_patch(patch).equals(expected))
+
+    def test_holes_must_be_inside_the_outline_and_form_a_valid_polygon(self):
+        outside = [(3, 0), (4, 0), (4, 1), (3, 1), (3, 0)]
+        crossing = [(.5, .5), (1.5, 1.5), (1.5, .5), (.5, 1.5), (.5, .5)]
+        for hole in (outside, crossing):
+            patch = parse_document(polygon_xml(SQUARE, hole))[0]
+            with self.assertRaises(ValueError):
+                read_polygon_patch(patch)
 
     def test_ring_that_winds_around_pole_requires_an_explicit_pole_edge(self):
         points = [(-135, 80), (-45, 82), (45, 83), (135, 81), (-135, 80)]

@@ -1,12 +1,13 @@
-"""Represent continuous WGS84 paths for planar topology operations."""
+"""Work with continuous WGS84 paths and polygon overlays."""
 
 from collections.abc import Iterator, Sequence
 from itertools import pairwise
 from typing import NamedTuple, cast
 
 import numpy as np
-from shapely import STRtree, linestrings
+from shapely import STRtree, area, get_parts, linestrings
 from shapely.geometry import LineString
+from shapely.geometry.base import BaseGeometry
 
 from worldatlas.geodesy.longitude import (
     ExactPoint,
@@ -38,6 +39,20 @@ class Topology(NamedTuple):
         return LineString(
             [self.vertices[x, y] for x, y in edge.coords if (x, y) in self.vertices]
         )
+
+
+def polygon_parts(overlay: BaseGeometry | np.ndarray) -> np.ndarray:
+    """Keep the area pieces of a polygon overlay.
+
+    Args:
+        overlay: A Shapely overlay result or an array of results.
+
+    Returns:
+        A flat array of polygons, excluding empty parts and contacts along
+        a point or line.
+    """
+    parts = get_parts(overlay)
+    return parts[area(parts) > 0]
 
 
 def line_edges(xy: np.ndarray, starts: np.ndarray | slice = slice(None)) -> np.ndarray:

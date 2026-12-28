@@ -4,13 +4,22 @@ import unittest
 from unittest.mock import patch
 
 import numpy as np
-from shapely.geometry import LineString, Polygon
+from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Polygon, box
 
 from worldatlas.geodesy import longitude
-from worldatlas.geodesy.topology import line_topology, topology_paths
+from worldatlas.geodesy.topology import line_topology, polygon_parts, topology_paths
 
 
 class TopologyTests(unittest.TestCase):
+    def test_polygon_parts_drop_contacts_in_single_and_batched_overlays(self):
+        west, east = box(-180, 0, -179, 1), box(179, 0, 180, 1)
+        clipped = GeometryCollection(
+            [east, LineString([(180, 2), (180, 3)]), Polygon()]
+        )
+        self.assertEqual(list(polygon_parts(clipped)), [east])
+        batch = np.array([clipped, MultiPolygon([west, east])])
+        self.assertEqual(list(polygon_parts(batch)), [east, west, east])
+
     def test_continuity_and_alignment_share_each_crossing_decision(self):
         # Both edges cross the date line. They intersect each other
         # on the continuous grid even though the net shift is zero.

@@ -1,5 +1,6 @@
 """Check longitude conversion, polygon alignment and date-line crossings."""
 
+import math
 import unittest
 from fractions import Fraction
 
@@ -41,6 +42,16 @@ class LongitudeTests(unittest.TestCase):
                 with self.subTest(origin=origin, west=west, east=east):
                     shifts = overlapping_grid_shifts(origin + west, origin + east, origin)
                     self.assertEqual(list(shifts), expected)
+
+    def test_shifts_preserve_exact_contacts_beyond_one_turn(self):
+        for x, expected in (
+            (math.nextafter(540, 0), [-360]),
+            (540, [-360, -720]),
+            (math.nextafter(540, math.inf), [-720]),
+        ):
+            self.assertEqual(list(overlapping_grid_shifts(x, x)), expected)
+            self.assertCountEqual(list(overlapping_grid_shifts(-x, -x)), [-s for s in expected])
+        self.assertEqual(list(overlapping_grid_shifts(math.nan, math.nan)), [])
 
     def test_projected_extent_keeps_the_nearest_longitude_copies(self):
         for x in (180.0, -180.0):
