@@ -4,7 +4,7 @@ Use [`selected_vector_features`](../README.md#run-one-construction) to import pu
 
 ## How it works
 
-After [recipe validation](../README.md#argument-validation), the importer resolves each provider ID to exactly one feature. A read error, missing or ambiguous ID, or invalid geometry stops the import before any results are saved.
+After [recipe validation](../README.md#argument-validation), the importer resolves each provider ID to exactly one feature and validates the selected geometry. If any read, lookup or validation fails, the importer saves nothing.
 
 ### Vector selections
 
@@ -33,7 +33,7 @@ For example, the Arctic Ocean has MRN `urn:mrn:iho:00AA:01810:173944174678`. The
 
 - **Select one part.** Set `polygon_containing` to a WGS84 `[longitude, latitude]` strictly inside exactly one polygon. Points on boundaries or in holes fail the selection.
 - **Fill holes.** Polygons retain holes by default. Set `fill_holes` to `true` to keep only the exterior rings. The importer applies `polygon_containing` first if supplied. For a [land scope](../../../../docs/geography.md#choose-the-land-scope) covering a lake and its islands, check that every hole belongs inside the intended extent before filling them. Several imported polygons can form one scope.
-- **Label one polygon.** Use `"interior_point": {}` for a Polygon or `"interior_point": {"part": 2}` for the third part of a MultiPolygon in provider order. Omit `fill_holes` and `polygon_containing`. Shapely’s `representative_point()` respects holes. Check which piece contains the point after division.
+- **Label one polygon.** Use `"interior_point": {}` for a Polygon or `"interior_point": {"part": 2}` for the third part of the imported MultiPolygon. Check the part order after assembly, especially for S-130 areas. For `interior_point`, the importer validates only the selected polygon. Omit `fill_holes` and `polygon_containing`. Shapely’s `representative_point()` respects holes. Check which piece contains the point after division.
 - **Label a combined area.** Use `interior_point_of` in place of `source_feature_id` with at least two distinct provider IDs from the same layer. The importer takes the union first, then computes one representative point. For example, the open-water reference for the Atlantic Ocean uses the North and South Atlantic S-130 areas together. Check that the result lies in the intended water component.
 
 ### Inland island labels
