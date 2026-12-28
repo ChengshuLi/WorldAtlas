@@ -2,13 +2,14 @@
 
 from collections.abc import Collection, Mapping, Sequence
 from itertools import pairwise
+from math import floor
 from typing import TypedDict, cast
 
 import numpy as np
 from pyproj import CRS, Transformer
 from scipy.sparse import csr_array
 from scipy.sparse.csgraph import dijkstra
-from shapely.geometry import LineString
+from shapely.geometry import LineString, Point
 
 from worldatlas.geodesy.wgs84 import (
     geodesic,
@@ -299,20 +300,13 @@ def cell_containing_point(
     Raises:
         ValueError: A required point is outside the crop.
     """
-    longitude, latitude = point
-    if abs(longitude) == 180:
-        longitude, latitude = on_native_meridian(point, grid.longitude_reference())
-    x, y = Transformer.from_crs(4326, grid.crs, always_xy=True).transform(
-        longitude, latitude, errcheck=True
-    )
-    row, column = grid.cell_indices(x, y)
-    if not (
-        0 <= row < grid.elevation.shape[0] and 0 <= column < grid.elevation.shape[1]
-    ):
-        if required:
-            raise ValueError('selected source point is outside the terrain domain')
-        return None
-    return row, column
+    height, width = grid.elevation.shape
+    for pixel in grid.pixel_geometries([Point(point)]):
+        if 0 <= pixel.x < width and 0 <= pixel.y < height:
+            return floor(pixel.y), floor(pixel.x)
+    if required:
+        raise ValueError('selected source point is outside the terrain domain')
+    return None
 
 
 def _cells_reachable_from_divide(

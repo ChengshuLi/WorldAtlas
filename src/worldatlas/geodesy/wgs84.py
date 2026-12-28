@@ -275,43 +275,13 @@ def on_native_meridian(point: Sequence[float], reference: float) -> tuple[float,
 
     Args:
         point: Signed WGS84 longitude and latitude in degrees.
-        reference: Longitude from the local terrain crop or a nearby vertex.
+        reference: Longitude of a nearby vertex on the native grid.
 
     Returns:
         The original point with the local spelling of the date line.
     """
     x, y = longitude_key(point)
     return (180.0 if x == -180 and reference > 0 else x), y
-
-
-def native_meridian_parts(line: LineString, reference: float) -> Iterator[LineString]:
-    """Place stretches on the date line on the raster's local meridian.
-
-    Args:
-        line: Continuous line on the signed WGS84 grid.
-        reference: Longitude identifying the local meridian of the terrain crop.
-
-    Yields:
-        Lines in traversal order. Only edges lying entirely on the opposite
-        copy of 180° move. Moving an approach with them could draw a line
-        through Greenwich when GDAL projects its endpoints.
-    """
-    edge, _ = on_native_meridian((180, 0), reference)
-    points = np.asarray(line.coords)
-    opposite = points[:, 0] == -edge
-    move = opposite[:-1] & opposite[1:]
-    if not move.any():
-        yield line
-        return
-    # Adjacent stretches share a vertex, with its own sign on each side.
-    first = 0
-    for stop in np.r_[np.flatnonzero(move[1:] != move[:-1]) + 1, len(move)]:
-        part = points[first : stop + 1]
-        if move[first]:
-            part = part.copy()
-            part[:, 0] = edge
-        yield LineString(part)
-        first = stop
 
 
 def grid_edge(x: np.ndarray, turns: np.ndarray, origin: LongitudeOrigin) -> int | None:

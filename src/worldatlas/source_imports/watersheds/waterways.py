@@ -27,7 +27,7 @@ from osmium.osm import NODE, RELATION, WAY, Node, Relation
 from osmium.osm import Way as OsmWay
 from osmium.osm.types import OSMEntity
 from scipy.cluster.hierarchy import DisjointSet
-from shapely import bounds, line_merge, to_wkb, transform
+from shapely import line_merge, to_wkb
 from shapely.geometry import LineString, MultiLineString, Point, Polygon, box
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
@@ -36,7 +36,6 @@ from worldatlas.geodesy.ogr import geometry_layer
 from worldatlas.geodesy.wgs84 import (
     LongitudePath,
     fits_signed_range,
-    native_meridian_parts,
     shifts_on_grid,
     signed_grid_copies,
     split_dateline,
@@ -1467,22 +1466,9 @@ def rasterize_waterways(
         ValueError: GDAL failed to rasterize a shape.
     """
     values = np.zeros(grid.elevation.shape, dtype='uint8')
-    # Queries use both signs of 180°. Rasterization must draw a stream on
-    # one native meridian. Lake polygons retain their original area.
-    features = list(shapes)
-    shape_bounds = bounds(features)
-    at_edge = np.flatnonzero((shape_bounds[:, 0] == -180) | (shape_bounds[:, 2] == 180))
-    if len(at_edge):
-        reference = grid.longitude_reference()
-        for index in at_edge:
-            line = features[index]
-            if isinstance(line, LineString):
-                first, *rest = native_meridian_parts(line, reference)
-                features[index] = first
-                features.extend(rest)
-    if features:
+    pixels = grid.pixel_geometries(shapes)
+    if len(pixels):
         destination = wrap_array_as_raster(values, None)
-        pixels = transform(features, grid.pixel_positions)
         geometry = pa.array(to_wkb(pixels), type=pa.binary())
         vector, layer = geometry_layer(geometry, destination.GetSpatialRef())
         # Use the same contact rule for a lake and its outgoing stream.

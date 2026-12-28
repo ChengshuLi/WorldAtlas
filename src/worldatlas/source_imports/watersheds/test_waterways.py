@@ -9,7 +9,7 @@ import zipfile
 import numpy as np
 import osmium
 from pyproj import Transformer
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 
 from worldatlas.source_imports.watersheds.boundary import cell_containing_point
 from worldatlas.source_imports.watersheds.terrain import TerrainGrid
@@ -324,6 +324,34 @@ class WaterwayTests(unittest.TestCase):
                     masks, report, _ = rasterize_waterway_destinations(network, assigned, grid)
                     self.assertEqual(report['nearby_ways'], 2)
                     np.testing.assert_array_equal(masks[3], [[True, False], [True, False]])
+
+    def test_date_line_cells_match_the_same_layout_at_greenwich(self):
+        # Compare full masks, including the part of a native cell across 180°.
+        for crs in ('EPSG:4326', 'EPSG:3857'):
+            project = Transformer.from_crs(4326, crs, always_xy=True)
+            step, top = project.transform(.125, .375)
+            for sign in (-1, 1):
+                for extra in (0., .5):
+                    def draw(meridian, source):
+                        edge = project.transform(meridian, 0.)[0]
+                        left = edge - (6 - extra if sign > 0 else extra) * step
+                        grid = TerrainGrid(
+                            np.zeros((6, 6)), (left, step, 0., top, 0., -top / 3), crs
+                        )
+                        x = source + sign * .03125
+                        river = LineString([(source, .29), (x, -.29)])
+                        lake = box(source, -.21, x, .21)
+                        return (
+                            cell_containing_point(grid, (x, .07), required=False),
+                            rasterize_waterways([river], grid),
+                            rasterize_waterways([lake], grid),
+                        )
+
+                    with self.subTest(crs=crs, sign=sign, extra=extra):
+                        expected = draw(0., 0.)
+                        actual = draw(sign * 180., -sign * 180.)
+                        self.assertEqual(actual[0], expected[0])
+                        np.testing.assert_array_equal(actual[1:], expected[1:])
 
     def test_meridian_runs_do_not_move_the_approach_or_fill_a_gap(self):
         # Two stretches on 180° are separated by a bend outside the western crop.

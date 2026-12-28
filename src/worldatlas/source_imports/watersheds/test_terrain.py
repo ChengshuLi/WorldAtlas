@@ -192,7 +192,7 @@ class TerrainTests(unittest.TestCase):
             np.testing.assert_array_equal(grid.elevation, [[1, 2], [3, 4]])
             self.assertEqual(grid.native_origin, (-180., step, 0., 90., 0., -step))
             self.assertEqual(grid.window_offset, (33 * 240, 339 * 240))
-            self.assertEqual(grid.cell_indices(159., 57.), (0, 0))
+            self.assertEqual(cell_containing_point(grid, (159., 57.)), (0, 0))
 
         metadata['NC_GLOBAL#geospatial_lat_resolution'] = '1'
         other = self.raster('other.tif', [[9]], (-180., step, 0., 90., 0., -1.),

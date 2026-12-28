@@ -6,8 +6,13 @@ from math import ulp
 from pathlib import Path
 
 import numpy as np
+import shapely as shp
 from osgeo import gdal, gdal_array, osr
 from pyproj import CRS, Transformer
+from shapely.affinity import translate
+from shapely.geometry.base import BaseGeometry
+
+from worldatlas.geodesy.wgs84 import signed_grid_shifts
 
 gdal.UseExceptions()
 
@@ -249,17 +254,34 @@ class TerrainGrid:
             errcheck=True,
         )
 
-    def longitude_reference(self) -> float:
-        """Choose the date-line sign from the crop, independent of other tiles.
+    def pixel_geometries(self, shapes: Sequence[BaseGeometry]) -> np.ndarray:
+        """Place continuous WGS84 features on the native pixel grid.
+
+        Args:
+            shapes: Points, stream lines or lake polygons in signed degrees.
 
         Returns:
-            The middle longitude of the crop, or its western edge when the
-            projected bounds wrap and averaging would point toward Greenwich.
+            Whole features in pixel coordinates for each longitude turn
+            that meets the crop. Columns come first, followed by rows.
         """
         west, _, east, _ = self.geographic_bounds(force_over=True)
-        return west if east < west else (west + east) / 2
+        if east < west:
+            east += 360
+        # A cell centred on 180° extends onto the other longitude turn.
+        # Shift the entire feature so its edges and holes stay connected.
+        features = np.asarray(shapes, dtype=object)
+        shifts = tuple(signed_grid_shifts(west, east))
+        if len(shifts) > 1:
+            bounds = shp.bounds(features)
+            local = []
+            for shift in shifts:
+                hits = (bounds[:, 0] <= east + shift) & (bounds[:, 2] >= west + shift)
+                for shape in features[hits]:
+                    local.append(translate(shape, xoff=-shift) if shift else shape)
+            features = np.asarray(local, dtype=object)
+        return shp.transform(features, self._pixel_positions)
 
-    def pixel_positions(self, points: np.ndarray) -> np.ndarray:
+    def _pixel_positions(self, points: np.ndarray) -> np.ndarray:
         """Project WGS84 vertices onto the native grid before cropping.
 
         Args:
@@ -271,29 +293,15 @@ class TerrainGrid:
         """
         left, dx, _, top, _, dy = self.native_origin or self.transform
         row, column = self.window_offset
-        x, y = Transformer.from_crs(4326, self.crs, always_xy=True).transform(
-            points[:, 0], points[:, 1], errcheck=True
-        )
+        x, y = Transformer.from_crs(
+            4326, self.crs, always_xy=True, force_over=True
+        ).transform(points[:, 0], points[:, 1], errcheck=True)
         return np.column_stack(
             (
                 _GridAxis(left, dx).positions(x) - column,
                 _GridAxis(top, dy).positions(y) - row,
             )
         )
-
-    def cell_indices(self, x: float, y: float) -> tuple[int, int]:
-        """Locate a position on the native grid relative to this crop.
-
-        Args:
-            x: Easting or longitude in the grid's coordinate system.
-            y: Northing or latitude in the grid's coordinate system.
-
-        Returns:
-            Row and column, possibly outside the crop.
-        """
-        left, dx, _, top, _, dy = self.native_origin or self.transform
-        row, column = self.window_offset
-        return _GridAxis(top, dy).index(y) - row, _GridAxis(left, dx).index(x) - column
 
     def cell_coordinates(
         self,
