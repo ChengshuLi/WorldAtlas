@@ -76,8 +76,11 @@ When the recipe includes a drainage network, the constructor checks the complete
 
 For a fork confirmed by geographic evidence, list its OSM node ID in the corresponding divide section, for example `{"divide": "ridge", "reviewed_forks": [123]}`. Explain the evidence in the recipe’s `basis`. The drainage network must show two outgoing branches reaching the two groups separated by that divide.
 
-- At an exact fork contact, the outgoing branches must leave on opposite sides.
-- If the divide follows the edge of the native terrain cell containing the fork, that cell must drain to both groups. Each outgoing branch must immediately enter a neighboring cell draining only to its own group. Only the crossing where one branch exits the fork cell is permitted. The importer leaves the divide unchanged.
+- **Divide through the fork.** The incoming flow must approach from one side and the two outgoing branches must leave on opposite sides.
+- **Divide along a terrain cell edge.** The importer leaves the divide unchanged and permits one branch to cross it at the cell edge only when all three conditions hold.
+  1. The fork lies strictly inside a native terrain cell away from the crop edge. Only one incoming and two outgoing stream segments touch the cell, with no additional bends or channels.
+  2. The cell drains to exactly the two selected groups. Each outgoing branch crosses directly into a neighboring cell draining only to its own group.
+  3. Of the two edges where the branches exit, the selected divide section follows exactly one in full.
 
 The report lists accepted forks under `shared_drainage_contacts`. Other crossings still fail, even along the same waterway.
 
