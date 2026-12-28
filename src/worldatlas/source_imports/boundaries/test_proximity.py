@@ -51,3 +51,19 @@ class ProximityTests(unittest.TestCase):
         for lon in (x, west):
             distance, _ = PlanarPath(edge).nearest_edge(longitude_copies((lon, 0))[-1])
             self.assertEqual(distance, (Fraction(lon) + 360 - Fraction(x + 360))**2)
+
+    def test_shifted_queries_share_one_alignment_and_keep_exact_vertices(self):
+        x = -100.1
+        west = np.nextafter(x, -180.)
+        paths = [
+            PlanarPath(np.array([[lon, 0.], [lon, 1.]]), np.array([360, 360]))
+            for lon in (west, x)
+        ]
+        first, second = paths
+        aligned = first.aligned
+        np.testing.assert_array_equal(aligned, second.aligned)
+        for order in (paths, paths[::-1]):
+            for lon, expected in zip((west, x), paths):
+                result = nearest_line(order, longitude_copies((lon, .5)), 'arc')
+                self.assertIs(result, expected)
+        self.assertIs(first.aligned, aligned)

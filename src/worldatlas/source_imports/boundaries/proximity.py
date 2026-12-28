@@ -1,8 +1,9 @@
 """Select a boundary path by its distance from a recipe hint."""
 
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from fractions import Fraction
-from typing import NamedTuple
+from functools import cached_property
 
 import numpy as np
 
@@ -31,7 +32,8 @@ def _squared_distance(a: ExactPoint, b: ExactPoint, point: ExactPoint) -> Fracti
     return (x * dy - y * dx) ** 2 / length
 
 
-class PlanarPath(NamedTuple):
+@dataclass(frozen=True, eq=False)
+class PlanarPath:
     """Keep original vertices and whole-turn offsets for a planar query."""
 
     xy: np.ndarray
@@ -50,6 +52,7 @@ class PlanarPath(NamedTuple):
             self.xy[i], 0 if self.offsets is None else int(self.offsets[i])
         )
 
+    @cached_property
     def aligned(self) -> np.ndarray:
         """Place vertices on the working grid for bounding-box searches.
 
@@ -69,7 +72,7 @@ class PlanarPath(NamedTuple):
         Returns:
             Squared distance and the zero-based index of the edge's first vertex.
         """
-        xy = self.aligned()
+        xy = self.aligned
         # The closest vertex bounds the distance from above. A segment can
         # only win if its bounding box reaches that distance.
         q = np.asarray(point, dtype=float)
@@ -112,7 +115,7 @@ def nearest_line(
     winner = None
     tied = False
     for line in lines:
-        xy = line.aligned()
+        xy = line.aligned
         west, south = map(Fraction, np.nextafter(xy.min(axis=0), -np.inf))
         east, north = map(Fraction, np.nextafter(xy.max(axis=0), np.inf))
         # Try the closest copy first. The bounding box can then discard

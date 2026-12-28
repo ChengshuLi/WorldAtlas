@@ -5,7 +5,7 @@ import unittest
 import numpy as np
 from shapely.geometry import LineString
 
-from worldatlas.geodesy.topology import topology_paths
+from worldatlas.geodesy.topology import line_topology, topology_paths
 
 
 class TopologyTests(unittest.TestCase):
@@ -32,6 +32,7 @@ class TopologyTests(unittest.TestCase):
             for path in (source, source[::-1]):
                 plane = topology_paths([path])
                 self.assertEqual(LineString(plane.paths[0]).is_simple, expected)
+                self.assertEqual(line_topology(path).is_simple, expected)
 
     def test_touch_and_one_digit_gap_remain_distinct_across_a_wide_path(self):
         x = -.1
@@ -42,3 +43,35 @@ class TopologyTests(unittest.TestCase):
             for points in (values, values[::-1]):
                 line = LineString(topology_paths([points]).paths[0])
                 self.assertEqual(line.is_simple, end < x)
+                self.assertEqual(line_topology(points).is_simple, end < x)
+
+    def test_wide_path_ignores_repeated_positions_but_rejects_backtracking(self):
+        path = [(50., 0.), (170., 0.), (-150., 0.), (-150., 0.), (-150., 2.)]
+        for suffix, simple, closed in [
+            ([], True, False),
+            ([(-150., 1.)], False, False),
+            ([(170., 2.), (50., 0.)], True, True),
+            ([(170., 2.), (80., 0.), (50., 0.)], False, True),
+            ([(170., 0.)], False, False),
+            ([(170., -1.)], False, False),
+        ]:
+            source = np.array(path + suffix)
+            for points in (source, source[::-1]):
+                with self.subTest(points=points):
+                    result = line_topology(points)
+                    self.assertEqual(result.is_simple, simple)
+                    self.assertEqual(result.is_closed, closed)
+                    self.assertEqual(result.is_ring, simple and closed)
+                    np.testing.assert_array_equal(result.vertices, points)
+
+    def test_parallel_crossings_use_only_the_original_edges(self):
+        # Every long diagonal has a box that overlaps the other diagonals.
+        # A sweep across the vertex coordinates would add 25,440 points.
+        i = np.arange(320)
+        side = (i % 4 == 1) | (i % 4 == 2)
+        x = 50 + side * 150 + i / len(i)
+        y = -60 + side * 120 - i / len(i)
+        xy = np.column_stack((np.where(x > 180, x - 360, x), y))
+        result = line_topology(xy)
+        self.assertTrue(result.is_simple)
+        self.assertIs(result.vertices, xy)

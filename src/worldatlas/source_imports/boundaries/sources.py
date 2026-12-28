@@ -23,7 +23,7 @@ from shapely.geometry import LineString, MultiPolygon, Polygon
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import Position, read_geometry, validate_geometry
-from worldatlas.geodesy.topology import Topology, topology_paths
+from worldatlas.geodesy.topology import Topology, line_topology, topology_paths
 from worldatlas.geodesy.wgs84 import (
     fits_signed_grid,
     longitude_in_range,
@@ -263,7 +263,7 @@ def _polygon_ring_arc(
     )
     aligned = line
     if not fits_signed_grid(line):
-        aligned = LineString(topology_paths([get_coordinates(line)]).paths[0])
+        aligned = line_topology(get_coordinates(line))
     if aligned.is_closed or not aligned.is_simple:
         raise ValueError('the selected polygon arc must be a simple open line')
     return line

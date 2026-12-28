@@ -10,14 +10,14 @@ from itertools import pairwise
 from typing import TYPE_CHECKING, NamedTuple, TypedDict, cast
 
 import numpy as np
-from shapely import get_coordinates, linestrings
+from shapely import get_coordinates
 from shapely import intersection as intersect_geometries
 from shapely.geometry import LineString, Point
 from shapely.geometry.base import BaseGeometry, BaseMultipartGeometry
 from shapely.strtree import STRtree
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.geodesy.topology import continuous_line, topology_paths
+from worldatlas.geodesy.topology import edge_contacts, line_edges, line_topology
 from worldatlas.geodesy.wgs84 import (
     ExactPoint,
     LongitudeOrigin,
@@ -238,19 +238,6 @@ class WaypointConnection(TypedDict):
     waypoints: list[WaypointConnector]
 
 
-def _line_edges(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
-    """Create straight edges in source order.
-
-    Args:
-        starts: N-by-2 array of starting vertices.
-        ends: N-by-2 array of corresponding ending vertices.
-
-    Returns:
-        One Shapely line per pair of vertices.
-    """
-    return cast(np.ndarray, linestrings(np.stack((starts, ends), axis=1)))
-
-
 def route_line_through_waypoints(
     line: LineString, points: Sequence[Sequence[float]], max_step_m: float
 ) -> tuple[LineString, list[WaypointConnector]]:
@@ -276,7 +263,7 @@ def route_line_through_waypoints(
         raise ValueError('positive geodesic spacing is required')
     coordinates = np.asarray(line.coords)
     groups = _nearest_waypoint_attachments(coordinates, points)
-    edges = _line_edges(coordinates[:-1], coordinates[1:])
+    edges = line_edges(coordinates)
     tree = STRtree(edges)
 
     def connector(group: _WaypointAttachments) -> list[tuple[float, ...]]:
@@ -439,39 +426,6 @@ class Section:
         return PlanarPath(get_coordinates(cast(LineString, self.path)), self.offsets)
 
 
-def _edge_contacts(
-    a: ExactPoint, b: ExactPoint, c: ExactPoint, d: ExactPoint
-) -> set[ExactPoint]:
-    """Intersect two closed edges before rounding any constructed vertex.
-
-    Args:
-        a: Start of the first edge.
-        b: End of the first edge.
-        c: Start of the second edge.
-        d: End of the second edge, equal to c for a point query.
-
-    Returns:
-        An isolated contact, both ends of an overlap, or an empty set.
-    """
-    # Solve a + t (b - a) = c + u (d - c) on the two unit intervals.
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    ex, ey = d[0] - c[0], d[1] - c[1]
-    x, y = c[0] - a[0], c[1] - a[1]
-    det = dx * ey - dy * ex
-    t, u = x * ey - y * ex, x * dy - y * dx
-    if det:
-        t /= det
-        if 0 <= t <= 1 and 0 <= u / det <= 1:
-            return {(a[0] + dx * t, a[1] + dy * t)}
-        return set()
-    if t or u:
-        return set()
-    # Lexicographic order follows any straight segment, including a vertical one.
-    first = max(min(a, b), min(c, d))
-    last = min(max(a, b), max(c, d))
-    return {first, last} if first <= last else set()
-
-
 def _candidate_vertices(
     path: PlanarPath,
     edges: np.ndarray,
@@ -504,13 +458,12 @@ def _grid_contacts(
     """
     left = cast(LineString, first.path)
     source = first.coordinates()
-    aligned = source.aligned()
-    tree = STRtree(_line_edges(aligned[:-1], aligned[1:]))
+    aligned = source.aligned
+    tree = STRtree(line_edges(aligned))
     if isinstance(second, Section):
         right = cast(LineString, second.path)
         other = second.coordinates()
-        xy = other.aligned()
-        queries = _line_edges(xy[:-1], xy[1:])
+        queries = line_edges(other.aligned)
     else:
         right = None
         point = point_on_grid(second, LineString(aligned), 0)
@@ -525,7 +478,7 @@ def _grid_contacts(
     for j, i in zip(rows.tolist(), columns.tolist(), strict=True):
         a, b = first_points[i], first_points[i + 1]
         c, d = second_points[j], second_points[j + 1]
-        for hit in _edge_contacts(a, b, c, d):
+        for hit in edge_contacts(a, b, c, d):
             x, y = hit
             join = Join((float(longitude_in_range(x, -180)), float(y)))
             join.positions.append((left, _edge_position(i, a, b, hit)))
@@ -592,7 +545,7 @@ def _trim_line(
     """
     source = cast(LineString, section.path)
     path = section.coordinates()
-    xy = path.aligned()
+    xy = path.aligned
     line = LineString(xy) if section.offsets is not None else source
 
     start_point = point_on_grid(first.point, line, origin)
@@ -632,11 +585,7 @@ def _trim_line(
     right = high.vertex + int(bool(high.fraction))
     indices = np.arange(left, right)
     if through is not None:
-        ring = (
-            LineString(topology_paths([path.xy]).paths[0])
-            if section.offsets is not None
-            else source
-        )
+        ring = line_topology(path.xy) if section.offsets is not None else source
         if not ring.is_ring or start == end:
             raise ValueError('arc_through requires two distinct points on a ring')
         # Both arcs share the same cuts, including off-vertex intersections.
@@ -778,11 +727,12 @@ def assemble_boundary_line(
         coordinates.append(retained)
         count += len(retained)
 
-    values = np.concatenate(coordinates)
-    values, line = continuous_line(values, longitude_origin)
+    line = line_topology(
+        np.concatenate(coordinates), signed_only=longitude_origin == -180
+    )
+    values = line.vertices
     if (
         not line.is_simple
-        or not line.is_valid
         or not np.isfinite(values).all()
         or np.any(np.abs(values[:, 0]) > 180)
         or np.any(np.abs(values[:, 1]) > 90)

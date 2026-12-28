@@ -3,9 +3,10 @@
 from collections.abc import Sequence
 from fractions import Fraction
 from itertools import pairwise
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 import numpy as np
+from shapely import STRtree, linestrings
 from shapely.geometry import LineString
 
 from worldatlas.geodesy.wgs84 import (
@@ -39,37 +40,157 @@ class Topology(NamedTuple):
         )
 
 
-def continuous_line(
-    xy: np.ndarray, origin: LongitudeOrigin
-) -> tuple[np.ndarray, LineString]:
-    """Separate the retained signed route from the line used to check simplicity.
+def line_edges(xy: np.ndarray) -> np.ndarray:
+    """Create straight edges in source order.
 
     Args:
-        xy: N-by-2 signed coordinates of the retained vertices.
-        origin: Western edge of the route's working grid in degrees.
+        xy: N-by-2 array of continuous planar coordinates.
 
     Returns:
-        Coordinates for storage and a continuous line for GEOS. When a
-        crossing was trimmed away, a vertex on 180° takes the sign of
-        the retained side.
+        One Shapely line per consecutive pair of vertices.
+    """
+    return cast(np.ndarray, linestrings(np.stack((xy[:-1], xy[1:]), axis=1)))
+
+
+def edge_contacts(
+    a: ExactPoint, b: ExactPoint, c: ExactPoint, d: ExactPoint
+) -> set[ExactPoint]:
+    """Intersect two closed edges before rounding any constructed vertex.
+
+    Args:
+        a: Start of the first edge.
+        b: End of the first edge.
+        c: Start of the second edge.
+        d: End of the second edge, equal to c for a point query.
+
+    Returns:
+        An isolated contact, both ends of an overlap, or an empty set.
+    """
+    # Solve a + t (b - a) = c + u (d - c) on the two unit intervals.
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    ex, ey = d[0] - c[0], d[1] - c[1]
+    x, y = c[0] - a[0], c[1] - a[1]
+    det = dx * ey - dy * ex
+    t, u = x * ey - y * ex, x * dy - y * dx
+    if det:
+        t /= det
+        if 0 <= t <= 1 and 0 <= u / det <= 1:
+            return {(a[0] + dx * t, a[1] + dy * t)}
+        return set()
+    if t or u:
+        return set()
+    # Lexicographic order follows any straight segment, including a vertical one.
+    first = max(min(a, b), min(c, d))
+    last = min(max(a, b), max(c, d))
+    return {first, last} if first <= last else set()
+
+
+class LineTopology(NamedTuple):
+    """Describe a path without adding vertices to the stored line."""
+
+    vertices: np.ndarray
+    is_simple: bool
+    is_closed: bool
+
+    @property
+    def is_ring(self) -> bool:
+        """Check whether the path is a simple closed line.
+
+        Returns:
+            True when the two arcs of a ring can be selected.
+        """
+        return self.is_closed and self.is_simple
+
+
+def _exact_plane(
+    paths: Sequence[np.ndarray], origin: LongitudeOrigin, shifts: Sequence[np.ndarray]
+) -> list[np.ndarray] | None:
+    """Place paths together when translation preserves every coordinate.
+
+    Args:
+        paths: Original longitude and latitude arrays.
+        origin: Western edge of the continuous grid in degrees.
+        shifts: Per-vertex whole-turn offsets for each path.
+
+    Returns:
+        Paths relative to the grid centre, or None when rounding is possible.
+    """
+    # By Sterbenz's lemma, subtracting 180 from [90, 360] or adding it
+    # to [-180, -90] is exact. Wider spans need the original coordinates.
+    if origin == 0 and any(np.any(np.abs(xy[:, 0]) < 90) for xy in paths):
+        return None
+    centre = origin + 180
+    return [
+        np.column_stack((xy[:, 0] + (turn - centre), xy[:, 1]))
+        for xy, turn in zip(paths, shifts, strict=True)
+    ]
+
+
+def line_topology(xy: np.ndarray, *, signed_only: bool = False) -> LineTopology:
+    """Check a line or ring without subdividing its edges.
+
+    Args:
+        xy: N-by-2 longitude and latitude pairs.
+        signed_only: Require a continuous line on the signed grid.
+
+    Returns:
+        Source vertices and the line's simplicity and closure. If trimming
+        removed a crossing, 180° takes the sign of the retained side.
 
     Raises:
-        ValueError: An edge crosses the cut of the signed grid unexpectedly.
+        ValueError: The line cannot use the required grid.
     """
-    if not longitude_offsets(xy[:, 0]).any():
-        return xy, LineString(xy)
-    if origin == -180:
-        raise ValueError('assembled boundary is not a continuous WGS84 line')
-    plane = topology_paths([xy])
-    working = plane.paths[0]
-    if plane.vertices is None:
-        # Only the sign at 180° can differ on a continuous signed grid.
-        xy = working
-    return xy, LineString(working)
+    working = xy
+    if longitude_offsets(xy[:, 0]).any():
+        if signed_only:
+            raise ValueError('assembled boundary is not a continuous WGS84 line')
+        origin, shifts = align_longitudes([xy[:, 0]])
+        plane = _exact_plane([xy], origin, shifts)
+        if plane is None:
+            return _indexed_line(xy, shifts[0])
+        working = plane[0]
+        if origin == -180:
+            xy = working
+    line = LineString(working)
+    return LineTopology(xy, line.is_valid and line.is_simple, line.is_closed)
+
+
+def _indexed_line(xy: np.ndarray, turns: np.ndarray) -> LineTopology:
+    """Check exact edge contacts in a wide path crossing the date line.
+
+    Args:
+        xy: N-by-2 original coordinates.
+        turns: Whole-turn offsets in degrees for the source vertices.
+
+    Returns:
+        Original vertices and the topology of the continuous path.
+    """
+    # Keep duplicate vertices in storage, but omit zero-length edges when
+    # determining adjacency. Rounded coordinates only prune disjoint boxes.
+    points = [exact_point(p, int(t)) for p, t in zip(xy, turns, strict=True)]
+    keep = [i for i, point in enumerate(points) if i == 0 or point != points[i - 1]]
+    points = [points[i] for i in keep]
+    closed = points[0] == points[-1]
+    edges = line_edges(np.column_stack((xy[:, 0] + turns, xy[:, 1]))[keep])
+    tree = STRtree(edges)
+    # Query one edge at a time so even overlapping boxes use linear storage.
+    for i, edge in enumerate(edges):
+        a, b = points[i], points[i + 1]
+        candidates = tree.query(edge)
+        for j in candidates[candidates > i].tolist():
+            c, d = points[j], points[j + 1]
+            # Consecutive edges meet at b. They can only overlap if they
+            # reverse direction, including on vertical runs.
+            if j == i + 1 and (a < b < d or d < b < a):
+                continue
+            adjacent = j == i + 1 or (closed and i == 0 and j == len(edges) - 1)
+            if len(edge_contacts(a, b, c, d)) > int(adjacent):
+                return LineTopology(xy, False, closed)
+    return LineTopology(xy, True, closed)
 
 
 def topology_paths(paths: Sequence[np.ndarray]) -> Topology:
-    """Represent paths for incidence, simplicity and polygon overlay only.
+    """Align all rings of a polygon selection for GEOS validation or overlay.
 
     Args:
         paths: N-by-2 arrays of original coordinates, one per line or ring.
@@ -79,22 +200,10 @@ def topology_paths(paths: Sequence[np.ndarray]) -> Topology:
         Distances and positions must use the original coordinates instead.
     """
     origin, shifts = align_longitudes([path[:, 0] for path in paths])
-    if origin == -180:
-        return Topology(
-            [
-                np.column_stack((xy[:, 0] + turn, xy[:, 1]))
-                for xy, turn in zip(paths, shifts, strict=True)
-            ]
-        )
-
-    # Within a quarter turn of the date line, subtracting 180 from a
-    # longitude in [90, 360] (or adding it in [-180, -90]) is exact by
-    # Sterbenz's lemma. No precision test or inverse transform is needed.
-    if all(np.all(np.abs(xy[:, 0]) >= 90) for xy in paths):
-        plane = [
-            np.column_stack((xy[:, 0] + (turn - 180), xy[:, 1]))
-            for xy, turn in zip(paths, shifts, strict=True)
-        ]
+    plane = _exact_plane(paths, origin, shifts)
+    if plane is not None:
+        if origin == -180:
+            return Topology(plane)
         return Topology(
             plane,
             {

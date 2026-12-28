@@ -356,6 +356,7 @@ class SourceGeometryTests(unittest.TestCase):
             [[179, 0], [-179, 0], [-179, 1], [179, 1], [179, 0]],
             [[-1, 1], [1, 1], [1, 2], [-1, 2], [-1, 1]],
             [[179, 1], [-179, 1], [-179, 2], [179, 2], [179, 1]],
+            [[179, 1], [-180, 1], [-180, 2], [179, 2], [179, 1]],
         ]
         path.write_text(json.dumps(dict(type='FeatureCollection', features=[
             dict(type='Feature', properties={'key': i},
@@ -373,6 +374,10 @@ class SourceGeometryTests(unittest.TestCase):
             self.assertEqual(sorted((abs(x), y) for x, y in boundary(a,b)), [(180,0), (180,1)])
         for a,b in [(2,4), (4,2)]:
             self.assertEqual(sorted(boundary(a,b)), [[-179,1],[179,1]])
+        # Both basins stay on the eastern side. The provider spells the
+        # same endpoint as +180 and -180 in the two rings.
+        for a, b in [(0, 5), (5, 0)]:
+            self.assertEqual(sorted(boundary(a, b)), [[179, 1], [180, 1]])
         for a,b in [(2,3), (3,2)]:
             with self.assertRaisesRegex(ValueError, 'Greenwich'):
                 boundary(a,b)
