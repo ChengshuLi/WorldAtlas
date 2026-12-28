@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 
 from worldatlas.geodesy.wgs84 import geodesic_distances
-from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
     tile_centers_and_radii,
@@ -86,6 +86,11 @@ class GridTests(unittest.TestCase):
                 )
                 self.assertEqual(grid.cell_at(math.nextafter(-180, 0), 90), (0, 0))
                 self.assertIsNone(grid.cell_at(math.nextafter(180, math.inf), 90))
+
+    def test_window_slices_use_local_rows_then_columns(self):
+        outer = GridWindow(20, 31, 10, 15)
+        corner = list(outer.tiles(4))[-1]
+        self.assertEqual(corner.slices_in(outer), (slice(4, 5), slice(8, 11)))
 
     def test_window_for_extent_clips_to_the_grid_without_wrapping(self):
         grid = Grid(8, 3, 45)

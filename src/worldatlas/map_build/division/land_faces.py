@@ -36,13 +36,12 @@ from worldatlas.map_build.physical.land_tiles import (
     save_tile,
 )
 from worldatlas.map_build.physical.land_topology import (
-    WINDOW_SIDE,
-    Borders,
     CutFaces,
     LandTile,
     WindowComponents,
     polygon_contacts,
     polygon_parts,
+    restore_whole_windows,
 )
 
 
@@ -211,40 +210,6 @@ def _expand_runs(
     return edges[:, :-1]
 
 
-def _whole_windows(
-    tile: GridWindow,
-    parent: np.ndarray,
-    labels: np.ndarray,
-    counts: np.ndarray,
-    edges: np.ndarray,
-) -> dict[GridWindow, WindowComponents]:
-    """Recover pre-join components only where the full window belongs to the parent.
-
-    Returns:
-        Window-local labels and contacts for a fresh round of joins.
-    """
-    contacts = [Borders([], [], [], []) for _ in counts]
-    for i, side, a, b, k in edges.tolist():
-        contacts[int(i)][int(side)].append((a, b, int(k)))
-    result = {}
-    offset = 0
-    for window, count, borders in zip(
-        tile.tiles(WINDOW_SIDE), counts.tolist(), contacts, strict=True
-    ):
-        region = np.s_[
-            window.top - tile.top : window.bottom - tile.top,
-            window.left - tile.left : window.right - tile.left,
-        ]
-        if parent[region].all():
-            # Adjacent windows can disappear after clipping. Remove the old
-            # offset before TileGraph numbers the surviving pieces again.
-            local = labels[region]
-            np.subtract(local, offset, out=local, where=local != 0)
-            result[window] = WindowComponents(local, count, borders)
-        offset += count
-    return result
-
-
 def _parent_land(
     archive: ZipFile,
     key: int | None,
@@ -270,7 +235,7 @@ def _parent_land(
             if parent is not None and 'window_ids' in saved:
                 labels = _expand_runs(tile, *locations, values=saved['window_ids'])
                 mask = (labels != 0).astype(np.int8)
-                reuse = _whole_windows(
+                reuse = restore_whole_windows(
                     tile, parent, labels, saved['window_counts'], saved['window_edges']
                 )
             else:

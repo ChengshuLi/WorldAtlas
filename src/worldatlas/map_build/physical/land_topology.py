@@ -316,6 +316,44 @@ class WindowIndex:
             self.edges.extend((index, side, a, b, k) for a, b, k in edge)
 
 
+def restore_whole_windows(
+    tile: GridWindow,
+    parent: np.ndarray,
+    labels: np.ndarray,
+    counts: np.ndarray,
+    edges: np.ndarray,
+) -> dict[GridWindow, WindowComponents]:
+    """Recover dry-land components in windows fully inside the parent.
+
+    Args:
+        tile: Physical tile containing the windows in map order.
+        parent: Tile-sized mask of the parent's land and water cells.
+        labels: Pre-join polygon IDs. Reused windows are renumbered in place.
+        counts: Number of polygons in each window, including those without cells.
+        edges: Rows of window index, side, start, end and local polygon ID.
+
+    Returns:
+        Local labels and edge contacts for joining the surviving windows.
+    """
+    contacts = [Borders([], [], [], []) for _ in counts]
+    for i, side, a, b, k in edges.tolist():
+        contacts[int(i)][int(side)].append((a, b, int(k)))
+    result = {}
+    offset = 0
+    for window, count, borders in zip(
+        tile.tiles(WINDOW_SIDE), counts.tolist(), contacts, strict=True
+    ):
+        region = window.slices_in(tile)
+        if parent[region].all():
+            # Adjacent windows can disappear after clipping. Remove the old
+            # offset before TileGraph numbers the surviving pieces again.
+            local = labels[region]
+            np.subtract(local, offset, out=local, where=local != 0)
+            result[window] = WindowComponents(local, count, borders)
+        offset += count
+    return result
+
+
 class LandTile:
     """Share the clipped landmass geometry between the two component layers."""
 
@@ -375,10 +413,7 @@ class LandTile:
         graph = TileGraph(window, wrap=False)
         labels = record.labels if record is not None else np.zeros(mask.shape, np.int32)
         for tile, piece in self._pieces.items():
-            x, r, y, b = tile
-            region = np.s_[
-                y - window.top : b - window.top, x - window.left : r - window.left
-            ]
+            region = tile.slices_in(window)
             if isinstance(piece, WindowComponents):
                 local, count, contacts = piece
             else:
