@@ -12,9 +12,7 @@ The drainage definition groups source basin values by where they drain. For exam
 
 Group IDs are local to the recipe. A stream’s group can come from the basin covering its outlet, or the recipe can name known destinations with `waterway_groups`. For example, if `A → B` reaches a fork at B and the two branches drain to groups 3 and 7, the stretch from A to B belongs to both groups. An unknown destination uses `-1` where the code needs a single label.
 
-When `basins` selects a Shapefile in a ZIP, GDAL opens the selected `.shp` member and reads its companion files inside the archive. The provider attribute named by `basin_attribute` supplies the IDs used in `groups`. Basin lookups for terrain exits and coastal land outlets are batched, with all basin matches retained for each cell.
-
-Terrain readers also open selected ZIP members through GDAL. GeoJSON readers stream selected members through Python's ZIP library.
+GDAL reads selected basin and terrain files directly from ZIP archives. When `basins` selects a `.shp` member, GDAL also reads its companion files from the archive. The provider attribute named by `basin_attribute` supplies the IDs used in `groups`. Basin lookups for terrain exits and coastal land outlets are batched, with all basin matches retained for each cell.
 
 Before processing terrain, the constructor checks rivers that intersect the analysis areas and follows their downstream connections. Missing coordinates or an unresolved route stop the run with the relevant way and node IDs. This includes a fork with one known branch and one unresolved branch. Check source coverage, supply any missing published reaches or correct the source-backed destination references, then rerun. Unrelated waterways outside the analysis do not block construction.
 
@@ -28,7 +26,7 @@ Pyosmium reads both OSM XML and PBF. ZIP members are unpacked to temporary files
 
 ### Lakes with a known outlet
 
-A flat lake surface can send a calculated divide through the lake. When the lake has a verified downstream destination, add `lakes` to the relevant `drainage` definition. Each entry selects one vector layer. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
+A flat lake surface can send a calculated divide through the lake. When the lake has a verified downstream destination, add `lakes` to the relevant `drainage` definition. Each entry selects one polygon layer. Follow the [vector selection guide](../vector/README.md#vector-selections) for `id_field`, `member` and `layer`. Map each lake’s provider ID to the outgoing OSM way ID in `waterways`. For example, lake `A` drains through way `42`.
 
 ```json
 {
