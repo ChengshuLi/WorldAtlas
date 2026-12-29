@@ -397,8 +397,14 @@ def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
             read_verified_object(storage, bucket, inputs["r2_key"], inputs), candidate
         )
         expected = approved["selection"]
-        if approved["run"]["divide"] is not None or not expected["geography"]["rules"]:
-            raise ValueError("publication requires a complete map build")
+        run = approved["run"]
+        # Only database builds save the generated land colors on the candidate.
+        if (
+            run["divide"] is not None
+            or run.get("save_colors_to_neon") is not True
+            or not expected["geography"]["rules"]
+        ):
+            raise ValueError("publication requires a complete map build from Neon")
         sources = physical_catalog_source_ids(approved["configuration"]["sources"])
         with db.transaction():
             _copy_geography(db)

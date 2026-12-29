@@ -721,7 +721,9 @@ class PublicationTests(unittest.TestCase):
         self.archive = dict(
             schema=SCHEMA, release_id=self.candidate, selection=self.approved,
             configuration={"sources": {"land_config": {"land": []}, "inland_water": {"files": []}}},
-            report={}, run={"divide": None}, source_code={"test": {}},
+            report={},
+            run={"divide": None, "save_colors_to_neon": True},
+            source_code={"test": {}},
         )
         self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
         self.manifest = {"objects": self.assets()}
@@ -842,8 +844,12 @@ class PublicationTests(unittest.TestCase):
         self.assertFalse(any(call.args[0].startswith("UPDATE") for call in self.db.execute.call_args_list))
 
     def test_invalid_build_never_replaces_geography(self):
-        for divide, rules in (([5], [{"id": "land"}]), (None, [])):
-            self.archive["run"]["divide"] = divide
+        for divide, from_database, rules in (
+            ([5], True, [{"id": "land"}]),
+            (None, False, [{"id": "land"}]),
+            (None, True, []),
+        ):
+            self.archive["run"] = {"divide": divide, "save_colors_to_neon": from_database}
             self.approved["geography"]["rules"] = rules
             self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
             self.manifest = {"objects": self.assets()}
