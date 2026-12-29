@@ -29,7 +29,7 @@ SUITES = {
     'source_assets': True,
     'source_imports': True,
     'map_build': True,
-    'map_releases': False,
+    'map_releases': True,
     'shared': False,
 }
 

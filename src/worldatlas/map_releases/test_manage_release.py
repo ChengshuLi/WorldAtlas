@@ -15,7 +15,11 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import psycopg
 from botocore.exceptions import ClientError
+
+from worldatlas.map_build.inputs.selection import read_source_assets
+from worldatlas.source_assets.test_support import insert_source
 
 from worldatlas.shared.r2 import R2Client, R2ObjectMissing
 from worldatlas.map_build.execution.code_archive import SCHEMA as SOURCE_SCHEMA
@@ -30,7 +34,7 @@ from worldatlas.map_releases.catalog import (
     version,
 )
 from worldatlas.map_releases.inputs import (
-    FILENAME,
+    FILENAME, SCHEMA,
     read_inputs,
     restore_inputs,
     write_inputs,
@@ -698,7 +702,7 @@ class CatalogTests(unittest.TestCase):
                 validate_manifest({"objects": {"rows.u32le.gz": asset | changes}}, candidate)
 
 
-class PublicationTests(unittest.TestCase):
+class PublicationFixture(unittest.TestCase):
     """Verify the order of catalog commits, homepage writes, and cleanup."""
 
     def setUp(self):
@@ -709,30 +713,17 @@ class PublicationTests(unittest.TestCase):
             name: name.encode()
             for name in ("index.html", "rows.u32le.gz", "runs.u32le.gz", "inputs.json.gz")
         }
+        self.archive = dict(
+            schema=SCHEMA, release_id=self.candidate, selection=selection(),
+            configuration={"sources": {"land_config": {"land": []}, "inland_water": {"files": []}}},
+            report={}, run={"divide": None}, source_code={"test": {}},
+        )
+        self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
         self.manifest = {"objects": self.assets()}
-        self.db = Mock()
-        self.db.transaction.side_effect = nullcontext
-        self.set_release()
         self.storage = Mock()
         self.storage.head_object.return_value = {"ETag": '"current"'}
         self.storage.get_object.side_effect = self.get_object
         self.storage.get_paginator.return_value.paginate.return_value = []
-
-    def set_release(self, *, official=False, current=False, bucket=RELEASE_BUCKET, previews=()):
-        """Set the release and preview rows returned by the mock catalog.
-
-        Args:
-            official: Whether this candidate is already official for its version.
-            current: Whether Neon selected this candidate for the homepage.
-            bucket: Bucket recorded in the candidate's catalog row.
-            previews: Unpublished catalog rows found during preview cleanup.
-        """
-        raw = json.dumps(self.manifest).encode()
-        self.db.execute.return_value.fetchall.side_effect = [
-            [(self.candidate, "v9.0", bucket, hashlib.sha256(raw).hexdigest(), official, current)],
-            previews,
-        ]
-        self.db.execute.return_value.fetchone.return_value = (self.candidate,) if official else None
 
     def assets(self):
         """Build manifest entries for the publication fixture.
@@ -759,6 +750,31 @@ class PublicationTests(unittest.TestCase):
             return {"Body": io.BytesIO(json.dumps(self.manifest).encode())}
         content = self.files[name]
         return dict(Body=io.BytesIO(content), ContentLength=len(content), ContentType="application/octet-stream")
+
+
+class PublicationTests(PublicationFixture):
+    def setUp(self):
+        super().setUp()
+        self.install = self.enterContext(patch("worldatlas.map_releases.manage_release.install_geography"))
+        self.db = Mock()
+        self.db.transaction.side_effect = nullcontext
+        self.set_release()
+
+    def set_release(self, *, official=False, current=False, bucket=RELEASE_BUCKET, previews=()):
+        """Set the release and preview rows returned by the mock catalog.
+
+        Args:
+            official: Whether this candidate is already official for its version.
+            current: Whether Neon selected this candidate for the homepage.
+            bucket: Bucket recorded in the candidate's catalog row.
+            previews: Unpublished catalog rows found during preview cleanup.
+        """
+        raw = json.dumps(self.manifest).encode()
+        self.db.execute.return_value.fetchall.side_effect = [
+            [(self.candidate, "v9.0", bucket, hashlib.sha256(raw).hexdigest(), official, current)],
+            previews,
+        ]
+        self.db.execute.return_value.fetchone.return_value = (self.candidate,) if official else None
 
     def test_publish_installs_verified_homepage_and_selects_candidate(self):
         committed = False
@@ -812,6 +828,7 @@ class PublicationTests(unittest.TestCase):
         self.storage.put_object.side_effect = None
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.storage.put_object.call_count, 2)
+        self.install.assert_called_once_with(self.db, self.archive["selection"], set())
 
     def test_retry_for_older_official_release_never_rewrites_homepage(self):
         self.set_release(official=True)
@@ -862,6 +879,99 @@ class PublicationTests(unittest.TestCase):
         self.set_release()
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
+
+
+@unittest.skipUnless(os.environ.get("WORLDATLAS_TEST_DATABASE_URL"), "requires disposable PostgreSQL")
+class DatabasePublicationTests(PublicationFixture):
+    """Exercise the real release transaction with only R2 replaced."""
+
+    def setUp(self):
+        super().setUp()
+        self.db = self.enterContext(psycopg.connect(os.environ["WORLDATLAS_TEST_DATABASE_URL"], autocommit=True))
+        self.enterContext(self.db.transaction(force_rollback=True))
+        self.db.execute("""
+            INSERT INTO atlas.geographic_levels VALUES ('world', NULL), ('continent', 'world');
+            INSERT INTO atlas.geographic_entities (id,name,level_id,parent_id,physical_class)
+            VALUES (0,'World','world',NULL,'mixed'),(1,'Previous','continent',0,'land');
+            INSERT INTO atlas.map_releases (id,r2_bucket,manifest_sha256,is_official,is_current)
+            VALUES ('v8.0','worldatlas',repeat('0',64),true,true)
+        """)
+        insert_source(self.db, "coast", "coast.json", b"test")
+        frozen = self.archive["selection"]
+        frozen["raw_sources"] = read_source_assets(self.db, {"coast"})
+        frozen["construction_records"] = [dict(
+            id="place", method="selected_vector_features", basis="Publisher point",
+            arguments=dict(source_id="coast", id_field="id", selections=[
+                dict(feature_id="island", source_feature_id="a")]),
+        )]
+        g = frozen["geography"]
+        g["levels"].append(dict(id="continent", parent_id="world"))
+        g["entities"].append(dict(id=5, name="New", parent_id=0, level_id="continent", physical_class="land"))
+        g["category_bindings"] = [dict(code=19, entity_id=5, physical_class="land")]
+        g["rules"] = [dict(id="land", parent_id=0, operation="assign_area", physical_class="land",
+                           unit="component", unassigned_only=False, rationale="Island")]
+        g["rule_features"] = [dict(rule_id="land", feature_id="island", role="scope_component")]
+        g["rule_targets"] = [dict(id="owner", rule_id="land", entity_id=5, label_point_id=None)]
+        g["features"] = [dict(id="island", construction_id="place", geometry=dict(type="Point", coordinates=[10,20]))]
+        g["construction_sources"] = [dict(construction_id="place", source_id="coast")]
+        g["sources"] = [dict(source_id="coast")]
+        self.db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        self.db.execute("SET CONSTRAINTS ALL DEFERRED")
+
+    def register(self):
+        self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
+        self.manifest = {"objects": self.assets()}
+        digest = hashlib.sha256(json.dumps(self.manifest).encode()).hexdigest()
+        self.db.execute("INSERT INTO atlas.map_releases (id,r2_bucket,manifest_sha256) VALUES (%s,%s,%s)",
+                        (self.candidate, RELEASE_BUCKET, digest))
+
+    def test_scoped_worker_build_cannot_replace_the_full_map(self):
+        self.archive["run"]["divide"] = [5]
+        self.register()
+        with self.assertRaisesRegex(ValueError, "without --divide"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.assertTrue(lookup_release(self.db, "v8.0")["is_current"])
+        self.storage.put_object.assert_not_called()
+
+    def test_approved_ids_and_grid_codes_survive_publication_and_retry(self):
+        self.register()
+        self.storage.put_object.side_effect = OSError("offline")
+        with self.assertRaisesRegex(OSError, "offline"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.assertTrue(lookup_release(self.db, self.candidate)["is_current"])
+        self.assertFalse(lookup_release(self.db, "v8.0")["is_current"])
+        self.assertEqual(self.db.execute("SELECT id,name FROM atlas.geographic_entities ORDER BY id").fetchall(),
+                         [(0, "World"), (5, "New")])
+        self.assertEqual(self.db.execute("SELECT * FROM atlas.map_category_bindings").fetchall(), [(19,5,"land")])
+        self.db.execute("SET CONSTRAINTS ALL IMMEDIATE")
+        self.db.execute("SET CONSTRAINTS ALL DEFERRED")
+        self.db.execute("UPDATE atlas.geographic_entities SET name='Later edit' WHERE id=5")
+        self.storage.put_object.side_effect = None
+        self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
+        self.assertEqual(self.db.execute("SELECT name FROM atlas.geographic_entities WHERE id=5").fetchone(), ("Later edit",))
+        self.db.execute("INSERT INTO atlas.geographic_entities(name,level_id,parent_id,physical_class) VALUES ('Next','continent',0,'land')")
+        self.assertEqual(self.db.execute("SELECT id FROM atlas.map_category_bindings WHERE entity_id=6").fetchone(), (20,))
+
+    def test_catalog_drift_rolls_back_edits_and_release(self):
+        self.archive["selection"]["raw_sources"][0]["title"] = "Different"
+        self.register()
+        with self.assertRaisesRegex(ValueError, "raw_sources"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.assertEqual(self.db.execute("SELECT id FROM atlas.geographic_entities ORDER BY id").fetchall(), [(0,), (1,)])
+        self.assertEqual(self.db.execute("SELECT count(*) FROM atlas.source_features").fetchone(), (0,))
+        self.assertTrue(lookup_release(self.db, "v8.0")["is_current"])
+        self.assertFalse(lookup_release(self.db, self.candidate)["is_official"])
+        self.storage.put_object.assert_not_called()
+
+    def test_wrong_selection_version_and_empty_map_cannot_replace_geography(self):
+        for key, value, reason in (("schema", "wrong", "schema"), ("rules", [], "empty")):
+            with self.subTest(key=key), self.db.transaction(force_rollback=True), patch.dict(
+                self.archive["selection"]["geography"], {key: value}
+            ):
+                self.register()
+                with self.assertRaisesRegex(ValueError, reason):
+                    publish(self.db, R2Client(self.storage), self.candidate)
+                self.storage.put_object.assert_not_called()
 
 
 class PreviewRetirementTests(unittest.TestCase):

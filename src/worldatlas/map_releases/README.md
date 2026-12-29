@@ -21,15 +21,18 @@ Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the 
 
 ### Publish and retire previews
 
-After approval, confirm that `CANDIDATE` still names the reviewed bundle.
+After approval, confirm that `CANDIDATE` names the reviewed bundle and the direct connection points to Neon `main`. Publish a complete build made without `--divide`. A scoped worker build may omit unrelated divisions.
 
 ```bash
 worldatlas-release publish "$CANDIDATE"
 ```
 
-Publishing a preview for the first time requires a higher version than the current release recorded in Neon. Publication verifies the files, commits the approved release in Neon and updates the homepage. The command prints `Published` as soon as the homepage update succeeds. It then removes the other candidate folders and rows for that version, including partial uploads that stopped before registration, and reports when cleanup finishes. Candidates of a version still under development stay available. For raw files, see [source retention](#release-files-and-input-archive).
+1. **Verify the candidate.** The first publication must advance the current version. The command verifies the staged files and reads the approved selection from `inputs.json.gz`. Staging alone leaves editable geography unchanged.
+2. **Install the approved geography.** One Neon transaction replaces the hierarchy of entities, map codes and division rules, including targets and citations. It updates the constructions and features used by the release. The builder reads back the result, including source records, before the transaction marks the candidate official and current. Any mismatch or database failure rolls back both changes. Keep work in progress on worker branches. Publication leaves those branches, unused imports and the shared raw file catalog intact.
+3. **Update the homepage.** After the commit, the command installs the verified homepage in R2 and prints `Published`. The staged grid and legend stay unchanged.
+4. **Retire previews.** The command removes the other candidates for that version from Neon and R2, including partial uploads. It keeps previews for versions still under development. See [source retention](#release-files-and-input-archive).
 
-Publishing serves the existing grid and legend. Retry an interrupted publication or candidate cleanup with the same command. If Neon has since selected a different release for the homepage, retrying the older official release only cleans up its remaining previews. Published versions remain available at their original candidate URLs. [Website routes and Worker deployment](../../../web/README.md)
+Retry an interrupted publication with the same command. If Neon already marked the release official, the retry skips geography installation. It repairs the homepage only if that release is still current, then finishes preview cleanup. Published versions remain available at their original [numbered URLs](../../../web/README.md).
 
 ### Restore inputs
 
@@ -82,7 +85,7 @@ Raw files remain under `sources/`, shared across releases. The archive includes 
 
 Neon's `map_releases` row contains the bundle ID, R2 bucket, manifest checksum and publication-state flags. The release command derives the folder path from the bundle ID. The folder's `manifest.json` lists file locations, sizes, checksums and media types. Neon pins the manifest, and the manifest pins the files.
 
-`is_official` records the permanent selection of a release for a version. Neon prevents demoting or deleting an official release. `is_current` identifies the official release selected for the homepage. Publication commits this choice in Neon, then updates R2's `index.html`. The homepage can still show the previous release if the R2 update fails. Staging sets both flags to false.
+`is_official` records the permanent selection of a release for a version. Neon prevents demoting or deleting an official release. `is_current` identifies the official release selected for the homepage. Staging sets both flags to false. See [publication and retries](#publish-and-retire-previews) for how Neon and R2 are updated.
 
 ### Archived code
 
@@ -93,6 +96,7 @@ Staging requires the [code snapshot](../map_build/execution/README.md#code-snaps
 | File | Responsibility |
 | --- | --- |
 | [`manage_release.py`](manage_release.py) | Run the staging, publication, preview cleanup and restoration commands. |
+| [`geography.py`](geography.py) | Install and verify the approved geography in the publication transaction. |
 | [`bundle.py`](bundle.py) | Package a completed build and viewer into a local release bundle. |
 | [`catalog.py`](catalog.py) | Resolve candidate IDs and official versions and verify release manifests. |
 | [`inputs.py`](inputs.py) | Create and restore the input archive. |

@@ -1,4 +1,4 @@
-"""Freeze working geographic decisions in one short, read-only transaction."""
+"""Read the geographic records needed to reproduce a map."""
 
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -115,7 +115,6 @@ def read_selection(
     Raises:
         ValueError: A requested parent or raw source record is missing.
     """
-    selected_at = datetime.now(timezone.utc).isoformat()
     with database.transaction():
         database.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
         if parents is not None:
@@ -133,49 +132,64 @@ def read_selection(
             if set(parents) - ancestors:
                 raise ValueError("requested parent does not exist")
             parents = sorted(ancestors)
-        # Read feature references with the rules, then stream the large
-        # geometries separately within the same snapshot.
-        result_row = database.execute(
-            cast(LiteralString, QUERY.read_text()), (parents, parents)
-        ).fetchone()
-        assert result_row is not None
-        data: GeographicSelection[FeatureReference] = result_row[0]
-        feature_refs = {feature["id"]: feature for feature in data["features"]}
-        features: list[GeographicFeature] = []
-        with database.cursor(name="selected_features") as cursor:
-            cursor.execute(
-                "SELECT id,geometry,section_breaks FROM atlas.source_features "
-                "WHERE id=ANY(%s) ORDER BY id",
-                (sorted(feature_refs),),
-            )
-            for feature_id, geometry, breaks in cursor:
-                feature: GeographicFeature = {
-                    **feature_refs[feature_id],
-                    "geometry": geometry,
-                }
-                if breaks is not None:
-                    feature["section_breaks"] = breaks
-                features.append(feature)
+        return read_selected_records(database, raw_sources, parents)
 
-        # data["sources"] names the files behind the saved geometry and rule
-        # citations. Keep their catalog rows so we can trace those records.
-        # The physical stage may download the coastline and inland-water sources
-        # listed in raw_sources. Save the catalog rows for both groups here.
-        references = set(raw_sources) | {
-            source["source_id"] for source in data["sources"]
-        }
-        construction_ids = {feature["construction_id"] for feature in features}
-        source_assets = read_source_assets(database, references)
-        rows = database.execute(
-            "SELECT id,method,arguments,basis FROM atlas.construction_records "
+
+def read_selected_records(
+    database: Connection, raw_sources: Iterable[str], parents: list[int] | None = None
+) -> BuildSelection:
+    """Read the builder's inputs inside the caller's consistent transaction.
+
+    Args:
+        database: A build snapshot or the publication transaction after its edits.
+        raw_sources: Physical source IDs to include alongside geographic sources.
+        parents: Parent IDs including ancestors, or None for the complete map.
+
+    Returns:
+        The selection visible to this transaction.
+    """
+    selected_at = datetime.now(timezone.utc).isoformat()
+    # Read feature references with the rules, then stream the large
+    # geometries separately within the same snapshot.
+    result_row = database.execute(
+        cast(LiteralString, QUERY.read_text()), (parents, parents)
+    ).fetchone()
+    assert result_row is not None
+    data: GeographicSelection[FeatureReference] = result_row[0]
+    feature_refs = {feature["id"]: feature for feature in data["features"]}
+    features: list[GeographicFeature] = []
+    with database.cursor(name="selected_features") as cursor:
+        cursor.execute(
+            "SELECT id,geometry,section_breaks FROM atlas.source_features "
             "WHERE id=ANY(%s) ORDER BY id",
-            (sorted(construction_ids),),
-        ).fetchall()
-        # The source_features foreign key guarantees these recipes in this snapshot.
-        constructions: list[ConstructionRecord] = [
-            {"id": ident, "method": method, "arguments": arguments, "basis": basis}
-            for ident, method, arguments, basis in rows
-        ]
+            (sorted(feature_refs),),
+        )
+        for feature_id, geometry, breaks in cursor:
+            feature: GeographicFeature = {
+                **feature_refs[feature_id],
+                "geometry": geometry,
+            }
+            if breaks is not None:
+                feature["section_breaks"] = breaks
+            features.append(feature)
+
+    # data["sources"] names the files behind the saved geometry and rule
+    # citations. Keep their catalog rows so we can trace those records.
+    # The physical stage may download the coastline and inland-water sources
+    # listed in raw_sources. Save the catalog rows for both groups here.
+    references = set(raw_sources) | {source["source_id"] for source in data["sources"]}
+    construction_ids = {feature["construction_id"] for feature in features}
+    source_assets = read_source_assets(database, references)
+    rows = database.execute(
+        "SELECT id,method,arguments,basis FROM atlas.construction_records "
+        "WHERE id=ANY(%s) ORDER BY id",
+        (sorted(construction_ids),),
+    ).fetchall()
+    # The source_features foreign key guarantees these recipes in this snapshot.
+    constructions: list[ConstructionRecord] = [
+        {"id": ident, "method": method, "arguments": arguments, "basis": basis}
+        for ident, method, arguments, basis in rows
+    ]
     return {
         "schema": "worldatlas-input-selection-v4",
         "selected_at": selected_at,

@@ -16,6 +16,7 @@ from typing import BinaryIO
 
 import psycopg
 
+from worldatlas.map_build.inputs.configuration import physical_catalog_source_ids
 from worldatlas.map_releases.bundle import build_bundle
 from worldatlas.map_releases.catalog import (
     CANDIDATE,
@@ -30,6 +31,7 @@ from worldatlas.map_releases.catalog import (
     validate_manifest,
     version,
 )
+from worldatlas.map_releases.geography import install_geography
 from worldatlas.map_releases.inputs import (
     FILENAME as INPUTS_FILE,
 )
@@ -322,19 +324,32 @@ def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
     etag = storage.etag(bucket, HOMEPAGE)
     html = read_verified_object(storage, bucket, homepage["r2_key"], homepage)
     for name, asset in objects.items():
-        if name != HOMEPAGE:
+        if name not in (HOMEPAGE, INPUTS_FILE):
             verify_object(storage, bucket, asset["r2_key"], asset)
-    # Commit the approved choice before updating R2. If R2 fails, a retry can
-    # update the homepage while this choice is current, even after a restart.
-    with db.transaction():
-        db.execute(
-            "UPDATE atlas.map_releases SET is_current=false WHERE is_current AND id<>%s",
-            (candidate,),
+    inputs = objects[INPUTS_FILE]
+    if release["is_official"]:
+        # A homepage retry must never replay a release over later edits.
+        verify_object(storage, bucket, inputs["r2_key"], inputs)
+    else:
+        archive = read_inputs(
+            read_verified_object(storage, bucket, inputs["r2_key"], inputs), candidate
         )
-        db.execute(
-            "UPDATE atlas.map_releases SET is_official=true,is_current=true WHERE id=%s",
-            (candidate,),
-        )
+        if archive["run"]["divide"] is not None:
+            raise ValueError("publish a complete build made without --divide")
+        with db.transaction():
+            install_geography(
+                db,
+                archive["selection"],
+                physical_catalog_source_ids(archive["configuration"]["sources"]),
+            )
+            db.execute(
+                "UPDATE atlas.map_releases SET is_current=false WHERE is_current AND id<>%s",
+                (candidate,),
+            )
+            db.execute(
+                "UPDATE atlas.map_releases SET is_official=true,is_current=true WHERE id=%s",
+                (candidate,),
+            )
     storage.put_if_unchanged(
         bucket,
         HOMEPAGE,
