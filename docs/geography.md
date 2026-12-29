@@ -24,7 +24,7 @@ Number reviewable passes consecutively from 1 across all three phases, including
 
 2. **Initial division.** Once the child count, names and broad extents are settled, follow the [subdivision recipe](#subdivision-recipe) to assign land and water.
 
-   Main verifies that the combined viewer shows the first parent and its expected checks, then merges that parent’s exported records into a local copy of the approved base. Main verifies the target level and rule targets after renumbering, fixes shared problems early and compares neighboring divisions for mismatched edges.
+   Main tests integration with the first completed parent at each new level and resolves any shared tooling issues early.
 
 3. **Refinement.** [Review the complete division](#review-the-map-and-the-cells), correct geographic errors and simplify the rules. If a better physical explanation changes which children belong together, revisit the proposal before refining more segments. Main follows progress in the worker chats. When attempts stall, Main independently compares the alternatives and identifies the next test or decision. You apply any correction and review the result in your next pass.
 
