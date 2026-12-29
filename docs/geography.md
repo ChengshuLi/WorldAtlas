@@ -42,6 +42,13 @@ Decide which physical features belong together before choosing a dataset, thresh
 
 These priorities guide the choice of feature. The [default sources](#default-sources) identify where to obtain it. For example, Sarma et al. (2013, §2.1 and Figure 1) give the geographic basis for dividing the Indian Ocean at 18°S. The Indian Ocean Tuna Commission grid supplies the exact line.
 
+### When water becomes its own division
+
+1. **Assess the whole body first.** For water assigned to the six land continents, choose the first level at which the body merits its own division, from Region through Area and Province to Location. Compare its physical identity, scale and meaningful subdivisions with peers worldwide. A name or size alone is insufficient. Evaluate distinct seas such as the Adriatic individually. Treat the Mediterranean as a collective name and account for the water between its constituent seas.
+2. **Check coverage.** Main screens the approved water cells against IHO S-130 and Overture outlines, including unnamed lakes and reservoirs. Count overlapping extents once and check estuaries, broad river reaches and waters outside those outlines. A coastline mask can put a lake on the seaward side. A continuous patch can contain multiple basins. Show proposed water children alongside land in Phase 1.
+3. **Use one level across parents.** Keep each portion within its existing parent. For example, assess the Red Sea once across West Asia, North Africa and East Africa. Workers challenge the local fit and flag omissions or tiny fragments. Main compares the alternatives on a combined map. Different levels require exceptional physical evidence and explicit approval from Main. A small share alone is insufficient.
+4. **Apply decisions in order.** Main presents the common ranks, alternatives and affected cells for user approval before changing the map. If a decision affects an earlier level, revise and integrate that level first. Preserve land ownership and the approved higher boundaries. Until the chosen level, keep the water with surrounding units. Carry finer decisions forward to the [final water locations](data-strategy.md#water-rules).
+
 ### Name the divisions
 
 Apply these principles in priority order when proposing names. Revisit them when boundaries change.
@@ -57,16 +64,17 @@ Follow the [Neon naming conventions](../database/README.md#naming-geography-reco
 
 For a parent with land, use these four stages in order. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier stages. See the [build guide](../src/worldatlas/map_build/README.md#inside-one-parent-division) for execution order and the additional water rules used for World.
 
-1. **Establish child boundaries and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+1. **Establish child boundaries, water extents and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+   - **Establishing a [water-only child](#when-water-becomes-its-own-division).** Select its published extent with `assign_area` and `scope_area`, or use `divide_area` with a supported boundary and labels. Restrict the rule to `physical_class=water` and `unit=cell`. Set `unassigned_only=false` so it runs before shore assignments. Resolve overlaps between explicit extents.
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
    - **Separating island groups.** When a documented boundary separates groups of whole islands, use `divide_area` with `unit=component`. Check [how the rule assigns islands crossed by the boundary](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments). Set `unassigned_only=true` to preserve earlier mainland and anchor assignments. Use a [boundary envelope](../src/worldatlas/map_build/division/README.md#boundary-envelopes) only when the line’s own extent covers the intended islands. Compare with `nearest_land` and inspect islands along all four edges. Never extend a line just to enlarge its scope.
    - **Assigning anchors without a boundary.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
 
 2. **Assign remaining islands with `nearest_land`.** For each dry component, [find the nearest eligible shore](../src/worldatlas/map_build/land/README.md#how-it-works) using the whole component. Only its unassigned cells go to that shore’s owner. Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
 
-3. **Assign named seas with `nearest_basin_water`.** For each World basin with water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
+3. **Assign named seas with `nearest_basin_water`.** For each World basin with unassigned water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule with `unassigned_only=true`. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
 
-4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
+4. **Fill remaining water with `nearest_water`.** Share unassigned lakes, rivers and coastal waters by nearest eligible shore.
 
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. If both are needed, explain which waters the line alone cannot divide correctly. Check gaps, overlaps and connectivity across 180°.
 
@@ -187,7 +195,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 
 1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/interpreted/README.md#figure-traces) separately from connectors between segments.
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
-3. **Water.** Show each named basin, its source and the remaining-water rule where applicable. For water-only parents, review the actual dividing lines or assigned extents.
+3. **Water.** Show each independent water child’s extent or dividing lines, each named basin, their sources and any remaining-water rule. Review both land and water checks where applicable.
 
 Confirm suggested defaults, resolve unrated uses and record each source exception’s justification in the viewer. Do not write a separate report.
 

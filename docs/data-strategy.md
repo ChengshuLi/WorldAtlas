@@ -77,7 +77,7 @@ The goal is to represent every important inhabited island and every island of hi
 
 #### Water rules
 
-Non-river-water locations are named and selectable. Land-continent groups include nearby seas, island-region waters, and lakes. Ocean groups cover the remaining ocean waters. Broad waters may be grouped with relevant continents. Adjacent groups may share large seas. Some lakes may be too small to appear at this resolution.
+Every non-river-water cell belongs to a named, selectable water location. Several small features can share a location. See [when water becomes its own division](geography.md#when-water-becomes-its-own-division). Land-continent groups include nearby seas, island-region waters, and lakes. Ocean groups cover the remaining ocean waters. Broad waters may be grouped with relevant continents. Adjacent groups may share large seas. Some lakes may be too small to appear at this resolution.
 
 For World → continents, coastal and named-basin rules share [one assignment step](../src/worldatlas/map_build/README.md#inside-one-parent-division). Both use the same land assignments. The [water guide](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) explains how the builder selects eligible shores and measures distances. For finer divisions, use the [subdivision recipe](geography.md#subdivision-recipe).
 
