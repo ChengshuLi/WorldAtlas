@@ -11,6 +11,7 @@ from shapely.geometry import LineString, Point, Polygon
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.partition import (
+    _boundary_corridor_faces,
     _face_rows,
     divide_regions,
     geographic_cuts,
@@ -216,6 +217,16 @@ class ExactCrossings(unittest.TestCase):
         self.assertTrue(
             all(x in (0, 23) for xs in forward.vertical.values() for x in xs)
         )
+
+    def test_closed_boundary_does_not_reconnect_cells_far_inside_the_ring(self):
+        ring = [(6, 1), (18, 1), (18, 11), (6, 11), (6, 1)]
+        cuts = rasterize_barriers([ring], self.grid.width, self.grid.height)
+        parts = [part for _, part in _boundary_corridor_faces(cuts.paths, self.grid)]
+        # Both sides of the line can reconnect runs. The hole in the
+        # corridor is also polygonized but must never become a shortcut.
+        self.assertTrue(any(part.contains(Point(5.5, 6.5)) for part in parts))
+        self.assertTrue(any(part.contains(Point(6.5, 6.5)) for part in parts))
+        self.assertFalse(any(part.contains(Point(12.5, 6.5)) for part in parts))
 
     def test_dateline_excursion_cannot_bypass_a_branch_on_the_other_side(self):
         # A boundary crosses the date line twice. A branch at 120°W

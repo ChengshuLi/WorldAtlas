@@ -524,22 +524,22 @@ def _extend_past_corridor(
 def _boundary_corridor_faces(
     paths: Iterable[Sequence[tuple[Fraction, Fraction]]],
     grid: Grid,
-) -> list[Polygon]:
-    """Build the continuous faces near the boundary lines.
+) -> Iterator[tuple[Polygon, Polygon]]:
+    """Find connected parts of each boundary face inside the map.
 
     Args:
         paths: Lines in grid coordinates, with consecutive duplicates removed.
         grid: The map whose cells can be reconnected.
 
-    Returns:
-        Shapely polygons inside the corridor on each side of the source lines.
+    Yields:
+        Original face and the part through which runs can reconnect.
     """
     # Shapely uses floats. Distinct fractions can become identical upon
     # conversion. Drop exact duplicates in this representation as well.
     lines = [remove_repeated_points(LineString(path), tolerance=0) for path in paths]
     lines = [line for line in lines if line.length > 0]
     if not lines:
-        return []
+        return
     # Simplify only the shape used to find nearby cells. Draw the actual
     # divisions inside that shape using the full source lines.
     corridor = union_all(
@@ -559,16 +559,19 @@ def _boundary_corridor_faces(
             points[-1], points[-1] - points[-2], corridor, ray_length
         )
         extended.append(LineString([first, *points, last]))
-    # A translated path can continue beyond the date line without the
-    # branches that meet it on the opposite side. Only reconnect runs
-    # inside the map. The row scan already handles neighbours across it.
-    corridor = corridor.intersection(box(0, 0, grid.width, grid.height))
     network = union_all([corridor.boundary, *extended])
-    return [
-        face
-        for face in get_parts(polygonize(get_parts(network)))
-        if corridor.covers(face.representative_point())
-    ]
+    extent = box(0, 0, grid.width, grid.height)
+    for face in get_parts(polygonize(get_parts(network))):
+        if not corridor.covers(face.representative_point()):
+            continue
+        # A translated path can go around a branch outside the map. The
+        # row scan already handles neighbours across the date line.
+        if extent.covers(face):
+            yield face, face
+            continue
+        for part in get_parts(face.intersection(extent)):
+            if isinstance(part, Polygon) and not part.is_empty:
+                yield face, part
 
 
 def _face_rows(face: Polygon, row_index: RowRunIndex) -> Iterator[tuple[int, int, int]]:
@@ -609,7 +612,7 @@ def _face_rows(face: Polygon, row_index: RowRunIndex) -> Iterator[tuple[int, int
 def reconnect_runs_within_faces(
     path: Path,
     row_index: RowRunIndex,
-    faces: Iterable[Polygon],
+    faces: Iterable[tuple[Polygon, Polygon]],
     dsu: RunComponents,
     uncut: RunComponents,
 ) -> None:
@@ -622,15 +625,15 @@ def reconnect_runs_within_faces(
     Args:
         path: Binary file of (first_column, end_column, node_id) records.
         row_index: Window of offsets into the run records.
-        faces: Connected polygons within the map in grid coordinates.
+        faces: Original faces paired with their connected parts inside the map.
         dsu: Sets of connected runs to update.
         uncut: Sets of connected scope runs before applying the boundary.
     """
     with open_mapped_array(path, "<u4") as node_values:
         nodes = node_values.reshape(-1, 3)
-        for face in faces:
+        for face, part in faces:
             scope_nodes: dict[int, int] = {}
-            for y, xmin, xmax in _face_rows(face, row_index):
+            for y, xmin, xmax in _face_rows(part, row_index):
                 check_cancelled()
                 current = nodes[row_index.run_slice(y)]
                 first = np.searchsorted(current[:, 1], xmin, side="right")
@@ -649,7 +652,12 @@ def reconnect_runs_within_faces(
                         )
                         + 0.5
                     )
-                    if contains_xy(face, centre_columns, y + 0.5).any():
+                    # Clipping can round a crossing onto the wrong side of a
+                    # cell centre. Only the original face can admit a centre.
+                    inside = contains_xy(face, centre_columns, y + 0.5)
+                    if part is not face:
+                        inside &= contains_xy(part, centre_columns, y + 0.5)
+                    if inside.any():
                         dsu.union(scope_nodes.setdefault(scope_root, node), node)
 
 
