@@ -6,7 +6,9 @@ The WorldAtlas viewer draws an official map or numbered preview and shows the se
 
 Open the [published map](https://worldatlas.chengshu-li-web.workers.dev/) or a numbered preview. Follow the [release workflow](../../src/worldatlas/map_releases/README.md#stage-a-preview) to package the viewer with a completed build.
 
-The legend lists entities alphabetically by display name. Selecting entries keeps their fills at full brightness and dims the other colors. A white outline surrounds the combined selected land and water, with no line between adjacent selected entities. Hovering another legend entry temporarily brightens it while preserving the selection outline.
+**Search all levels** finds names across the whole map. Results show the level beside each name. Click a result or use the arrow keys and Enter to select it. The viewer switches to that level, replaces the previous selection and returns to the world view with the legend collapsed. Escape dismisses the results. The search inside the legend filters only the current level.
+
+Hover over a map cell or a legend entry to highlight the entity at the current level. Click or tap either to add it to the selection or remove it. Selected entities stay bright while the other colors dim. A white outline surrounds the combined selected land and water. Hovering temporarily brightens another entity while preserving that outline. Cells without an owner at this level can still be inspected.
 
 Click a map cell and press **Ctrl+C** or **Command+C** while the map has focus to copy the bottom readout. If you have selected text on the page, the browser copies that text instead.
 
@@ -29,6 +31,7 @@ The switcher appears when the release has multiple [geographic modes](../../src/
 | File | Responsibility |
 | --- | --- |
 | [`app.js`](app.js) | Connect the interface to the grid and legend. |
+| [`entity-search.js`](entity-search.js) | Find and select an entity across map levels. |
 | [`grid-data.js`](grid-data.js) | Load and verify the grid streams. |
 | [`grid-renderer.js`](grid-renderer.js) | Draw the map using WebGL or Canvas. |
 | [`legend-model.js`](legend-model.js) | Map cell codes to entities and sort the legend. |

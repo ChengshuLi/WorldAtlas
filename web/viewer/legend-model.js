@@ -18,12 +18,16 @@ export function makeModeDisplay(mode, config) {
     const group = groups.get(ownerId);
     if (ownerId !== null && !group) throw Error("Map legend is missing an entity");
     group?.codes.push(id);
-    categoriesByCode.set(id, { name: group?.name ?? "Unbuilt at this level", physical_class });
+    categoriesByCode.set(id, { ownerId, name: group?.name ?? "Unbuilt at this level", physical_class });
     palette.set(id, physical_class === "water" ? config.water_rgb
       : group?.color ?? config.unbuilt_land_rgb);
   });
-  const items = [...groups.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
+  const items = sortedLegend(groups.values());
   return { items, categoriesByCode, palette, unbuiltCells };
+}
+
+export function sortedLegend(entries) {
+  return [...entries].sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
 export function matchingLegendItems(items, query = "") {

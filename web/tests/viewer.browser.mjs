@@ -95,6 +95,7 @@ function bundle(prefix, version, east, width = mapWidth) {
   store(`${prefix}/runs.u32le.gz`, gzipSync(runs), "application/gzip");
   for (const name of [
     "app.js",
+    "entity-search.js",
     "grid-data.js",
     "grid-renderer.js",
     "legend-model.js",
@@ -302,8 +303,8 @@ async function pickPoint(page, x, y) {
   const { width, height } = await page.locator("#canvas").boundingBox();
   const scale = Math.min(width / mapWidth, height / mapHeight);
   return {
-    x: Math.round(width / 2 + (x + 0.5 - mapWidth / 2) * scale),
-    y: Math.round(height / 2 + (y + 0.5 - mapHeight / 2) * scale),
+    x: Math.floor(width / 2 + (x + 0.5 - mapWidth / 2) * scale),
+    y: Math.floor(height / 2 + (y + 0.5 - mapHeight / 2) * scale),
   };
 }
 
@@ -488,6 +489,11 @@ for (const { name, options, fallback, sparse, uploadFailure } of [
         if (options.hasTouch) await openLegend.tap();
         else await openLegend.click();
         assert.equal(await legend.evaluate((element) => element === document.activeElement), true);
+        const asia = legend.getByRole("button", { name: /Asia/ });
+        assert.equal(await asia.getAttribute("aria-pressed"), "true");
+        await asia.click();
+        assert.equal(await asia.getAttribute("aria-pressed"), "false");
+        await legend.focus();
         await page.keyboard.press("Tab");
         assert.equal(
           await search.evaluate(
@@ -834,6 +840,7 @@ test("small pointer motion still picks a cell while dragging preserves the pick"
     await page.mouse.move(x + 2, y);
     await page.mouse.up();
     assert.equal(await selection.textContent(), pick);
+    assert.equal(await page.locator('.legend-item[aria-pressed="true"]').count(), 1);
   } finally {
     await page.close();
   }
@@ -882,15 +889,16 @@ test("copy shortcuts use the selected cell readout and preserve ordinary text co
   }
 });
 
-test("hovering one legend entry brightens it and keeps the other entry outlined", async () => {
+test("map and legend share hover, multi-selection and outlines across land and water", async () => {
   const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
   try {
     await loaded(page, `/${candidate}/index.html`, "v9.0");
     const africa = page.getByRole("button", { name: /Africa/ });
     const asia = page.getByRole("button", { name: /Asia/ });
     const map = page.locator("#canvas");
-    const {x, y, width} = await map.boundingBox();
+    const { width } = await map.boundingBox();
     const water = await pickPoint(page, 70, 20);
+    const land = await pickPoint(page, 90, 20);
     const border = { x: Math.ceil(width * 60 / mapWidth - 0.5) - 1, y: water.y };
     await africa.click();
     const dimmed = await visiblePixel(page, water);
@@ -899,8 +907,23 @@ test("hovering one legend entry brightens it and keeps the other entry outlined"
     assert.deepEqual(await visiblePixel(page, water), [60, 98, 120, 255]);
     assert.deepEqual(await visiblePixel(page, border), [255, 255, 255, 255]);
     assert.equal(await asia.getAttribute("aria-pressed"), "false");
-    await page.mouse.move(x + 40, y + water.y);
+    await map.hover({ position: land });
+    assert.deepEqual(await visiblePixel(page, water), [60, 98, 120, 255]);
+    assert.deepEqual(await visiblePixel(page, border), [255, 255, 255, 255]);
+    assert.equal(await asia.getAttribute("aria-pressed"), "false");
+    await page.locator("h1").hover();
     assert.deepEqual(await visiblePixel(page, water), dimmed);
+    await map.hover({ position: water });
+    assert.deepEqual(await visiblePixel(page, land), [222, 118, 110, 255]);
+    await map.click({ position: water });
+    assert.equal(await asia.getAttribute("aria-pressed"), "true");
+    assert.equal(await africa.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await visiblePixel(page, border), [233, 180, 76, 255]);
+    await page.getByRole("searchbox").fill("africa");
+    await map.click({ position: land });
+    assert.deepEqual(await visiblePixel(page, water), dimmed);
+    await page.getByRole("searchbox").clear();
+    assert.equal(await asia.getAttribute("aria-pressed"), "false");
   } finally {
     await page.close();
   }
@@ -970,7 +993,6 @@ test("running map recovers in Canvas after losing WebGL", async () => {
     const point = await pickPoint(page, 90, 20);
     const canvas = page.locator("#canvas");
     const asia = page.getByRole("button", { name: /Asia/ });
-    await asia.click();
     await page.getByRole("button", { name: "Zoom in" }).click();
     await canvas.click({ position: point });
     const selected = await page.locator("#selection").textContent();
@@ -1101,8 +1123,13 @@ for (const mobile of [false, true]) {
       assert.deepEqual(await visiblePixel(page, await pickPoint(page, 69, 22)), [60, 98, 120, 255]);
       assert.equal(requests.filter((url) => url.endsWith(".u32le.gz")).length, 2);
       assert.equal(requests.length, initialRequests);
+      const eastAsia = page.getByRole("button", { name: /East Asia/ });
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "false");
+      await canvas.click({ position: await pickPoint(page, 98, 24) });
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "true");
       await canvas.click({ position: await pickPoint(page, 69, 22) });
       assert.match(await page.locator("#selection").textContent(), /Unbuilt at this level \(water\)/);
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "true");
     } finally {
       await page.close();
     }
@@ -1294,6 +1321,64 @@ test("all levels can be selected with the network disconnected", async () => {
       await page.getByRole("button", { name: new RegExp(name) }).waitFor();
       assert.equal(await button.getAttribute("aria-pressed"), "true");
     }
+  } finally {
+    await page.close();
+  }
+});
+
+test("search across levels selects a single match and works offline", async () => {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
+  try {
+    await loaded(page, `/${multilevel}/index.html`, "v9.5");
+    await page.context().setOffline(true);
+    const search = page.getByRole("combobox", { name: "Search all levels" });
+    const results = page.getByRole("option");
+    const legend = page.locator("#legend-search");
+    const selected = page.locator('.legend-item[aria-pressed="true"] .legend-name');
+    await page.getByRole("button", { name: /Africa/ }).click();
+    await legend.fill("africa");
+    await search.fill(" aSiA ");
+    assert.deepEqual(await results.allTextContents(), ["Asia Continent", "East Asia Subcontinent"]);
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    assert.equal(await search.getAttribute("aria-expanded"), "false");
+    assert.equal(await legend.isVisible(), false);
+    assert.equal(await legend.inputValue(), "");
+    assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
+    assert.match(await page.locator("#selection").textContent(), /^East Asia · /);
+    assert.equal(await page.locator('.map-modes [aria-pressed="true"]').textContent(), "Subcontinent");
+    await search.fill("not a place");
+    assert.equal(await page.getByRole("listbox").textContent(), "No matching places.");
+    await search.press("Escape");
+    assert.equal(await page.getByRole("listbox").isVisible(), false);
+    assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
+    await search.fill("Asia");
+    await results.first().click();
+    assert.deepEqual(await selected.allTextContents(), ["Asia"]);
+    await search.fill("Africa");
+    await search.press("Enter");
+    assert.deepEqual(await selected.allTextContents(), ["Africa"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("touch search reaches a finer level without opening a collapsed legend", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true,
+  });
+  try {
+    await loaded(page, `/${multilevel}/index.html`, "v9.5");
+    await page.getByRole("button", { name: "Collapse legend" }).tap();
+    const search = page.getByRole("combobox");
+    await search.tap();
+    await search.fill("East");
+    await page.getByRole("option", { name: /Eastern Region/ }).tap();
+    assert.equal(await page.locator('.map-modes [aria-pressed="true"]').textContent(), "Region");
+    await page.getByRole("button", { name: "Legend", exact: true }).tap();
+    assert.equal(await page.getByRole("button", { name: /Eastern Region/ })
+      .getAttribute("aria-pressed"), "true");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   } finally {
     await page.close();
   }

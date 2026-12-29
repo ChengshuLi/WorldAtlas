@@ -12,6 +12,12 @@
         <h1>WorldAtlas</h1>
         <p>W / A / S / D: pan · + / −: zoom</p>
       </div>
+      <div class="entity-search">
+        <input id="entity-search" type="search" role="combobox" autocomplete="off"
+          placeholder="Search all levels…" aria-label="Search all levels"
+          aria-autocomplete="list" aria-expanded="false" aria-controls="entity-results" disabled>
+        <div id="entity-results" role="listbox" aria-label="Matching places" hidden></div>
+      </div>
       <div class="identity">
         <span id="map-release" class="digest-label">Loading map…</span>
         <div class="header-actions">
@@ -21,7 +27,7 @@
       </div>
     </header>
     <main id="map">
-      <canvas id="canvas" tabindex="0" aria-label="World assignment map. Click to select a cell."></canvas>
+      <canvas id="canvas" tabindex="0" aria-label="World assignment map. Click a cell to inspect it and toggle its owner at the current level."></canvas>
       <canvas id="terrain-canvas" aria-hidden="true" hidden></canvas>
       <div class="map-controls">
         <div class="map-toolbar">

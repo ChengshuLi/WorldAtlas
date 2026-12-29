@@ -15,7 +15,7 @@ test("structure, checksum and small native-grid renderer", () => {
   assert.doesNotMatch(html, /id="startup-credit"/);
   assert.match(
     html,
-    /aria-label="World assignment map\. Click to select a cell\."/,
+    /aria-label="World assignment map\. Click a cell to inspect it and toggle its owner at the current level\."/,
   );
   assert.doesNotMatch(
     html.match(/<header>[\s\S]*?<\/header>/)[0],
