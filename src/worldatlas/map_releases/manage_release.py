@@ -278,6 +278,27 @@ def _map_version_numbers(map_version: str) -> tuple[int, int]:
     return int(major), int(minor)
 
 
+def restart_geography_ids(db: psycopg.Connection) -> None:
+    """Allocate the next entity ID and map code after the highest stored values.
+
+    Args:
+        db: Destination inside the integration or publication transaction.
+    """
+    # RESTART rolls back with the rows, even when a failed insert has used IDs.
+    for table in ("geographic_entities", "map_category_bindings"):
+        row = db.execute(
+            sql.SQL("SELECT coalesce(max(id), 0) + 1 FROM {}").format(
+                sql.Identifier("atlas", table)
+            )
+        ).fetchone()
+        assert row is not None
+        db.execute(
+            sql.SQL("ALTER SEQUENCE {} RESTART WITH {}").format(
+                sql.Identifier("atlas", f"{table}_id_seq"), row[0]
+            )
+        )
+
+
 def _copy_geography(db: psycopg.Connection) -> None:
     """Replace main's geography from one RC snapshot inside the release transaction.
 
@@ -314,13 +335,7 @@ def _copy_geography(db: psycopg.Connection) -> None:
             ):
                 for row in source:
                     target.write(row)
-    # COPY keeps explicit IDs without advancing the identity sequences.
-    for table in ("geographic_entities", "map_category_bindings"):
-        db.execute(
-            sql.SQL(
-                "SELECT setval(pg_get_serial_sequence({}, 'id'), max(id)+1, false) FROM {}"
-            ).format(f"atlas.{table}", sql.Identifier("atlas", table))
-        )
+    restart_geography_ids(db)
 
 
 def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
@@ -368,16 +383,15 @@ def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
     objects = read_manifest(storage, release)["objects"]
     if INPUTS_FILE not in objects:
         raise ValueError("release has no frozen input archive")
-    homepage = objects.get(HOMEPAGE)
+    homepage = objects.pop(HOMEPAGE, None)
     if homepage is None:
         raise ValueError("release has no viewer homepage")
     etag = storage.etag(bucket, HOMEPAGE)
     html = read_verified_object(storage, bucket, homepage["r2_key"], homepage)
     # A retry after a homepage failure only needs to verify the assets.
     inputs = None if release["is_official"] else objects.pop(INPUTS_FILE)
-    for name, asset in objects.items():
-        if name != HOMEPAGE:
-            verify_object(storage, bucket, asset["r2_key"], asset)
+    for asset in objects.values():
+        verify_object(storage, bucket, asset["r2_key"], asset)
     if inputs is not None:
         approved = read_inputs(
             read_verified_object(storage, bucket, inputs["r2_key"], inputs), candidate

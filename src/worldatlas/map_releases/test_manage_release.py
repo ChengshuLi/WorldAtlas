@@ -13,12 +13,11 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, patch
 
 import psycopg
 from botocore.exceptions import ClientError
 
-from worldatlas.shared.r2 import R2Client, R2ObjectMissing
 from worldatlas.map_build.execution.code_archive import SCHEMA as SOURCE_SCHEMA
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
 from worldatlas.map_build.inputs.selection import read_selection
@@ -42,12 +41,15 @@ from worldatlas.map_releases.manage_release import (
     _copy_geography,
     main,
     publish,
+    restart_geography_ids,
     retire_previews,
     stage,
     verify_object,
 )
 from worldatlas.shared.database import rc_connection_url
 from worldatlas.shared.files import compact_json_bytes, pin_file
+from worldatlas.shared.r2 import R2Client, R2ObjectMissing
+from worldatlas.source_assets.test_support import insert_source
 
 
 class BundleTests(unittest.TestCase):
@@ -725,7 +727,9 @@ class PublicationTests(unittest.TestCase):
         self.manifest = {"objects": self.assets()}
         command = "worldatlas.map_releases.manage_release"
         self.copy = self.enterContext(patch(command + "._copy_geography"))
-        self.read = self.enterContext(patch(command + ".read_selection", return_value=self.approved))
+        self.read = self.enterContext(patch(
+            command + ".read_selection", return_value=dict(self.approved, selected_at="publication")
+        ))
         self.db = Mock()
         self.db.transaction.side_effect = nullcontext
         self.set_release()
@@ -900,43 +904,62 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
 
 
-@unittest.skipUnless(os.environ.get("WORLDATLAS_TEST_BRANCH_URL"), "requires disposable PostgreSQL")
 class GeographyTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("WORLDATLAS_TEST_BRANCH_URL"), "requires disposable PostgreSQL")
     def test_copy_and_rollback_in_real_databases(self):
         main_url = os.environ["WORLDATLAS_TEST_DATABASE_URL"]
         rc_url = os.environ["WORLDATLAS_TEST_BRANCH_URL"]
         self.enterContext(patch.dict(os.environ, NEON_DATABASE_URL=main_url, NEON_RC_URL=rc_url))
         db = self.enterContext(psycopg.connect(main_url, autocommit=True))
         rc = self.enterContext(psycopg.connect(rc_url, autocommit=True))
+        for database in (db, rc):
+            insert_source(database, "coast", "coast.json", b"same file")
+        insert_source(db, "extra", "extra.json", b"main only")
         rc.execute("""
             INSERT INTO atlas.geographic_levels VALUES ('world',NULL),('continent','world');
             INSERT INTO atlas.geographic_entities VALUES
                 (0,'World','world',NULL,'mixed',NULL),(5,'New','continent',0,'land','#ABCDEF');
             UPDATE atlas.map_category_bindings SET id=19;
-            INSERT INTO atlas.geographic_rules VALUES ('water',0,'nearest_water','water','cell',false,'Coast');
+            INSERT INTO atlas.construction_records VALUES
+                ('point','selected_vector_features',
+                 '{"source_id":"coast","id_field":"id","selections":[{"feature_id":"island","source_feature_id":"a"}]}',
+                 'Island label');
+            INSERT INTO atlas.source_features VALUES ('island','{"type":"Point","coordinates":[10,20]}','point');
+            INSERT INTO atlas.geographic_rules VALUES ('land',0,'assign_area','land','component',false,'Island');
+            INSERT INTO atlas.geographic_rule_features VALUES ('land','island','scope_component');
+            INSERT INTO atlas.geographic_rule_targets VALUES ('owner','land',5,NULL);
+            INSERT INTO atlas.geographic_rule_sources VALUES ('land','coast','island','Whole island');
         """)
         db.execute("""
             INSERT INTO atlas.geographic_levels VALUES ('old',NULL);
             INSERT INTO atlas.map_releases (id,r2_bucket,manifest_sha256,is_official,is_current)
             VALUES ('v8.0','worldatlas',repeat('0',64),true,true)
         """)
+        # A failed integration must not consume the next IDs on the candidate.
+        counters = "SELECT last_value, is_called FROM atlas.map_category_bindings_id_seq"
+        previous = rc.execute(counters).fetchone()
+        with rc.transaction(force_rollback=True):
+            restart_geography_ids(rc)
+            self.assertEqual(rc.execute("SELECT nextval('atlas.map_category_bindings_id_seq')").fetchone(), (20,))
+        self.assertEqual(rc.execute(counters).fetchone(), previous)
         before = read_selection(db)
         expected = read_selection(rc)
         with db.transaction(force_rollback=True):
             _copy_geography(db)
-            self.assertEqual(read_selection(db)["geography"], expected["geography"])
+            self.assertEqual(read_selection(db), {**expected, "selected_at": ANY})
         self.assertEqual(read_selection(db)["geography"], before["geography"])
-        self.assertEqual(db.execute("SELECT last_value,is_called FROM atlas.map_category_bindings_id_seq").fetchone(), (1,False))
+        self.assertEqual(db.execute(counters).fetchone(), (1, False))
         with db.transaction():
             _copy_geography(db)
         self.assertEqual(db.execute("SELECT color_rgb FROM atlas.geographic_entities WHERE id=5").fetchone(), ("#ABCDEF",))
+        self.assertEqual(db.execute("SELECT id FROM atlas.source_assets ORDER BY id").fetchall(), [("coast",), ("extra",)])
         self.assertTrue(lookup_release(db, "v8.0")["is_current"])
         db.execute("INSERT INTO atlas.geographic_entities(name,level_id,parent_id,physical_class) VALUES ('Next','continent',0,'land')")
         self.assertEqual(db.execute("SELECT id FROM atlas.map_category_bindings WHERE entity_id=6").fetchone(), (20,))
 
     def test_distinct_rc_required(self):
         with patch.dict(os.environ, NEON_DATABASE_URL="host=main.example dbname=atlas"):
-            for url, error in (("", "NEON_RC_URL"), ("host=MAIN-pooler.example dbname=atlas", "separate")):
+            for url, error in (("", "NEON_RC_URL"), ("host=MAIN-POOLER.example. dbname=atlas", "separate")):
                 with patch.dict(os.environ, NEON_RC_URL=url), self.assertRaisesRegex(ValueError, error):
                     rc_connection_url()
 
