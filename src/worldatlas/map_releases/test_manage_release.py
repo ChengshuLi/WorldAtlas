@@ -18,12 +18,9 @@ from unittest.mock import Mock, patch
 import psycopg
 from botocore.exceptions import ClientError
 
-from worldatlas.map_build.inputs.selection import read_source_assets
-from worldatlas.source_assets.test_support import insert_source
-
-from worldatlas.shared.r2 import R2Client, R2ObjectMissing
 from worldatlas.map_build.execution.code_archive import SCHEMA as SOURCE_SCHEMA
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
+from worldatlas.map_build.inputs.selection import read_selection
 from worldatlas.map_build.test_support import selection
 from worldatlas.map_releases.bundle import build_bundle
 from worldatlas.map_releases.catalog import (
@@ -33,6 +30,7 @@ from worldatlas.map_releases.catalog import (
     validate_manifest,
     version,
 )
+from worldatlas.map_releases.geography import rc_connection_url
 from worldatlas.map_releases.inputs import (
     FILENAME, SCHEMA,
     read_inputs,
@@ -47,6 +45,8 @@ from worldatlas.map_releases.manage_release import (
     verify_object,
 )
 from worldatlas.shared.files import compact_json_bytes, pin_file
+from worldatlas.shared.r2 import R2Client, R2ObjectMissing
+from worldatlas.source_assets.test_support import insert_source
 
 
 class BundleTests(unittest.TestCase):
@@ -885,9 +885,42 @@ class PublicationTests(PublicationFixture):
 class DatabasePublicationTests(PublicationFixture):
     """Exercise the real release transaction with only R2 replaced."""
 
+    @classmethod
+    def setUpClass(cls):
+        cls.rc_url = os.environ["WORLDATLAS_TEST_BRANCH_URL"]
+        cls.main_url = os.environ["WORLDATLAS_TEST_DATABASE_URL"]
+        cls.rc = cls.enterClassContext(psycopg.connect(cls.rc_url, autocommit=True))
+        with cls.rc.transaction():
+            insert_source(cls.rc, "coast", "coast.json", b"test")
+            cls.rc.execute("""
+                INSERT INTO atlas.geographic_levels VALUES ('world',NULL),('continent','world');
+                INSERT INTO atlas.geographic_entities (id,name,level_id,parent_id,physical_class)
+                VALUES (0,'World','world',NULL,'mixed'),(5,'New','continent',0,'land');
+                UPDATE atlas.geographic_entities SET color_rgb='#FFAA00' WHERE id=5;
+                UPDATE atlas.map_category_bindings SET id=19;
+                INSERT INTO atlas.construction_records VALUES
+                    ('place','selected_vector_features',
+                     '{"source_id":"coast","id_field":"id","selections":[{"feature_id":"island","source_feature_id":"a"}]}',
+                     'Publisher point');
+                INSERT INTO atlas.source_features VALUES
+                    ('island','{"type":"Point","coordinates":[10,20]}','place'),
+                    ('unused','{"type":"Point","coordinates":[3,4]}','place');
+            """)
+            cls.seed_rules()
+
+    @classmethod
+    def seed_rules(cls):
+        cls.rc.execute("""
+                INSERT INTO atlas.geographic_rules VALUES
+                    ('land',0,'assign_area','land','component',false,'Island');
+                INSERT INTO atlas.geographic_rule_targets VALUES ('owner','land',5,NULL);
+                INSERT INTO atlas.geographic_rule_features VALUES ('land','island','scope_component');
+            """)
+
     def setUp(self):
         super().setUp()
-        self.db = self.enterContext(psycopg.connect(os.environ["WORLDATLAS_TEST_DATABASE_URL"], autocommit=True))
+        self.enterContext(patch.dict(os.environ, NEON_DATABASE_URL=self.main_url, NEON_RC_URL=self.rc_url))
+        self.db = self.enterContext(psycopg.connect(self.main_url, autocommit=True))
         self.enterContext(self.db.transaction(force_rollback=True))
         self.db.execute("""
             INSERT INTO atlas.geographic_levels VALUES ('world', NULL), ('continent', 'world');
@@ -897,26 +930,14 @@ class DatabasePublicationTests(PublicationFixture):
             VALUES ('v8.0','worldatlas',repeat('0',64),true,true)
         """)
         insert_source(self.db, "coast", "coast.json", b"test")
-        frozen = self.archive["selection"]
-        frozen["raw_sources"] = read_source_assets(self.db, {"coast"})
-        frozen["construction_records"] = [dict(
-            id="place", method="selected_vector_features", basis="Publisher point",
-            arguments=dict(source_id="coast", id_field="id", selections=[
-                dict(feature_id="island", source_feature_id="a")]),
-        )]
-        g = frozen["geography"]
-        g["levels"].append(dict(id="continent", parent_id="world"))
-        g["entities"].append(dict(id=5, name="New", parent_id=0, level_id="continent", physical_class="land"))
-        g["category_bindings"] = [dict(code=19, entity_id=5, physical_class="land")]
-        g["rules"] = [dict(id="land", parent_id=0, operation="assign_area", physical_class="land",
-                           unit="component", unassigned_only=False, rationale="Island")]
-        g["rule_features"] = [dict(rule_id="land", feature_id="island", role="scope_component")]
-        g["rule_targets"] = [dict(id="owner", rule_id="land", entity_id=5, label_point_id=None)]
-        g["features"] = [dict(id="island", construction_id="place", geometry=dict(type="Point", coordinates=[10,20]))]
-        g["construction_sources"] = [dict(construction_id="place", source_id="coast")]
-        g["sources"] = [dict(source_id="coast")]
+        self.archive["selection"] = read_selection(self.rc)
         self.db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         self.db.execute("SET CONSTRAINTS ALL DEFERRED")
+
+    def test_requires_a_distinct_candidate(self):
+        for url, message in (("", "NEON_RC_URL"), (self.main_url, "separate")):
+            with patch.dict(os.environ, NEON_RC_URL=url), self.assertRaisesRegex(ValueError, message):
+                rc_connection_url()
 
     def register(self):
         self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
@@ -933,6 +954,16 @@ class DatabasePublicationTests(PublicationFixture):
         self.assertTrue(lookup_release(self.db, "v8.0")["is_current"])
         self.storage.put_object.assert_not_called()
 
+    def test_changed_candidate_rolls_back_instead_of_importing_the_archive(self):
+        self.register()
+        self.rc.execute("UPDATE atlas.geographic_entities SET name='Changed' WHERE id=5")
+        self.addCleanup(self.rc.execute, "UPDATE atlas.geographic_entities SET name='New' WHERE id=5")
+        with self.assertRaisesRegex(ValueError, "differs from the approved build"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.assertEqual(self.db.execute("SELECT name FROM atlas.geographic_entities WHERE id=1").fetchone(), ("Previous",))
+        self.assertTrue(lookup_release(self.db, "v8.0")["is_current"])
+        self.storage.put_object.assert_not_called()
+
     def test_approved_ids_and_grid_codes_survive_publication_and_retry(self):
         self.register()
         self.storage.put_object.side_effect = OSError("offline")
@@ -945,17 +976,39 @@ class DatabasePublicationTests(PublicationFixture):
         self.assertEqual(self.db.execute("SELECT * FROM atlas.map_category_bindings").fetchall(), [(19,5,"land")])
         self.db.execute("SET CONSTRAINTS ALL IMMEDIATE")
         self.db.execute("SET CONSTRAINTS ALL DEFERRED")
+        self.assertEqual(self.db.execute("SELECT id FROM atlas.source_features").fetchall(), [("island",)])
         self.db.execute("UPDATE atlas.geographic_entities SET name='Later edit' WHERE id=5")
+        os.environ.pop("NEON_RC_URL")
         self.storage.put_object.side_effect = None
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.db.execute("SELECT name FROM atlas.geographic_entities WHERE id=5").fetchone(), ("Later edit",))
         self.db.execute("INSERT INTO atlas.geographic_entities(name,level_id,parent_id,physical_class) VALUES ('Next','continent',0,'land')")
         self.assertEqual(self.db.execute("SELECT id FROM atlas.map_category_bindings WHERE entity_id=6").fetchone(), (20,))
 
-    def test_catalog_drift_rolls_back_edits_and_release(self):
-        self.archive["selection"]["raw_sources"][0]["title"] = "Different"
+    def test_unrelated_imports_and_retained_colors_stay_on_main(self):
+        self.db.execute("""
+            UPDATE atlas.geographic_entities SET color_rgb='#102030' WHERE id=0;
+            INSERT INTO atlas.construction_records VALUES
+                ('other','selected_vector_features',
+                 '{"source_id":"coast","id_field":"id","selections":[{"feature_id":"local","source_feature_id":"b"}]}',
+                 'Unrelated');
+            INSERT INTO atlas.source_features VALUES
+                ('local','{"type":"Point","coordinates":[11,21]}','other');
+        """)
+        insert_source(self.db, "extra", "extra.json", b"after branching")
         self.register()
-        with self.assertRaisesRegex(ValueError, "raw_sources"):
+        self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
+        self.assertEqual(self.db.execute("SELECT color_rgb FROM atlas.geographic_entities ORDER BY id").fetchall(),
+                         [("#102030",), ("#FFAA00",)])
+        self.assertEqual(self.db.execute("SELECT id FROM atlas.source_features ORDER BY id").fetchall(),
+                         [("island",), ("local",)])
+        self.assertEqual(self.db.execute("SELECT id FROM atlas.source_assets ORDER BY id").fetchall(),
+                         [("coast",), ("extra",)])
+
+    def test_catalog_drift_rolls_back_edits_and_release(self):
+        self.db.execute("UPDATE atlas.source_assets SET title='Different' WHERE id='coast'")
+        self.register()
+        with self.assertRaisesRegex(ValueError, "differs from the approved build"):
             publish(self.db, R2Client(self.storage), self.candidate)
         self.assertEqual(self.db.execute("SELECT id FROM atlas.geographic_entities ORDER BY id").fetchall(), [(0,), (1,)])
         self.assertEqual(self.db.execute("SELECT count(*) FROM atlas.source_features").fetchone(), (0,))
@@ -963,15 +1016,13 @@ class DatabasePublicationTests(PublicationFixture):
         self.assertFalse(lookup_release(self.db, self.candidate)["is_official"])
         self.storage.put_object.assert_not_called()
 
-    def test_wrong_selection_version_and_empty_map_cannot_replace_geography(self):
-        for key, value, reason in (("schema", "wrong", "schema"), ("rules", [], "empty")):
-            with self.subTest(key=key), self.db.transaction(force_rollback=True), patch.dict(
-                self.archive["selection"]["geography"], {key: value}
-            ):
-                self.register()
-                with self.assertRaisesRegex(ValueError, reason):
-                    publish(self.db, R2Client(self.storage), self.candidate)
-                self.storage.put_object.assert_not_called()
+    def test_empty_candidate_cannot_erase_main(self):
+        self.register()
+        self.rc.execute("DELETE FROM atlas.geographic_rules")
+        self.addCleanup(self.seed_rules)
+        with self.assertRaisesRegex(ValueError, "empty"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.storage.put_object.assert_not_called()
 
 
 class PreviewRetirementTests(unittest.TestCase):

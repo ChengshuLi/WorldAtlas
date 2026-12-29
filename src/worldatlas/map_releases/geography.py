@@ -1,176 +1,184 @@
-"""Apply an approved map to the editable geography in the release transaction."""
+"""Write a combined division to an RC or copy an approved RC to main."""
 
-from collections import Counter
+import os
+from collections.abc import Callable
 
-from psycopg import Connection, sql
-from psycopg.types.json import Jsonb
+from psycopg import Connection, Copy, sql
+from psycopg.conninfo import conninfo_to_dict
 
-from worldatlas.map_build.inputs.selection import read_selected_records
-from worldatlas.map_build.inputs.selection_types import (
-    BuildSelection,
-    GeographicSelection,
+from worldatlas.map_build.inputs.selection import (
+    read_geographic_references,
+    read_selected_records,
 )
-from worldatlas.shared.files import compact_json_bytes
+from worldatlas.map_build.inputs.selection_types import BuildSelection
+from worldatlas.shared.database import connect_neon, neon_connection_url
+
+
+def rc_connection_url() -> str:
+    """Read the separate candidate connection used for integration and publication.
+
+    Returns:
+        The candidate's connection string.
+
+    Raises:
+        ValueError: The RC is missing or points to the main database.
+    """
+    url = os.environ.get("NEON_RC_URL", "").strip()
+    if not url:
+        raise ValueError("set NEON_RC_URL to the candidate branch")
+    main = conninfo_to_dict(neon_connection_url(direct=True))
+    rc = conninfo_to_dict(url)
+    host = str(rc.get("host", "")).replace("-pooler.", ".")
+    if not host or (
+        host == main.get("host") and rc.get("dbname") == main.get("dbname")
+    ):
+        raise ValueError("the candidate and main must be separate databases")
+    return url
 
 
 def _restart_identity(db: Connection, table: str) -> None:
     """Allocate future IDs above the explicit IDs in the table.
 
     Args:
-        db: Locked publication transaction.
+        db: Locked destination transaction.
         table: Entity or map binding table with an identity column.
     """
-    next_id = db.execute(
-        sql.SQL("SELECT coalesce(max(id),0)+1 FROM atlas.{}").format(
-            sql.Identifier(table)
-        )
+    name = sql.Identifier("atlas", table)
+    row = db.execute(
+        sql.SQL("SELECT coalesce(max(id),0)+1 FROM {}").format(name)
     ).fetchone()
-    assert next_id is not None
-    # RESTART rolls back with the publication, unlike setval().
+    assert row is not None
+    # RESTART rolls back with the transaction, unlike setval().
     db.execute(
-        sql.SQL("ALTER SEQUENCE atlas.{} RESTART WITH {}").format(
-            sql.Identifier(f"{table}_id_seq"), sql.Literal(next_id[0])
+        sql.SQL("ALTER SEQUENCE {} RESTART WITH {}").format(
+            sql.Identifier("atlas", f"{table}_id_seq"), sql.Literal(row[0])
         )
     )
 
 
-def _replace_hierarchy(db: Connection, geography: GeographicSelection) -> None:
-    """Install the archived entity IDs and map codes.
+def replace_geography(db: Connection, load: Callable[[str, Copy], None]) -> None:
+    """Apply a complete division inside the caller's transaction.
 
     Args:
-        db: Locked publication transaction.
-        geography: Complete hierarchy and code assignments from the approved build.
+        db: RC during integration or main during publication.
+        load: Write the named table's rows into the supplied PostgreSQL COPY stream.
     """
-    # The entity trigger allocates codes. Restart before its first nextval so
-    # even those allocations are transactional if a later check fails.
-    _restart_identity(db, "map_category_bindings")
-    db.execute(
-        """
-        MERGE INTO atlas.geographic_entities e
-        USING jsonb_populate_recordset(NULL::atlas.geographic_entities, %s) s
-        ON e.id = s.id
-        WHEN MATCHED AND (e.name,e.level_id,e.parent_id,e.physical_class)
-            IS DISTINCT FROM (s.name,s.level_id,s.parent_id,s.physical_class)
-        THEN UPDATE SET name=s.name, level_id=s.level_id,
-            parent_id=s.parent_id, physical_class=s.physical_class,
-            color_rgb=CASE WHEN s.physical_class <> 'water' THEN e.color_rgb END
-        WHEN NOT MATCHED THEN INSERT (id,name,level_id,parent_id,physical_class)
-            VALUES (s.id,s.name,s.level_id,s.parent_id,s.physical_class)
-        WHEN NOT MATCHED BY SOURCE THEN DELETE
-        """,
-        (Jsonb(geography["entities"]),),
-    )
-    # Replace generated codes with the exact IDs used by the published grid.
-    db.execute("DELETE FROM atlas.map_category_bindings")
-    db.execute(
-        """
-        INSERT INTO atlas.map_category_bindings (id, entity_id, physical_class)
-        SELECT code, entity_id, physical_class FROM jsonb_to_recordset(%s)
-            AS b(code bigint, entity_id bigint, physical_class text)
-        """,
-        (Jsonb(geography["category_bindings"]),),
-    )
-    _restart_identity(db, "geographic_entities")
-    _restart_identity(db, "map_category_bindings")
-
-
-def _store_sources(db: Connection, selection: BuildSelection) -> None:
-    """Update only the constructions and features used by this release.
-
-    Args:
-        db: Locked publication transaction.
-        selection: Frozen records, including the exact imported geometries.
-    """
-    # The database derives construction_sources from each recipe's arguments.
-    db.execute(
-        """
-        INSERT INTO atlas.construction_records AS c
-        SELECT * FROM jsonb_populate_recordset(NULL::atlas.construction_records, %s)
-        ON CONFLICT (id) DO UPDATE SET method=excluded.method,
-            arguments=excluded.arguments, basis=excluded.basis
-        WHERE c IS DISTINCT FROM excluded
-        """,
-        (Jsonb(selection["construction_records"]),),
-    )
-    # Send one geometry per parameter. A whole map can exceed the size of
-    # a single PostgreSQL JSONB value.
-    with db.cursor() as cursor:
-        cursor.executemany(
-            """
-            INSERT INTO atlas.source_features AS f
-            SELECT * FROM jsonb_populate_record(NULL::atlas.source_features, %s)
-            ON CONFLICT (id) DO UPDATE SET geometry=excluded.geometry,
-                construction_id=excluded.construction_id,
-                section_breaks=excluded.section_breaks
-            WHERE f IS DISTINCT FROM excluded
-            """,
-            ((Jsonb(row),) for row in selection["geography"]["features"]),
-        )
-
-
-def _verify_selection(expected: BuildSelection, actual: BuildSelection) -> None:
-    """Compare tables independently of row order and the snapshot timestamp.
-
-    Args:
-        expected: Approved archive selection.
-        actual: Full builder selection after the edits.
-    """
-    for before, after in (
-        (expected, actual),
-        (expected["geography"], actual["geography"]),
-    ):
-        for group, current in after.items():
-            if group in {"selected_at", "geography"}:
-                continue
-            saved = before.get(group)
-            if current == saved:
-                continue
-            # Ignore table order, but preserve vertex and section order inside rows.
-            if isinstance(saved, list) and isinstance(current, list):
-                if Counter(map(compact_json_bytes, saved)) == Counter(
-                    map(compact_json_bytes, current)
-                ):
-                    continue
-            raise ValueError(f"published geography differs from the archive in {group}")
-
-
-def install_geography(
-    db: Connection, selection: BuildSelection, physical_sources: set[str]
-) -> None:
-    """Replace the working division and verify it before marking it official.
-
-    Args:
-        db: Connection inside the transaction that selects the official release.
-        selection: Approved candidate's complete frozen selection.
-        physical_sources: Catalog IDs for the candidate's physical grid.
-    """
-    geography = selection["geography"]
-    if not geography["rules"]:
-        raise ValueError("cannot publish an empty division")
-    db.execute(
-        """
+    db.execute("""
         LOCK TABLE atlas.geographic_levels, atlas.geographic_entities,
             atlas.map_category_bindings, atlas.geographic_rules,
             atlas.geographic_rule_features, atlas.geographic_rule_targets,
             atlas.geographic_rule_sources, atlas.source_features,
             atlas.construction_records, atlas.construction_sources, atlas.source_assets
         IN SHARE ROW EXCLUSIVE MODE
-        """
-    )
-    # The rule links cascade. Keep the shared source catalog and unused imports.
-    db.execute("DELETE FROM atlas.geographic_rules")
-    _replace_hierarchy(db, geography)
-    _store_sources(db, selection)
-    for table, rows in (
-        ("geographic_rules", geography["rules"]),
-        ("geographic_rule_features", geography["rule_features"]),
-        ("geographic_rule_targets", geography["rule_targets"]),
-        ("geographic_rule_sources", geography["rule_sources"]),
-    ):
-        db.execute(
-            sql.SQL(
-                "INSERT INTO {table} SELECT * FROM jsonb_populate_recordset(NULL::{table}, %s)"
-            ).format(table=sql.Identifier("atlas", table)),
-            (Jsonb(rows),),
-        )
-    _verify_selection(selection, read_selected_records(db, physical_sources))
+    """)
+    # Only these tables need a merge. Rules and map codes belong to the
+    # complete division and can be copied directly after replacing the entities.
+    with db.cursor() as cursor:
+        for table in ("geographic_entities", "construction_records", "source_features"):
+            name = sql.Identifier(table)
+            cursor.execute(
+                sql.SQL("CREATE TEMP TABLE {} (LIKE atlas.{}) ON COMMIT DROP").format(
+                    name, name
+                )
+            )
+            with cursor.copy(
+                sql.SQL("COPY pg_temp.{} FROM STDIN").format(name)
+            ) as dest:
+                load(table, dest)
+
+        # Deleting rules also removes their links. The entity trigger allocates
+        # temporary map codes, so make its first allocation transactional too.
+        db.execute("DELETE FROM atlas.geographic_rules")
+        _restart_identity(db, "map_category_bindings")
+        db.execute("""
+            MERGE INTO atlas.geographic_entities e
+            USING pg_temp.geographic_entities s ON e.id = s.id
+            WHEN MATCHED AND (e.name,e.level_id,e.parent_id,e.physical_class)
+                IS DISTINCT FROM (s.name,s.level_id,s.parent_id,s.physical_class)
+            THEN UPDATE SET name=s.name, level_id=s.level_id,
+                parent_id=s.parent_id, physical_class=s.physical_class,
+                color_rgb=CASE WHEN s.physical_class <> 'water' THEN e.color_rgb END
+            WHEN NOT MATCHED THEN INSERT (id,name,level_id,parent_id,physical_class,color_rgb)
+                VALUES (s.id,s.name,s.level_id,s.parent_id,s.physical_class,s.color_rgb)
+            WHEN NOT MATCHED BY SOURCE THEN DELETE;
+
+            INSERT INTO atlas.construction_records AS c
+            SELECT * FROM pg_temp.construction_records
+            ON CONFLICT (id) DO UPDATE SET method=excluded.method,
+                arguments=excluded.arguments, basis=excluded.basis
+            WHERE c IS DISTINCT FROM excluded;
+
+            INSERT INTO atlas.source_features AS f
+            SELECT * FROM pg_temp.source_features
+            ON CONFLICT (id) DO UPDATE SET geometry=excluded.geometry,
+                construction_id=excluded.construction_id, section_breaks=excluded.section_breaks
+            WHERE f IS DISTINCT FROM excluded;
+
+            DELETE FROM atlas.map_category_bindings;
+        """)
+        for table in (
+            "map_category_bindings",
+            "geographic_rules",
+            "geographic_rule_features",
+            "geographic_rule_targets",
+            "geographic_rule_sources",
+        ):
+            with cursor.copy(
+                sql.SQL("COPY atlas.{} FROM STDIN").format(sql.Identifier(table))
+            ) as dest:
+                load(table, dest)
+    _restart_identity(db, "geographic_entities")
+    _restart_identity(db, "map_category_bindings")
+
+
+def install_geography(
+    db: Connection, selection: BuildSelection, physical_sources: set[str]
+) -> None:
+    """Copy one consistent RC snapshot and verify it against the approved build.
+
+    Args:
+        db: Main connection inside the transaction selecting the official release.
+        selection: Frozen build inputs used only for comparison.
+        physical_sources: Catalog IDs for the candidate's physical grid.
+    """
+    with connect_neon(url=rc_connection_url()) as rc:
+        rc.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        active = read_geographic_references(rc)
+        if not active["rules"]:
+            raise ValueError("cannot publish an empty division")
+        entities = [e["id"] for e in active["entities"]]
+        features = active["features"]
+        filters = {
+            "geographic_entities": ("id", entities),
+            "map_category_bindings": ("entity_id", entities),
+            "source_features": ("id", [f["id"] for f in features]),
+            "construction_records": (
+                "id",
+                sorted({f["construction_id"] for f in features}),
+            ),
+        }
+
+        def transfer(table: str, destination: Copy) -> None:
+            """Stream only records used by this division, including label features.
+
+            Args:
+                table: Name of the source table in the RC.
+                destination: Open COPY stream on main.
+            """
+            query = sql.SQL("SELECT * FROM atlas.{}").format(sql.Identifier(table))
+            if table in filters:
+                column, ids = filters[table]
+                query += sql.SQL(" WHERE {} = ANY({})").format(
+                    sql.Identifier(column), sql.Literal(ids)
+                )
+            with rc.cursor().copy(
+                sql.SQL("COPY ({}) TO STDOUT").format(query)
+            ) as source:
+                for block in source:
+                    destination.write(block)
+
+        replace_geography(db, transfer)
+    actual = read_selected_records(db, physical_sources)
+    # Both reads use the builder's deterministic ordering. Only the time varies.
+    if actual != {**selection, "selected_at": actual["selected_at"]}:
+        raise ValueError("published geography differs from the approved build")

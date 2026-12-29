@@ -6,6 +6,12 @@ A **version** such as `v9.0` identifies the official selection once published. A
 
 ## Use
 
+### Prepare the candidate branch
+
+Main creates one Neon branch per candidate from the approved `main` baseline. Create each as a sibling of earlier candidates so they can be retired independently. Keep `NEON_DATABASE_URL` pointed at the direct owner connection on `main`. Set `NEON_RC_URL` privately to the connection for the candidate branch.
+
+Integrate the verified handoffs there using **Main setup and integration** in `WorldAtlas-work/README.md`. That step resolves worker IDs, checks for missing divisions and verifies the source catalog. Build from the candidate database without `--selection` or `--divide`. Keep the branch unchanged until publication succeeds. The frozen selection records what the builder read for verification and replay.
+
 ### Stage a preview
 
 From the repository root, set `CANDIDATE` to the full candidate ID and use the directory produced by the build.
@@ -15,24 +21,24 @@ work=/absolute/path/to/WorldAtlas-work
 worldatlas-release stage "$CANDIDATE" "$work/runs/preview" --viewer web/viewer
 ```
 
-Staging verifies the uploaded files, writes and verifies the manifest, then registers it in Neon. The homepage stays on the published version. Review the exact path printed by the command, such as `/releases/v9.0-rc.1/index.html`. Changed contents require a new candidate number. Once a version is official, stage further changes under a new version.
+Staging verifies the uploaded files, writes and verifies the manifest, then registers it on Neon `main`. Staging leaves editable geography unchanged. The homepage stays on the published version. Review the exact path printed by the command, such as `/releases/v9.0-rc.1/index.html`. Changed contents require a new candidate number. Once a version is official, stage further changes under a new version.
 
 Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. Staging includes the coverage file. The overview, regional, 90 m and 30 m images must already be available at the [shared terrain paths](../../../web/README.md#how-it-works).
 
 ### Publish and retire previews
 
-After approval, confirm that `CANDIDATE` names the reviewed bundle and the direct connection points to Neon `main`. Publish a complete build made without `--divide`. A scoped worker build may omit unrelated divisions.
+After approval, pause worker edits and publish the exact staged candidate. If the final run is already approved, stage and publish back to back. Keep both database settings from [candidate preparation](#prepare-the-candidate-branch).
 
 ```bash
 worldatlas-release publish "$CANDIDATE"
 ```
 
-1. **Verify the candidate.** The first publication must advance the current version. The command verifies the staged files and reads the approved selection from `inputs.json.gz`. Staging alone leaves editable geography unchanged.
-2. **Install the approved geography.** One Neon transaction replaces the hierarchy of entities, map codes and division rules, including targets and citations. It updates the constructions and features used by the release. The builder reads back the result, including source records, before the transaction marks the candidate official and current. Any mismatch or database failure rolls back both changes. Keep work in progress on worker branches. Publication leaves those branches, unused imports and the shared raw file catalog intact.
-3. **Update the homepage.** After the commit, the command installs the verified homepage in R2 and prints `Published`. The staged grid and legend stay unchanged.
-4. **Retire previews.** The command removes the other candidates for that version from Neon and R2, including partial uploads. It keeps previews for versions still under development. See [source retention](#release-files-and-input-archive).
+1. **Verify the candidate.** Check the staged files against the registered manifest. First publication must advance the current version.
+2. **Copy the geography.** Stream active records from one consistent RC snapshot into `main` with PostgreSQL `COPY`. Preserve the RC’s entity IDs and map codes, existing colors for retained land entities, unrelated imports and the shared source catalog. Read the result with the builder and compare it with the frozen inputs, including source records. The geography and official release flags commit together. Any mismatch or database failure rolls back both.
+3. **Update the homepage.** After the commit, install the verified homepage in R2. The staged grid and legend stay unchanged.
+4. **Retire previews.** The command removes the other previews for this version from the release catalog and R2, including partial uploads. After success, Main retires the temporary Neon RC branches for this version separately. Keep worker branches and [official archives](#release-files-and-input-archive).
 
-Retry an interrupted publication with the same command. If Neon already marked the release official, the retry skips geography installation. It repairs the homepage only if that release is still current, then finishes preview cleanup. Published versions remain available at their original [numbered URLs](../../../web/README.md).
+Retry an interrupted publication with the same command. Once Neon marks the release official, the retry needs only `main` and R2. It skips the geography copy, repairs the homepage if the release is still current, and finishes preview cleanup. Published versions remain available at their original [numbered URLs](../../../web/README.md).
 
 ### Restore inputs
 
@@ -96,7 +102,7 @@ Staging requires the [code snapshot](../map_build/execution/README.md#code-snaps
 | File | Responsibility |
 | --- | --- |
 | [`manage_release.py`](manage_release.py) | Run the staging, publication, preview cleanup and restoration commands. |
-| [`geography.py`](geography.py) | Install and verify the approved geography in the publication transaction. |
+| [`geography.py`](geography.py) | Write integrated geography to an RC and copy a verified RC into `main`. |
 | [`bundle.py`](bundle.py) | Package a completed build and viewer into a local release bundle. |
 | [`catalog.py`](catalog.py) | Resolve candidate IDs and official versions and verify release manifests. |
 | [`inputs.py`](inputs.py) | Create and restore the input archive. |

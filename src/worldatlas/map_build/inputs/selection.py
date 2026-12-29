@@ -135,6 +135,25 @@ def read_selection(
         return read_selected_records(database, raw_sources, parents)
 
 
+def read_geographic_references(
+    database: Connection, parents: list[int] | None = None
+) -> GeographicSelection[FeatureReference]:
+    """Identify the active records without loading the large geometries.
+
+    Args:
+        database: Open snapshot used for the whole read or transfer.
+        parents: Parent IDs including ancestors, or None for the complete map.
+
+    Returns:
+        Division records with the IDs of the features and recipes they use.
+    """
+    result_row = database.execute(
+        cast(LiteralString, QUERY.read_text()), (parents, parents)
+    ).fetchone()
+    assert result_row is not None
+    return result_row[0]
+
+
 def read_selected_records(
     database: Connection, raw_sources: Iterable[str], parents: list[int] | None = None
 ) -> BuildSelection:
@@ -149,13 +168,7 @@ def read_selected_records(
         The selection visible to this transaction.
     """
     selected_at = datetime.now(timezone.utc).isoformat()
-    # Read feature references with the rules, then stream the large
-    # geometries separately within the same snapshot.
-    result_row = database.execute(
-        cast(LiteralString, QUERY.read_text()), (parents, parents)
-    ).fetchone()
-    assert result_row is not None
-    data: GeographicSelection[FeatureReference] = result_row[0]
+    data = read_geographic_references(database, parents)
     feature_refs = {feature["id"]: feature for feature in data["features"]}
     features: list[GeographicFeature] = []
     with database.cursor(name="selected_features") as cursor:
