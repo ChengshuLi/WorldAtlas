@@ -6,6 +6,10 @@ A **version** such as `v9.0` identifies the official selection once published. A
 
 ## Use
 
+### Prepare the candidate branch
+
+Main creates a fresh Neon branch for each candidate from the approved `main` baseline. Keep `NEON_DATABASE_URL` on the direct owner connection to `main` and set `NEON_RC_URL` to the candidate branch. Follow **Main setup and integration** in `WorldAtlas-work/README.md` to combine the handoffs and build from that branch. Use a complete build without `--divide` or `--selection`.
+
 ### Stage a preview
 
 From the repository root, set `CANDIDATE` to the full candidate ID and use the directory produced by the build.
@@ -15,21 +19,23 @@ work=/absolute/path/to/WorldAtlas-work
 worldatlas-release stage "$CANDIDATE" "$work/runs/preview" --viewer web/viewer
 ```
 
-Staging verifies the uploaded files, writes and verifies the manifest, then registers it in Neon. The homepage stays on the published version. Review the exact path printed by the command, such as `/releases/v9.0-rc.1/index.html`. Changed contents require a new candidate number. Once a version is official, stage further changes under a new version.
+Staging verifies the uploaded files, writes and verifies the manifest, then registers it on Neon `main` without changing geography. The homepage stays on the published version. Review the exact path printed by the command, such as `/releases/v9.0-rc.1/index.html`. Changed contents require a new candidate number. Once a version is official, stage further changes under a new version.
 
 Pass `--terrain-manifest /path/to/terrain.json` to add Copernicus relief to the preview. The file contains a `coverage` array of native tile IDs, each computed as `row * 360 + column` in the one-degree grid starting at 90°N, 180°W. Staging includes the coverage file. The overview, regional, 90 m and 30 m images must already be available at the [shared terrain paths](../../../web/README.md#how-it-works).
 
 ### Publish and retire previews
 
-After approval, confirm that `CANDIDATE` still names the reviewed bundle.
+Pause geography edits for the final candidate. Once approved, publish the staged bundle with the same database settings.
 
 ```bash
 worldatlas-release publish "$CANDIDATE"
 ```
 
-Publishing a preview for the first time requires a higher version than the current release recorded in Neon. Publication verifies the files, commits the approved release in Neon and updates the homepage. The command prints `Published` as soon as the homepage update succeeds. It then removes the other candidate folders and rows for that version, including partial uploads that stopped before registration, and reports when cleanup finishes. Candidates of a version still under development stay available. For raw files, see [source retention](#release-files-and-input-archive).
+On first publication the version must advance. The command verifies the staged files and replaces all editable geography on `main` with the RC’s hierarchy, map codes, rules, recipes and imported features. The shared raw source catalog and release history stay on `main`. The builder reads back the result and compares it with the approved inputs before committing the geography and official release together. A mismatch rolls back the transaction.
 
-Publishing serves the existing grid and legend. Retry an interrupted publication or candidate cleanup with the same command. If Neon has since selected a different release for the homepage, retrying the older official release only cleans up its remaining previews. Published versions remain available at their original candidate URLs. [Website routes and Worker deployment](../../../web/README.md)
+The command then updates the R2 homepage and removes this version’s other previews, including partial uploads. Retry an interrupted publication with the same command. Once the release is official, retries skip the geography copy and need only `main` and R2. Retrying an older official version leaves the current homepage alone.
+
+After success, Main retires that version’s temporary Neon candidate branches. Keep the [official archives](#release-files-and-input-archive) and [numbered release URLs](../../../web/README.md).
 
 ### Restore inputs
 
