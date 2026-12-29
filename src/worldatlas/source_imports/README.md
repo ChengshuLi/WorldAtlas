@@ -6,7 +6,7 @@ An import runs a saved construction and writes its features to Neon. A map build
 
 ### Run one construction
 
-Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Save the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`.
+Use the [project environment](../../../README.md#pipeline-code) and the intended [working connection](../../../README.md#connections-and-storage). [Register or reuse the source files](../source_assets/README.md#register-a-raw-source) so your branch has the required records. Choose [recipe and feature IDs](../../../database/README.md#naming-geography-records) before saving the construction’s method, rationale (`basis`) and arguments in `atlas.construction_records`.
 
 To list the feature IDs each recipe produces, substitute a [method name](#code-and-tests) for `METHOD`.
 

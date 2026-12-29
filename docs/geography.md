@@ -4,17 +4,43 @@
 
 Base every division on geography and geology alone. Exclude current and historical ownership, administration, claims and political borders.
 
-Record the parent entity, target level, official base build and physical grid. Use the same base and grid across passes. Run worker commands through `WorldAtlas-work/analysis/tools/run-worker.py` to access the [assigned Neon branch and shared catalog](../database/README.md#geography-worker-access).
+### Who owns what
 
-Work through three phases. Number reviewable passes consecutively from 1 across all three. Leave failed trials unnumbered.
+- **Main** coordinates work across parents, maintains shared tools and independently reviews and integrates the results. At the start of a level, Main supplies the approved base build, physical grid, parent IDs and target level. Integration can renumber children, so Main checks each worker branch against the approved hierarchy.
+- **Each worker** owns the geography inside its assigned parent through handoff. Choose sources, edit the rules on your branch, build the map, inspect it and correct errors. Keep the approved parent and physical grid fixed. Resolve routine choices yourself and keep progress in your chat. Bring issues that require shared changes to Main and continue unaffected work.
+- **The user** [approves the integrated map](data-strategy.md#research-cell-review-publication-and-rivers) before publication or use as the base for the next level.
 
-1. **Granularity exploration.** Use the shared Phase 1 viewer to compare a few plausible subdivisions of the same parent side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed region’s extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
+The instructions below address the worker unless they name Main. Run branch and catalog commands through `WorldAtlas-work/analysis/tools/run-worker.py` using the [assigned connections](../database/README.md#geography-worker-access).
 
-   Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which finer distinctions belong one level down. Compare the scale with neighboring divisions without imposing a common child count.
+### Work in three phases
 
-2. **Initial division.** Once the child count, names and broad extents are settled, identify the physical features separating neighboring regions. Follow the [subdivision recipe](#subdivision-recipe) to assign land and water.
+Number reviewable passes consecutively from 1 across all three phases, including after a base or importer change. Trials and visual rerenders do not advance the pass number.
 
-3. **Refinement.** Check the whole map for interlocking arms, narrow corridors and isolated pockets. Improve boundaries and island anchors, recheck affected water and compare each pass with the previous verified result.
+1. **Granularity exploration.** [Identify what separates the children](#choose-what-separates-the-children). Use the shared Phase 1 viewer to compare a few plausible subdivisions side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
+
+   Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which distinctions belong one level down. Challenge any large remainder that groups unrelated features. Test whether the hardest proposed boundary has a credible source before committing to the split.
+
+   Main compares proposals across parents using a representative division at the same level. Aim for comparable geographic distinctions without imposing a common child count.
+
+2. **Initial division.** Once the child count, names and broad extents are settled, follow the [subdivision recipe](#subdivision-recipe) to assign land and water.
+
+   Main tests integration with the first completed parent at each new level and resolves any shared tooling issues early.
+
+3. **Refinement.** [Review the complete division](#review-the-map-and-the-cells), correct geographic errors and simplify the rules. If a better physical explanation changes which children belong together, revisit the proposal before refining more segments. Main follows progress in the worker chats. When attempts stall, Main independently compares the alternatives and identifies the next test or decision. You apply any correction and review the result in your next pass.
+
+### Choose what separates the children
+
+Decide which physical features belong together before choosing a dataset, threshold or assignment rule. Look ahead [one level](data-strategy.md#geographic-hierarchy). If a proposed boundary cuts through a coherent smaller unit, explain the split or revise the proposal. If the approved parent already cuts it, raise that decision with Main.
+
+**Land.** Match the boundary to the feature at this scale. A drainage divide separates catchments. A range front separates mountains from a plain. A river channel separates banks. For example, draining toward the same river does not establish that two plains belong together. Check the terrain and the extent of each plain.
+
+**Open ocean.** Within the established parent, compare options in this priority order. If a lower priority better explains the division at this scale, say where and why.
+
+1. **Seafloor geography.** Start with basin floors, ridges, rises, trenches, plateaus and shelves. Compare relief with geological provinces. Decide whether the boundary follows a crest, a slope or a geological contact. For example, the Mid-Atlantic Ridge separates basin systems on its two sides.
+2. **Physical oceanography.** Where the seafloor gives little separation, look for persistent fronts, currents or water masses. Check whether a temperature or salinity contrast persists at nearby depths.
+3. **Marine biogeography.** Use published ecological provinces where the distribution of marine life gives the stronger geographic division. Check the coverage of shelf and open-ocean classifications at their meeting points.
+
+These priorities guide the choice of feature. The [default sources](#default-sources) identify where to obtain it. For example, Sarma et al. (2013, §2.1 and Figure 1) give the geographic basis for dividing the Indian Ocean at 18°S. The Indian Ocean Tuna Commission grid supplies the exact line.
 
 ### Name the divisions
 
@@ -22,14 +48,16 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 1. **Match the geography.** Choose a name that describes the area the division actually covers. Check what it includes and leaves out.
 2. **Prefer established usage.** Use the conventional geographic name and directional terms when they fit the extent.
-3. **Make each name clear and unambiguous on its own.** Read it in a worldwide list at the same level with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. When integrating workers’ divisions, Main checks the combined worldwide list at each level for duplicate or ambiguous names.
+3. **Make each name clear and unambiguous on its own.** Read it with the parent hidden. If it could reasonably mean another place, work the location into the name. Use parentheses only as a last resort. Main checks existing and proposed names together in a worldwide list at the same level during exploration and rechecks additions and renames at integration.
 4. **Keep it short.** Choose the shortest name that meets the first three principles.
 
 ### Subdivision recipe
 
+Follow the [Neon naming conventions](../database/README.md#naming-geography-records) when creating recipes, features, rules and targets.
+
 For a parent with land, use these four stages in order. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier stages. See the [build guide](../src/worldatlas/map_build/README.md#inside-one-parent-division) for execution order and the additional water rules used for World.
 
-1. **Establish regions and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+1. **Establish child boundaries and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
    - **Separating island groups.** When a documented boundary separates groups of whole islands, use `divide_area` with `unit=component`. Check [how the rule assigns islands crossed by the boundary](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments). Set `unassigned_only=true` to preserve earlier mainland and anchor assignments. Use a [boundary envelope](../src/worldatlas/map_build/division/README.md#boundary-envelopes) only when the line’s own extent covers the intended islands. Compare with `nearest_land` and inspect islands along all four edges. Never extend a line just to enlarge its scope.
    - **Assigning anchors without a boundary.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
@@ -54,11 +82,13 @@ If none fits, revisit the boundary and its sources. Do not preassign inland isla
 
 ## Choose and document sources
 
-1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Follow [source registration](../src/worldatlas/source_assets/README.md#register-a-raw-source) to find or add the exact file. Cite the returned source ID.
+1. **Choose and cite sources.** Start with the [default dataset and edition](#default-sources) for the job. Check your branch for an existing feature or recipe. Before a saved import, [register or reuse each file](../src/worldatlas/source_assets/README.md#register-a-raw-source) and cite the returned ID. A local file alone cannot support a handoff. If the dataset is missing, ask Main to [register it and synchronize the branches](../src/worldatlas/source_assets/README.md#add-a-dataset).
 
-2. **Compare complete routes.** For a multi-segment boundary, test the strongest simpler route, such as a continuous source arc or the shared edge of basin groups. Compare both routes on the same map at close and regional scales. Prefer fewer sources and segments when the geographic fit is equally good. If the more complex route wins, identify the physical feature the simpler route misses. Explain where you draw the line through a gradual transition.
+2. **Compare complete routes.** Try a continuous source arc or a shared edge of basin groups before stitching short segments. Group repeated problems by cause and test a replacement across the affected stretches. Compare alternatives at the same scale. Prefer fewer sources and segments for equally good geography. Explain where you draw the line through a gradual transition.
 
-3. **Prove each source exception.** Compare the exception with the strongest applicable default at the same location. Verify both against independent geographic evidence. Record the default tested, the feature it misses and the substantial improvement in the viewer’s justification. If the default lacks coverage, document the gap and check the defining source against the physical grid. Limit the exception to the area the evidence supports.
+3. **Prove each source exception.** Test the exception and the strongest applicable default against independent evidence for the feature at this scale. Check the origin of that evidence. Two products can agree because both reuse the same survey. A finer survey can reveal a real error, but a closer fit to its line alone cannot justify an exception.
+
+   Keep the default if the evidence is inconclusive. If it lacks coverage, document the gap and check the alternative against the physical grid. Limit the exception to the stretch it improves. In the viewer, record the default tested, what it misses and the substantial geographic improvement.
 
 4. **Reject geodesic connectors by default.** A gap between chosen endpoints, fewer segments or faster builds cannot justify a connector. Try other junctions, published sources and supported calculations. Never follow an unrelated feature or tune parameters solely to avoid a connector.
 
@@ -70,7 +100,9 @@ Match the [dataset and source IDs](../src/worldatlas/source_assets/README.md#dat
 
 For a [vector selection](../src/worldatlas/source_imports/vector/README.md#vector-selections), verify that the chosen ID matches exactly one feature in the layer. If a Shapefile lacks a unique attribute, use `@fid` for the native feature ID and recheck it when the file changes.
 
-The viewer uses the three lookup columns to suggest defaults. Verify the job, edition, coverage and physical feature. When editing the table, keep job IDs stable and separate alternative code spans with commas. A `*` matches any sequence of characters. A dash skips the archive filename check.
+The viewer uses the three lookup columns to suggest defaults. Verify the job, edition, coverage and physical feature. If an expected default fails to match, compare the saved source ID and checksum with the [shared catalog](../src/worldatlas/source_assets/README.md#find-and-reuse-a-file). Check the selected layer and each file’s role in the recipe. Correct mistakes in your selection or notes. Send errors in shared catalog records or viewer logic to Main. A shared publisher alone cannot establish a match.
+
+Main maintains this table, keeps job IDs stable and separates alternative code spans with commas. A `*` matches any sequence of characters. A dash skips the archive filename check.
 
 | Job ID | Default source | Dataset ID in Neon and R2 | Source ID pattern | Archive filename | Job and selection guidance |
 | --- | --- | --- | --- | --- | --- |
@@ -98,38 +130,47 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 
 ## Build with production methods
 
-1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry`. For a [figure trace](../src/worldatlas/source_imports/interpreted/README.md#figure-traces), verify the control points against the published figure.
+1. **Keep every boundary reproducible.** Verify that the [checked-in importers](../src/worldatlas/source_imports/README.md#run-one-construction) reproduce each construction and its joins from pinned publisher files and recipes saved in Neon. Local scripts may measure, compare and visualize candidates. Never paste their output into a recipe as `interpreted_geometry`. For an approved [figure trace](../src/worldatlas/source_imports/interpreted/README.md#figure-traces), verify the control points against the published figure.
 
-2. **Never place boundary coordinates by hand.** Use [boundary selectors](../src/worldatlas/source_imports/boundaries/README.md#construction-settings) for source vertices, shared endpoints or actual intersections, or compute the line from raw data. A coordinate hint may select a junction, arc or route. The importer must derive every coordinate, including each segment’s start and end points.
+2. **Derive endpoints from sources.** For constructed lines, use [boundary selectors](../src/worldatlas/source_imports/boundaries/README.md#construction-settings) or calculate the line from raw data. Never place coordinates by hand. Hints only select a junction, arc or route. The importer must derive every coordinate, including each segment’s endpoints. Follow adjoining sources to their actual intersection. For a [landmass cut](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments), check contact with the coastline polygon even if the last cell looks wet.
 
-3. **Verify the need for a new capability.** Test existing selectors and other publisher formats first. If they fall short, send WorldAtlas Main a reproducible case, the missing operation and how it would generalize. Continue independent work while it is reviewed.
+3. **Identify shared blockers.** If a documented operation fails, send Main the smallest failing recipe, source IDs, expected result and observed failure. Main handles [schema and validator upgrades](../database/README.md#editing-and-replay) and shared code. Before proposing a new capability, test existing selectors and publisher formats and explain where else the operation would apply.
 
-4. **Preview and build the division.** Check proposed boundaries against relief and mapped water before the first full build. For the worker viewer, [build one parent](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Name the run `<division>-pass-<N>` so the review tools can identify the pass. The builder reuses matching outputs and recomputes changed ancestor rules.
+4. **Preview difficult boundaries.** Before the first full build, overlay proposed lines, labels and ownership on relief and mapped water. Check both sides at junctions, outlets and islands. Include adjoining lines when checking continuity across 180°.
+
+5. **Build when the map can settle the question.** Group related corrections into one [parent build](../src/worldatlas/map_build/README.md#use) with `--divide PARENT_ID --reuse-from OFFICIAL_PARENT_RUN`. Name it `<division>-pass-<N>`. Reuse the completed build for review.
+
+   When boundaries, anchors and water rules interact, test them together locally before running more isolated trials. For example, a candidate build can show which islands would change hands while a proposed source exception is still under review. If an explicit build hold prevents that test, flag the conflict immediately with the preview, the decision at stake and the smallest test that would settle it.
 
 ## Review the map and the cells
 
 1. **Build the review page.** Put `notes.json` in the review folder for this pass under `WorldAtlas-work/analysis/workers/`. Use `{}` when there are no annotations. Run `WorldAtlas-work/analysis/tools/division-review/build.py` on the completed build. This runs the applicable checks automatically. See the viewer’s `README.md` for the folder layout, command and coverage.
 
-2. **Review methods and coverage.** Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html` and confirm the run in **Build info**. Under **Checks**, review **Methods** for departures from the recipe, source choices, connectors and opportunities to simplify. Use **Inspect rule** to see which cells the rule claimed. Resolve incomplete checks before handoff or identify exactly what remains unverified. Ask Main to add recurring checks to the shared viewer.
+2. **Review methods and coverage.** Open `WorldAtlas-work/analysis/workers/<worker>/division-review.html` and confirm the run in **Build info**. Under **Checks**, review **Methods** for departures from the recipe, source choices, connectors and opportunities to simplify. Use **Inspect rule** to see which cells the rule claimed. Resolve incomplete checks or identify exactly what remains unverified. Ask Main to add recurring checks to the shared viewer.
 
-3. **Inspect the whole map yourself.** Open **Checks → Map** and follow every boundary, including stretches with no warnings. Treat findings as advisory.
+3. **Inspect the whole map yourself.** Open **Checks → Map** and follow every boundary, including stretches with no warnings. Look for interlocking arms, narrow corridors and isolated pockets. For mainland routes, use `terrain.cjs` as described under **Mainland terrain review** in the viewer’s README to inspect overlapping views along the line. Treat flags and user-reported cells as leads. Decide from the geography whether each needs correction.
 
    - **Recipe choices.** Compare each departure with the simplest applicable recipe. Test each additional `scope_area` for inland islands by omitting it in turn. Check the affected banks, islands and nearby water. Keep the scope only if the boundary gives a geographically better result than proximity.
-   - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same region.
-   - **Terrain.** Compare the line with the intended ridge, valley, slope or landform. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
-   - **Island anchors.** Verify that each point selects the intended island. Check which region would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
-   - **Island ownership.** Inspect split dry components, closer competing shores and larger islands left out of the distance search. Check nearby islands together. An entire cluster can have the wrong owner even when the checks find nothing. Keep each island whole unless geography justifies a split at this scale.
-   - **Water-only parents.** Check disconnected pieces, narrow passages and extensions against seafloor relief and source boundaries, including across 180°.
-   - **Previously reviewed locations.** Compare changed assignments with the evidence behind the original decision.
+   - **Mainland connectivity.** Look for detached pieces and narrow links. Check shared land edges, river crossings and paths through water assigned to the same child.
+   - **Terrain.** Follow the ridge, valley or plain through its full extent on relief, then check ownership. A plausible line can cut a continuous ridge in two or leave an entire mountain on the wrong side without triggering a warning. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
+   - **Island anchors.** Verify that each point selects the intended island. Check which child would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
+   - **Island ownership.** Inspect split dry components, closer competing shores and larger islands left out of the distance search. Decide which group the island belongs to before testing anchors. Check the main island and its satellites together, including across a channel. An entire cluster can have the wrong owner. Keep each island whole unless geography justifies a split at this scale.
+   - **Water-only parents.** Check disconnected pieces, narrow passages and extensions, including across 180°. Use the viewer’s ocean shading for regional context. Resolve local questions against the source grid or published feature at its native resolution.
 
 4. **Inspect each suspect area at two scales.** For every flag and anything suspicious you spot yourself, compare a native-grid close-up with a wider view showing ownership, the source line and relief. Keep the assignment when the geography explains it. If a river or shore looks misplaced, check [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download). A low reading alone cannot rule out a narrow or vegetated channel.
 
-5. **Fix the cause and rebuild.** Look for the same error elsewhere in the parent. Compare complete alternatives before rebuilding. Choose parameters for geographic reasons. For contours, vary the level and smoothing separately and check unstable routes against independent evidence. Correct the source line, scope or reference set. Never patch individual cells. Compare the same views before and after each fix. Fewer warnings or fewer changed cells alone do not establish geographic improvement.
+5. **Fix the cause and rebuild.** Check whether a detached piece or other problem already exists in the parent. Find the first rule that produces the wrong assignment. Look for the same error elsewhere in the parent. Compare the affected location and nearby features before and after each fix. Never patch individual cells.
 
-6. **Check for regressions.** Verify that the division covers the current parent exactly, leaves ownership outside it unchanged and preserves the physical grid. Compare with the previous verified pass when available. Confirm the baseline in the viewer or select it with `--compare-to EARLIER_BUILD`.
+   - **Narrow channels.** Check who owns each bank and any intervening islands. The nearest [eligible shore cell centre](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses) can lie across the channel from the nearest point on the shoreline. If that explains a `nearest_water` result and land ownership is correct, keep the land boundary.
+   - **Calculated routes.** For contours, vary the level and smoothing separately and check unstable routes against independent evidence. Keep a well-supported line when changing it would only improve connectivity statistics.
+
+6. **Check for regressions.** Use the build and viewer results to verify exact parent coverage, unchanged ownership outside the parent and an unchanged physical grid. Compare with the previous verified pass when available. Before a migration or a series of refinements, keep the last accepted build and its [reused files](../src/worldatlas/map_build/README.md#reuse-and-cleanup) available through review. Use `--compare-to EARLIER_BUILD` to check the cumulative effect. Confirm the baseline shown in the viewer.
 
    - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the sets of names differ, it shows the maps without change totals. Compare the maps visually and establish which children correspond before counting changes.
-   - **Changed cells.** Use **Compare** to review each change. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. A recipe-only simplification preserves every assignment. When cells change, justify the geographic result.
+   - **Changed cells.** Use **Compare** to review each change group. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. For an equivalent rewrite, verify identical assignments. For a geographic correction, judge both maps against the intended feature.
+   - **Changed methods.** Compare the changed rules and source decisions with the baseline even when no cells moved. Check which exceptions, connectors, scopes and exclusions from the distance search appeared or disappeared. An unchanged total can hide a new exception.
+
+7. **Decide when to stop.** Before another trial, check the alternatives already tested and identify which result would change the decision. Reuse the earlier comparison unless the inputs or evidence have changed. If trials repeat the same failure, reconsider the defining feature or try a different source. Where two routes differ only within the uncertainty of the sources, prefer the simpler supported route. Fix confirmed errors before recommending finalization.
 
 ## Report and hand off the division
 
@@ -138,9 +179,9 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 1. **Visual.** In the final reply, give each updated parent a clickable link labeled with its name and pass number. Append `#<parent_id>` to the viewer’s absolute file path.
    - **Granularity exploration.** Link to `granularity-review.html` and include one representative comparison map inline.
    - **Initial division and refinement.** Link to `division-review.html`. Add a close-up when it helps explain a decision.
-2. **Changes.** Name the physical feature, the reason for the choice and any important tradeoff. Explain new departures from the recipe, source exceptions and calculated connectors.
-3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, name the comparison pass and give changed land and water cell counts separately. If [child names differ](#review-the-map-and-the-cells) and exact counts are unavailable, report what the visual comparison showed. Explain any changes to region definitions.
-4. **Next step.** Recommend a correction or finalization. Identify any decision that needs the user.
+2. **Changes.** Name the physical feature and any important tradeoff. For a disputed choice, point to the comparison and say why the preferred route won over the strongest alternative. Explain any new departure from the recipe, source exception or calculated connector. Distinguish rules, boundaries, segments and distinct source files. Keep the same unit and geographic scope across passes.
+3. **Verification.** During exploration, inspect the rendered maps and flag unresolved areas. For completed builds, summarize coverage, connectivity, unresolved findings and missing checks. For refinements, name the comparison pass and give changed land and water cell counts separately. If [child names differ](#review-the-map-and-the-cells) and exact counts are unavailable, report what the visual comparison showed. Explain any changes to child definitions.
+4. **Next step.** Distinguish a preview, a reviewed build and a verified handoff. Recommend a correction or finalization and state who owns any remaining work. Group related decisions that need the user and show the competing maps. Describe the best result tested without claiming it is the only possible solution.
 
 ### What the division viewer should show
 
@@ -152,6 +193,12 @@ Confirm suggested defaults, resolve unrated uses and record each source exceptio
 
 ---
 
-**Hand off to Main.** Resolve confirmed geographic errors. Reviewed warnings may remain when the geography supports the result. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. Post the parent ID, pass number, official base, run path and checksums for the selection and map in the worker chat.
+### Hand off the verified pass
 
-Main combines worker pages for the same level and base with `--combine`, checks the displayed passes against the handoffs and independently reviews the combined page. Before integration, Main verifies the [source records against the shared catalog](../database/README.md#geography-worker-access).
+1. **The worker submits the verified pass.** Incorporate accepted corrections into a numbered build and its viewer. Read back the parent’s division from the worker branch and compare it with the completed run’s `input-selection.json`, including children, map bindings, rules, features, constructions, citations and source files. For integration, write the receipt described under **Hand off one parent** in `WorldAtlas-work/README.md`. Post the parent ID, pass number, official base, run path and [selection and map checksums](../src/worldatlas/map_build/README.md#check-a-handoff) in the worker chat.
+2. **Main reviews the worker builds.** Use `--combine` for the same level and base. Match the displayed parents and passes to the expected handoffs. Independently inspect shared edges, previously reported locations and stretches the worker did not flag. Challenge remaining exceptions against the strongest alternatives. Return geographic corrections to the responsible worker for a revised pass.
+3. **Main integrates the verified passes.** Verify [source records against the shared catalog](../database/README.md#geography-worker-access) and resolve conflicts across branches. Check the combined map against each handoff after translating worker IDs. Review the [integrated candidate](../src/worldatlas/map_releases/README.md#stage-a-preview) before presenting it to the user for approval.
+
+### After an upstream change
+
+Main identifies the affected parents and coordinates the update in hierarchy order. Main handles World → Continent and supplies workers with the updated base for each level. When an importer calculation changes, the owner of each affected division [reruns the relevant imports](../src/worldatlas/source_imports/README.md#run-one-construction) even if the recipe text is unchanged. Workers rebuild and review their assigned divisions, separating inherited changes from changes within each parent.
