@@ -43,7 +43,7 @@ Follow the [build instructions](src/worldatlas/map_build/README.md#use) to start
 
 ### Preview and publish
 
-[Stage a numbered preview](src/worldatlas/map_releases/README.md#stage-a-preview). Review the preview at the path printed by the command before [publishing the approved candidate](src/worldatlas/map_releases/README.md#publish-and-retire-previews).
+[Prepare the candidate branch](src/worldatlas/map_releases/README.md#prepare-the-candidate-branch) before building a release. [Stage a numbered preview](src/worldatlas/map_releases/README.md#stage-a-preview) and review the map at the printed URL before [publishing the approved candidate](src/worldatlas/map_releases/README.md#publish-and-retire-previews).
 
 ## How it works
 
