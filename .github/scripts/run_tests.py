@@ -29,7 +29,7 @@ SUITES = {
     'source_assets': True,
     'source_imports': True,
     'map_build': True,
-    'map_releases': False,
+    'map_releases': True,
     'shared': False,
 }
 
@@ -66,10 +66,9 @@ def run_suite(
                 env = dict(
                     os.environ,
                     WORLDATLAS_TEST_DATABASE_URL=databases.get(name, ''),
+                    WORLDATLAS_TEST_BRANCH_URL=databases.get(name + '_branch', ''),
                     AWS_EC2_METADATA_DISABLED='true',
                 )
-                if name == 'source_assets':
-                    env['WORLDATLAS_TEST_BRANCH_URL'] = databases['source_branch']
                 code = subprocess.run(
                     [
                         sys.executable,
@@ -189,14 +188,14 @@ def main() -> int:
                             check=True,
                         )
                         databases[name] = url
-                        if name == 'source_assets':
-                            # Registration copies records across independent databases.
+                        if name in ('source_assets', 'map_releases'):
+                            branch = name + '_branch'
                             server.execute(
-                                'CREATE DATABASE source_branch TEMPLATE source_assets'
+                                sql.SQL('CREATE DATABASE {} TEMPLATE {}').format(
+                                    sql.Identifier(branch), sql.Identifier(name)
+                                )
                             )
-                            databases['source_branch'] = make_conninfo(
-                                base, dbname='source_branch'
-                            )
+                            databases[branch] = make_conninfo(base, dbname=branch)
             started = time.monotonic()
             failed = False
             with ThreadPoolExecutor(max_workers=len(selected)) as executor:

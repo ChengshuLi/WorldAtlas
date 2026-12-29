@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import BinaryIO
 
 import psycopg
+from psycopg import sql
 
+from worldatlas.map_build.inputs.configuration import physical_catalog_source_ids
+from worldatlas.map_build.inputs.selection import read_selection
 from worldatlas.map_releases.bundle import build_bundle
 from worldatlas.map_releases.catalog import (
     CANDIDATE,
@@ -37,7 +40,11 @@ from worldatlas.map_releases.inputs import (
     read_inputs,
     restore_inputs,
 )
-from worldatlas.shared.database import connect_neon, neon_connection_url
+from worldatlas.shared.database import (
+    connect_neon,
+    neon_connection_url,
+    rc_connection_url,
+)
 from worldatlas.shared.files import json_bytes
 from worldatlas.shared.r2 import (
     R2Client,
@@ -271,6 +278,51 @@ def _map_version_numbers(map_version: str) -> tuple[int, int]:
     return int(major), int(minor)
 
 
+def _copy_geography(db: psycopg.Connection) -> None:
+    """Replace main's geography from one RC snapshot inside the release transaction.
+
+    Args:
+        db: Main connection. Release history and the source catalog stay in place.
+    """
+    tables = (
+        "geographic_levels",
+        "geographic_entities",
+        "map_category_bindings",
+        "construction_records",
+        "source_features",
+        "geographic_rules",
+        "geographic_rule_features",
+        "geographic_rule_targets",
+        "geographic_rule_sources",
+    )
+    with connect_neon(url=rc_connection_url()) as rc:
+        rc.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        # PostgreSQL rebuilds construction_sources from the copied recipes.
+        names = {table: sql.Identifier("atlas", table) for table in tables}
+        db.execute(
+            sql.SQL("TRUNCATE atlas.construction_sources, {} RESTART IDENTITY").format(
+                sql.SQL(", ").join(names.values())
+            )
+        )
+        for table, name in names.items():
+            if table == "map_category_bindings":
+                # Entity inserts generate codes. The staged grid needs the RC's codes.
+                db.execute("DELETE FROM atlas.map_category_bindings")
+            with (
+                rc.cursor().copy(sql.SQL("COPY {} TO STDOUT").format(name)) as source,
+                db.cursor().copy(sql.SQL("COPY {} FROM STDIN").format(name)) as target,
+            ):
+                for row in source:
+                    target.write(row)
+    # COPY keeps explicit IDs without advancing the identity sequences.
+    for table in ("geographic_entities", "map_category_bindings"):
+        db.execute(
+            sql.SQL(
+                "SELECT setval(pg_get_serial_sequence({}, 'id'), max(id)+1, false) FROM {}"
+            ).format(f"atlas.{table}", sql.Identifier("atlas", table))
+        )
+
+
 def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
     """Make the approved candidate the release served at the homepage.
 
@@ -321,20 +373,31 @@ def publish(db: psycopg.Connection, storage: R2Client, candidate: str) -> bool:
         raise ValueError("release has no viewer homepage")
     etag = storage.etag(bucket, HOMEPAGE)
     html = read_verified_object(storage, bucket, homepage["r2_key"], homepage)
+    # A retry after a homepage failure only needs to verify the assets.
+    inputs = None if release["is_official"] else objects.pop(INPUTS_FILE)
     for name, asset in objects.items():
         if name != HOMEPAGE:
             verify_object(storage, bucket, asset["r2_key"], asset)
-    # Commit the approved choice before updating R2. If R2 fails, a retry can
-    # update the homepage while this choice is current, even after a restart.
-    with db.transaction():
-        db.execute(
-            "UPDATE atlas.map_releases SET is_current=false WHERE is_current AND id<>%s",
-            (candidate,),
+    if inputs is not None:
+        approved = read_inputs(
+            read_verified_object(storage, bucket, inputs["r2_key"], inputs), candidate
         )
-        db.execute(
-            "UPDATE atlas.map_releases SET is_official=true,is_current=true WHERE id=%s",
-            (candidate,),
-        )
+        expected = approved["selection"]
+        if approved["run"]["divide"] is not None or not expected["geography"]["rules"]:
+            raise ValueError("publication requires a complete map build")
+        sources = physical_catalog_source_ids(approved["configuration"]["sources"])
+        with db.transaction():
+            _copy_geography(db)
+            actual = read_selection(db, raw_sources=sources)
+            if actual != {**expected, "selected_at": actual["selected_at"]}:
+                raise ValueError("candidate geography differs from the approved build")
+            db.execute(
+                "UPDATE atlas.map_releases SET is_current=false WHERE is_current"
+            )
+            db.execute(
+                "UPDATE atlas.map_releases SET is_official=true,is_current=true WHERE id=%s",
+                (candidate,),
+            )
     storage.put_if_unchanged(
         bucket,
         HOMEPAGE,

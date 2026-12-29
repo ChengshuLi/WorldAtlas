@@ -29,6 +29,29 @@ def neon_connection_url(*, direct: bool = False) -> str:
     return connection
 
 
+def rc_connection_url() -> str:
+    """Locate the separate database used for a release candidate.
+
+    Returns:
+        The candidate connection string.
+
+    Raises:
+        ValueError: The candidate is missing or points back to main.
+    """
+    url = os.environ.get("NEON_RC_URL", "").strip()
+    if not url:
+        raise ValueError("set NEON_RC_URL to the candidate branch")
+    main = conninfo_to_dict(neon_connection_url(direct=True))
+    rc = conninfo_to_dict(url)
+    host = str(rc.get("host", "")).lower().replace("-pooler.", ".")
+    if not host or (
+        host == str(main.get("host")).lower()
+        and rc.get("dbname", rc.get("user")) == main.get("dbname", main.get("user"))
+    ):
+        raise ValueError("use separate databases for main and the candidate")
+    return url
+
+
 def connect_neon(
     *, url: str | None = None, autocommit: bool = False
 ) -> psycopg.Connection:

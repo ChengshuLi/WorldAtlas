@@ -102,7 +102,8 @@ def read_selection(
     """Read the working build inputs from one consistent database snapshot.
 
     Args:
-        database: Open PostgreSQL connection for a read-only transaction.
+        database: Open connection. When called inside a transaction, the caller
+            supplies the consistent snapshot, including its own writes.
         raw_sources: Catalog IDs for the coastline and inland-water files selected
             in the build config.
         parents: Parent IDs to load with their ancestors, or None for all
@@ -116,8 +117,11 @@ def read_selection(
         ValueError: A requested parent or raw source record is missing.
     """
     selected_at = datetime.now(timezone.utc).isoformat()
-    with database.transaction():
-        database.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    with database.transaction() as transaction:
+        if not transaction.savepoint_name:
+            database.execute(
+                "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            )
         if parents is not None:
             found = database.execute(
                 """

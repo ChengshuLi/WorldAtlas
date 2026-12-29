@@ -15,11 +15,13 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+import psycopg
 from botocore.exceptions import ClientError
 
 from worldatlas.shared.r2 import R2Client, R2ObjectMissing
 from worldatlas.map_build.execution.code_archive import SCHEMA as SOURCE_SCHEMA
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
+from worldatlas.map_build.inputs.selection import read_selection
 from worldatlas.map_build.test_support import selection
 from worldatlas.map_releases.bundle import build_bundle
 from worldatlas.map_releases.catalog import (
@@ -31,17 +33,20 @@ from worldatlas.map_releases.catalog import (
 )
 from worldatlas.map_releases.inputs import (
     FILENAME,
+    SCHEMA,
     read_inputs,
     restore_inputs,
     write_inputs,
 )
 from worldatlas.map_releases.manage_release import (
+    _copy_geography,
     main,
     publish,
     retire_previews,
     stage,
     verify_object,
 )
+from worldatlas.shared.database import rc_connection_url
 from worldatlas.shared.files import compact_json_bytes, pin_file
 
 
@@ -709,7 +714,18 @@ class PublicationTests(unittest.TestCase):
             name: name.encode()
             for name in ("index.html", "rows.u32le.gz", "runs.u32le.gz", "inputs.json.gz")
         }
+        self.approved = dict(selection(), selected_at="staging")
+        self.approved["geography"]["rules"] = [{"id": "land"}]
+        self.archive = dict(
+            schema=SCHEMA, release_id=self.candidate, selection=self.approved,
+            configuration={"sources": {"land_config": {"land": []}, "inland_water": {"files": []}}},
+            report={}, run={"divide": None}, source_code={"test": {}},
+        )
+        self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
         self.manifest = {"objects": self.assets()}
+        command = "worldatlas.map_releases.manage_release"
+        self.copy = self.enterContext(patch(command + "._copy_geography"))
+        self.read = self.enterContext(patch(command + ".read_selection", return_value=self.approved))
         self.db = Mock()
         self.db.transaction.side_effect = nullcontext
         self.set_release()
@@ -788,7 +804,7 @@ class PublicationTests(unittest.TestCase):
         self.assertEqual(len(updates), 2)
         self.assertIn("SET is_current=false", updates[0][0])
         self.assertIn("SET is_official=true,is_current=true", updates[1][0])
-        self.assertEqual([args for _, args in updates], [(self.candidate,)] * 2)
+        self.assertEqual(updates[1][1], (self.candidate,))
 
     def test_failed_catalog_commit_never_writes_the_homepage(self):
         @contextmanager
@@ -812,6 +828,26 @@ class PublicationTests(unittest.TestCase):
         self.storage.put_object.side_effect = None
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.storage.put_object.call_count, 2)
+        self.copy.assert_called_once_with(self.db)
+
+    def test_mismatched_geography_never_becomes_official(self):
+        self.read.return_value = dict(selection(), selected_at="publication")
+        with self.assertRaisesRegex(ValueError, "differs"):
+            publish(self.db, R2Client(self.storage), self.candidate)
+        self.storage.put_object.assert_not_called()
+        self.assertFalse(any(call.args[0].startswith("UPDATE") for call in self.db.execute.call_args_list))
+
+    def test_invalid_build_never_replaces_geography(self):
+        for divide, rules in (([5], [{"id": "land"}]), (None, [])):
+            self.archive["run"]["divide"] = divide
+            self.approved["geography"]["rules"] = rules
+            self.files[FILENAME] = gzip.compress(json.dumps(self.archive).encode())
+            self.manifest = {"objects": self.assets()}
+            self.set_release()
+            with self.assertRaisesRegex(ValueError, "complete map"):
+                publish(self.db, R2Client(self.storage), self.candidate)
+        self.copy.assert_not_called()
+        self.storage.put_object.assert_not_called()
 
     def test_retry_for_older_official_release_never_rewrites_homepage(self):
         self.set_release(official=True)
@@ -862,6 +898,47 @@ class PublicationTests(unittest.TestCase):
         self.set_release()
         self.assertTrue(publish(self.db, R2Client(self.storage), self.candidate))
         self.assertEqual(self.storage.put_object.call_args.kwargs["IfNoneMatch"], "*")
+
+
+@unittest.skipUnless(os.environ.get("WORLDATLAS_TEST_BRANCH_URL"), "requires disposable PostgreSQL")
+class GeographyTests(unittest.TestCase):
+    def test_copy_and_rollback_in_real_databases(self):
+        main_url = os.environ["WORLDATLAS_TEST_DATABASE_URL"]
+        rc_url = os.environ["WORLDATLAS_TEST_BRANCH_URL"]
+        self.enterContext(patch.dict(os.environ, NEON_DATABASE_URL=main_url, NEON_RC_URL=rc_url))
+        db = self.enterContext(psycopg.connect(main_url, autocommit=True))
+        rc = self.enterContext(psycopg.connect(rc_url, autocommit=True))
+        rc.execute("""
+            INSERT INTO atlas.geographic_levels VALUES ('world',NULL),('continent','world');
+            INSERT INTO atlas.geographic_entities VALUES
+                (0,'World','world',NULL,'mixed',NULL),(5,'New','continent',0,'land','#ABCDEF');
+            UPDATE atlas.map_category_bindings SET id=19;
+            INSERT INTO atlas.geographic_rules VALUES ('water',0,'nearest_water','water','cell',false,'Coast');
+        """)
+        db.execute("""
+            INSERT INTO atlas.geographic_levels VALUES ('old',NULL);
+            INSERT INTO atlas.map_releases (id,r2_bucket,manifest_sha256,is_official,is_current)
+            VALUES ('v8.0','worldatlas',repeat('0',64),true,true)
+        """)
+        before = read_selection(db)
+        expected = read_selection(rc)
+        with db.transaction(force_rollback=True):
+            _copy_geography(db)
+            self.assertEqual(read_selection(db)["geography"], expected["geography"])
+        self.assertEqual(read_selection(db)["geography"], before["geography"])
+        self.assertEqual(db.execute("SELECT last_value,is_called FROM atlas.map_category_bindings_id_seq").fetchone(), (1,False))
+        with db.transaction():
+            _copy_geography(db)
+        self.assertEqual(db.execute("SELECT color_rgb FROM atlas.geographic_entities WHERE id=5").fetchone(), ("#ABCDEF",))
+        self.assertTrue(lookup_release(db, "v8.0")["is_current"])
+        db.execute("INSERT INTO atlas.geographic_entities(name,level_id,parent_id,physical_class) VALUES ('Next','continent',0,'land')")
+        self.assertEqual(db.execute("SELECT id FROM atlas.map_category_bindings WHERE entity_id=6").fetchone(), (20,))
+
+    def test_distinct_rc_required(self):
+        with patch.dict(os.environ, NEON_DATABASE_URL="host=main.example dbname=atlas"):
+            for url, error in (("", "NEON_RC_URL"), ("host=MAIN-pooler.example dbname=atlas", "separate")):
+                with patch.dict(os.environ, NEON_RC_URL=url), self.assertRaisesRegex(ValueError, error):
+                    rc_connection_url()
 
 
 class PreviewRetirementTests(unittest.TestCase):
