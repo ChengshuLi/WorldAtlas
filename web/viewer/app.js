@@ -446,7 +446,7 @@ function applyMode(mode, selectedId = null) {
 function bindModeControls() {
   bindEntitySearch(meta.modes, (mode, id) => {
     applyMode(mode, id);
-    setLegend(false);
+    legendButtons.get(id)?.scrollIntoView({ block: "nearest" });
     fitWorld();
     canvas.focus({ preventScroll: true });
   });

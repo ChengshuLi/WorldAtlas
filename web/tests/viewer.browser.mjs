@@ -1338,11 +1338,12 @@ test("search across levels selects a single match and works offline", async () =
     await page.getByRole("button", { name: /Africa/ }).click();
     await legend.fill("africa");
     await search.fill(" aSiA ");
+    assert.equal(await legend.isVisible(), true);
     assert.deepEqual(await results.allTextContents(), ["Asia Continent", "East Asia Subcontinent"]);
     await search.press("ArrowDown");
     await search.press("Enter");
     assert.equal(await search.getAttribute("aria-expanded"), "false");
-    assert.equal(await legend.isVisible(), false);
+    assert.equal(await legend.isVisible(), true);
     assert.equal(await legend.inputValue(), "");
     assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
     assert.match(await page.locator("#selection").textContent(), /^East Asia · /);
@@ -1354,10 +1355,31 @@ test("search across levels selects a single match and works offline", async () =
     assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
     await search.fill("Asia");
     await results.first().click();
+    assert.equal(await legend.isVisible(), true);
     assert.deepEqual(await selected.allTextContents(), ["Asia"]);
     await search.fill("Africa");
     await search.press("Enter");
     assert.deepEqual(await selected.allTextContents(), ["Africa"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("search brings an offscreen match into view in an open legend", async () => {
+  const page = await browser.newPage();
+  try {
+    await loaded(page, "/releases/v9.4-rc.1/index.html", "v9.4");
+    const search = page.getByRole("combobox");
+    await search.fill("Synthetic area 79");
+    await search.press("Enter");
+    const match = page.getByRole("button", { name: /Synthetic area 79/, pressed: true });
+    await match.waitFor({ timeout: 3000 });
+    assert.equal(await match.evaluate((button) => {
+      const row = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(
+        row.left + row.width / 2, row.top + row.height / 2,
+      ));
+    }), true);
   } finally {
     await page.close();
   }
@@ -1374,6 +1396,7 @@ test("touch search reaches a finer level without opening a collapsed legend", as
     await search.tap();
     await search.fill("East");
     await page.getByRole("option", { name: /Eastern Region/ }).tap();
+    assert.equal(await page.locator("#legend-panel").isVisible(), false);
     assert.equal(await page.locator('.map-modes [aria-pressed="true"]').textContent(), "Region");
     await page.getByRole("button", { name: "Legend", exact: true }).tap();
     assert.equal(await page.getByRole("button", { name: /Eastern Region/ })

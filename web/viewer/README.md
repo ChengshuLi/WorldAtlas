@@ -6,7 +6,7 @@ The WorldAtlas viewer draws an official map or numbered preview and shows the se
 
 Open the [published map](https://worldatlas.chengshu-li-web.workers.dev/) or a numbered preview. Follow the [release workflow](../../src/worldatlas/map_releases/README.md#stage-a-preview) to package the viewer with a completed build.
 
-**Search all levels** finds names across the whole map. Results show the level beside each name. Click a result or use the arrow keys and Enter to select it. The viewer switches to that level, replaces the previous selection and returns to the world view with the legend collapsed. Escape dismisses the results. The search inside the legend filters only the current level.
+**Search all levels** finds names across the whole map. Results show the level beside each name. Click a result or use the arrow keys and Enter to select it. The viewer switches to that level, replaces the previous selection and returns to the world view. An open legend scrolls to the match. A minimized legend stays minimized until you reopen it. Escape dismisses the results. The search inside the legend filters only the current level.
 
 Hover over a map cell or a legend entry to highlight the entity at the current level. Click or tap either to add it to the selection or remove it. Selected entities stay bright while the other colors dim. A white outline surrounds the combined selected land and water. Hovering temporarily brightens another entity while preserving that outline. Cells without an owner at this level can still be inspected.
 
