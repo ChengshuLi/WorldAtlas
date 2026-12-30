@@ -16,11 +16,9 @@ The instructions below address the worker unless they name Main. Run branch and 
 
 Number reviewable passes consecutively from 1 across all three phases, including after a base or importer change. Trials and visual rerenders do not advance the pass number.
 
-1. **Granularity exploration.** [Identify what separates the children](#choose-what-separates-the-children). Use the shared Phase 1 viewer to compare a few plausible subdivisions side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
+1. **Granularity exploration.** For each assigned parent, [identify what separates its children](#choose-what-separates-the-children). Decide which waters belong with adjacent land and which [merit children of their own](#when-water-becomes-its-own-division). Use the shared Phase 1 viewer to compare a few plausible subdivisions side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which distinctions belong one level down. Challenge any large remainder that groups unrelated features. Test whether the hardest proposed boundary has a credible source before committing to the split.
-
-   Preserve approved water assignments and ranks in each proposal. Show [water-only children](#when-water-becomes-its-own-division) alongside land and mixed children. Count a child only once even if it includes several named waters. Keep each approved finer unit within one child. For example, a lake designated as a Location must fit inside a single Area and Province.
 
    Main compares proposals across parents using a representative division at the same level. Aim for comparable geographic distinctions without imposing a common child count.
 
