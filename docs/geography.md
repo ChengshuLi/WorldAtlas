@@ -20,7 +20,7 @@ Number reviewable passes consecutively from 1 across all three phases, including
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which distinctions belong one level down. Challenge any large remainder that groups unrelated features. Test whether the hardest proposed boundary has a credible source before committing to the split.
 
-   Use Main’s water handoff for the parent. Show [water-only children](#when-water-becomes-its-own-division) alongside land and mixed children. Count a child that combines several named waters once. Keep each approved finer unit inside one proposed child. For example, keep Lake Alakol in one Area and give it its own division at the Location level.
+   Preserve approved water assignments and ranks in each proposal. Show [water-only children](#when-water-becomes-its-own-division) alongside land and mixed children. Count a child only once even if it includes several named waters. Keep each approved finer unit within one child. For example, a lake designated as a Location must fit inside a single Area and Province.
 
    Main compares proposals across parents using a representative division at the same level. Aim for comparable geographic distinctions without imposing a common child count.
 
@@ -50,7 +50,7 @@ These priorities guide the choice of feature. The [default sources](#default-sou
 
 Under the six land continents, **Area is the highest rank for a water-only child**. At each level, decide whether the water belongs with adjacent land, joins a larger water unit or merits a child of its own. A name or published outline alone cannot settle that choice.
 
-1. **Identify the whole feature.** Main checks mapped water against IHO S-130 and Overture outlines, including unnamed lakes and reservoirs. Check estuaries, broad river reaches and waters outside those outlines. Trace inlets to where they open and look for barriers between pools. Account for overlapping waters only once.
+1. **Identify the whole feature.** Compare the water in the parent with the relevant [source outlines](#default-sources). Look beyond those outlines for connected waters, including estuaries and broad river reaches. Consider unnamed lakes and reservoirs too. Trace inlets to where they open and look for barriers between pools. Account for overlapping waters only once.
 
 2. **Find where each part belongs.** Check both sides of parent boundaries. A small share can belong with its shore, as the western shallows of Lake Athabasca do with the Peace–Athabasca Delta. A continuous shelf or passage can also unite parts of different named seas. If a different parent boundary better fits the geography, show Main the alternatives and affected cells. Main obtains user approval and coordinates the [upstream change](#after-an-upstream-change) first.
 
@@ -58,7 +58,7 @@ Under the six land continents, **Area is the highest rank for a water-only child
 
    For a Province or Area, describe the likely subdivisions and what separates them. Count only distinctions within the proposed unit. For example, the Caspian’s major basins cross several parents, so they cannot justify an Area on each shore.
 
-4. **Check consistency across parents.** When several portions of one body merit separate units, each must rank below the geographic scale of the whole. Main compares the proposed units on one map. Use the same rank for them unless the user approves an exception. A fringe absorbed into a neighboring unit has no separate rank.
+4. **Check consistency across parents.** When several portions of one body merit separate units, each must rank below the geographic scale of the whole. Main checks that the proposed units use the same rank unless the user approves an exception. A fringe absorbed into a neighboring unit has no separate rank.
 
 ### Name the divisions
 
