@@ -48,6 +48,8 @@ These priorities guide the choice of feature. The [default sources](#default-sou
 
 Under the six land continents, **Area is the highest rank for a water-only child**. At each level, decide whether the water belongs with adjacent land, joins a larger water unit or merits a child of its own. A name or published outline alone cannot settle that choice.
 
+Rivers remain part of adjacent geographic divisions at every level. Do not create separate water-only children for river channels.
+
 1. **Identify the whole feature.** Compare the water in the parent with the relevant [source outlines](#default-sources). Look beyond those outlines for connected waters, including estuaries and broad river reaches. Consider unnamed lakes and reservoirs too. Trace inlets to where they open and look for barriers between pools. Account for overlapping waters only once.
 
 2. **Find where each part belongs.** Check both sides of parent boundaries. A small share can belong with its shore, as the western shallows of Lake Athabasca do with the Peace–Athabasca Delta. A continuous shelf or passage can also unite parts of different named seas. If a different parent boundary better fits the geography, show Main the alternatives and affected cells. Main obtains user approval and coordinates the [upstream change](#after-an-upstream-change) first.
