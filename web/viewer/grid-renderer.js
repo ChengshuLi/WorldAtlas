@@ -1,6 +1,12 @@
 import { findRun } from "./grid-data.js";
 
 const dimBrightness = 0.55;
+const gridLineScale = 9;
+
+// Picking, Canvas rendering and terrain masking sample the same backing pixel center.
+export function cellIndexAtPixel(pixel, offset, scale) {
+  return Math.floor((pixel + 0.5 - offset) / scale);
+}
 
 // Canvas fallback renders the same fully loaded native runs, never an overview.
 export function renderPixels(
@@ -61,11 +67,24 @@ function fillGridPixels(
   meta, data, { width, height, scale, ox, oy }, colors, pixels,
   { background = 0, outlineCodes, selectedPixels } = {},
 ) {
-  let previousY = -999;
+  // Every row uses the same horizontal span, even across repeated world copies.
+  const leftColumn = cellIndexAtPixel(0, ox, scale);
+  const rightColumn = cellIndexAtPixel(width - 1, ox, scale);
+  const first = Math.floor(leftColumn / meta.width);
+  const last = Math.floor(rightColumn / meta.width);
+  function boundaryPixel(cell) {
+    // At a rounded edge, use the same tie decision as cell picking.
+    let p = Math.ceil(ox + cell * scale - 0.5);
+    while (cellIndexAtPixel(p, ox, scale) < cell) p++;
+    while (cellIndexAtPixel(p - 1, ox, scale) >= cell) p--;
+    return p;
+  }
+
+  let previousY;
   for (let py = 0; py < height; py++) {
-    const y = Math.floor((py + 0.5 - oy) / scale),
-      offset = py * width;
-    if (y === previousY && py > 0) {
+    const y = cellIndexAtPixel(py, oy, scale);
+    const offset = py * width;
+    if (y === previousY) {
       pixels.copyWithin(offset, offset - width, offset);
       selectedPixels?.copyWithin(offset, offset - width, offset);
       continue;
@@ -75,21 +94,8 @@ function fillGridPixels(
       pixels.fill(background, offset, offset + width);
       continue;
     }
-    const period = meta.width * scale;
-    // Correct boundary rounding against the same expression used by picking.
-    const boundaryPixel = (cell) => {
-      let p = Math.ceil(ox + cell * scale - 0.5);
-      while (Math.floor((p + 0.5 - ox) / scale) < cell) p++;
-      while (Math.floor((p - 0.5 - ox) / scale) >= cell) p--;
-      return p;
-    };
-    const first = Math.floor((0.5 - ox) / period),
-      last = Math.floor((width - 0.5 - ox) / period);
     for (let copy = first; copy <= last; copy++) {
-      const left = Math.max(
-        0,
-        Math.floor((0.5 - ox) / scale) - copy * meta.width,
-      );
+      const left = Math.max(0, leftColumn - copy * meta.width);
       const run = findRun(data.rows, data.runs, left, y);
       let start = Math.max(0, boundaryPixel(copy * meta.width));
       for (let r = run; r < data.rows[y + 1] && start < width; r++) {
@@ -170,7 +176,7 @@ function canvasRenderer(canvas, meta, data) {
       );
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const w = canvas.width / dpr;
-      if (scale >= 9) {
+      if (scale >= gridLineScale) {
         ctx.setTransform(1, 0, 0, 1, 0, 0);
         ctx.fillStyle = "#ffffff66";
         for (const x of gridLinePixels(
@@ -286,9 +292,10 @@ function webglRenderer(canvas, gl, width, meta, data) {
   uniform bool uFiltered;
   uniform usampler2D uPalette;
   out vec4 color;
-  uint rowWord(int i) { return texelFetch(uRows, ivec2(i % uTextureWidth, i / uTextureWidth), 0).r; }
-  uint runWord(int i) { return texelFetch(uRuns, ivec2(i % uTextureWidth, i / uTextureWidth), 0).r; }
-  uvec4 category(uint i) { return texelFetch(uPalette, ivec2(int(i) % uTextureWidth, int(i) / uTextureWidth), 0); }
+  ivec2 texel(int i) { return ivec2(i % uTextureWidth, i / uTextureWidth); }
+  uint rowWord(int i) { return texelFetch(uRows, texel(i), 0).r; }
+  uint runWord(int i) { return texelFetch(uRuns, texel(i), 0).r; }
+  uvec4 category(uint i) { return texelFetch(uPalette, texel(int(i)), 0); }
   uint codeAt(vec2 screen) {
     ivec2 cell = uOriginCell + ivec2(floor((screen - uOffset) / uScale));
     cell.x=((cell.x % uWorld.x)+uWorld.x)%uWorld.x;
@@ -313,7 +320,7 @@ function webglRenderer(canvas, gl, width, meta, data) {
     uvec4 style = category(value);
     vec3 rgb = vec3(style.rgb) / 255.0;
     if (uFiltered && (style.a & 1u) == 0u) rgb *= ${dimBrightness};
-    if (uCssScale >= 9.0) {
+    if (uCssScale >= float(${gridLineScale})) {
       vec2 nearestBoundary=floor(position+0.5);
       vec2 linePixel=floor(uOffset+nearestBoundary*uScale)+0.5;
       vec2 distanceToLine=abs(screen-linePixel);
@@ -355,10 +362,8 @@ function webglRenderer(canvas, gl, width, meta, data) {
   gl.deleteShader(fs);
   gl.useProgram(program);
   const textures = [];
-  const categoryIds = [...meta.palette.keys()];
-  const slots = new Map(categoryIds.map((code, index) => [code, index + 1]));
-  function texture(values, unit, name, remap = false) {
-    const height = Math.ceil(values.length / width);
+  const slots = new Map([...meta.palette.keys()].map((code, index) => [code, index + 1]));
+  function allocateTexture(unit, name, format, height) {
     const t = gl.createTexture();
     textures.push(t);
     gl.activeTexture(gl.TEXTURE0 + unit);
@@ -367,9 +372,16 @@ function webglRenderer(canvas, gl, width, meta, data) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, width, height);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
     if (gl.getError() !== gl.NO_ERROR) throw Error("GPU native map allocation failed");
 
+    gl.uniform1i(gl.getUniformLocation(program, name), unit);
+    return t;
+  }
+
+  function uploadGrid(values, unit, name, remap = false) {
+    const height = Math.ceil(values.length / width);
+    allocateTexture(unit, name, gl.R32UI, height);
     const rowsPerBatch = Math.min(
       height,
       Math.max(1, Math.floor((4 << 20) / (width * Uint32Array.BYTES_PER_ELEMENT))),
@@ -392,36 +404,18 @@ function webglRenderer(canvas, gl, width, meta, data) {
       );
     }
     if (gl.getError() !== gl.NO_ERROR) throw Error("GPU native map upload failed");
-    gl.uniform1i(gl.getUniformLocation(program, name), unit);
   }
-  texture(data.rows, 0, "uRows");
-  texture(data.runs, 1, "uRuns", true);
+  uploadGrid(data.rows, 0, "uRows");
+  uploadGrid(data.runs, 1, "uRuns", true);
   gl.uniform1i(gl.getUniformLocation(program, "uTextureWidth"), width);
   gl.uniform2i(
     gl.getUniformLocation(program, "uWorld"),
     meta.width,
     meta.height,
   );
-  const paletteHeight = Math.ceil((categoryIds.length + 1) / width);
+  const paletteHeight = Math.ceil((slots.size + 1) / width);
   const paletteBytes = new Uint8Array(width * paletteHeight * 4);
-  const paletteTexture = gl.createTexture();
-  textures.push(paletteTexture);
-  gl.activeTexture(gl.TEXTURE2);
-  gl.bindTexture(gl.TEXTURE_2D, paletteTexture);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-  gl.texImage2D(
-    gl.TEXTURE_2D,
-    0,
-    gl.RGBA8UI,
-    width,
-    paletteHeight,
-    0,
-    gl.RGBA_INTEGER,
-    gl.UNSIGNED_BYTE,
-    paletteBytes,
-  );
-  gl.uniform1i(gl.getUniformLocation(program, "uPalette"), 2);
+  const paletteTexture = allocateTexture(2, "uPalette", gl.RGBA8UI, paletteHeight);
   let styleKey = null;
   let lastPalette = null;
   let uniforms = Object.fromEntries(

@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { extname } from "node:path";
 import { after, before, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium } from "playwright";
 import worker from "../worker.js";
 
 const viewer = new URL("../viewer/", import.meta.url);
+const assetTypes = new Map([[".js", "text/javascript"], [".css", "text/css"]]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const mapWidth = 120;
 const mapHeight = 60;
@@ -93,24 +95,10 @@ function bundle(prefix, version, east, width = mapWidth) {
   store(`${prefix}/config.json`, JSON.stringify(config), "application/json");
   store(`${prefix}/rows.u32le.gz`, gzipSync(rows), "application/gzip");
   store(`${prefix}/runs.u32le.gz`, gzipSync(runs), "application/gzip");
-  for (const name of [
-    "app.js",
-    "grid-data.js",
-    "grid-renderer.js",
-    "legend-model.js",
-    "terrain.js",
-  ]) {
-    store(
-      `${prefix}/${name}`,
-      readFileSync(new URL(name, viewer)),
-      "text/javascript",
-    );
+  for (const name of readdirSync(viewer)) {
+    const type = assetTypes.get(extname(name));
+    if (type) store(`${prefix}/${name}`, readFileSync(new URL(name, viewer)), type);
   }
-  store(
-    `${prefix}/style.css`,
-    readFileSync(new URL("style.css", viewer)),
-    "text/css",
-  );
   const index = readFileSync(new URL("index.html", viewer), "utf8").replace(
     "<head>",
     `<head><base href="/${prefix}/">`,
@@ -298,12 +286,21 @@ test("latest RC link opens the staged preview and long legend labels fit on one 
   }
 });
 
+function disableWebGL() {
+  for (const type of [HTMLCanvasElement, OffscreenCanvas]) {
+    const getContext = type.prototype.getContext;
+    type.prototype.getContext = function (kind, ...args) {
+      return kind === "webgl2" ? null : getContext.call(this, kind, ...args);
+    };
+  }
+}
+
 async function pickPoint(page, x, y) {
   const { width, height } = await page.locator("#canvas").boundingBox();
   const scale = Math.min(width / mapWidth, height / mapHeight);
   return {
-    x: Math.round(width / 2 + (x + 0.5 - mapWidth / 2) * scale),
-    y: Math.round(height / 2 + (y + 0.5 - mapHeight / 2) * scale),
+    x: Math.floor(width / 2 + (x + 0.5 - mapWidth / 2) * scale),
+    y: Math.floor(height / 2 + (y + 0.5 - mapHeight / 2) * scale),
   };
 }
 
@@ -386,17 +383,9 @@ for (const { name, options, fallback, sparse, uploadFailure } of [
               return failed.delete(this) ? this.OUT_OF_MEMORY : getError.call(this);
             };
           });
-        } else if (fallback)
-          await page.addInitScript(() => {
-            for (const type of [HTMLCanvasElement, OffscreenCanvas]) {
-              const getContext = type.prototype.getContext;
-              type.prototype.getContext = function (kind, ...args) {
-                return kind === "webgl2"
-                  ? null
-                  : getContext.call(this, kind, ...args);
-              };
-            }
-          });
+        } else if (fallback) {
+          await page.addInitScript(disableWebGL);
+        }
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await loaded(
@@ -488,6 +477,11 @@ for (const { name, options, fallback, sparse, uploadFailure } of [
         if (options.hasTouch) await openLegend.tap();
         else await openLegend.click();
         assert.equal(await legend.evaluate((element) => element === document.activeElement), true);
+        const asia = legend.getByRole("button", { name: /Asia/ });
+        assert.equal(await asia.getAttribute("aria-pressed"), "true");
+        await asia.click();
+        assert.equal(await asia.getAttribute("aria-pressed"), "false");
+        await legend.focus();
         await page.keyboard.press("Tab");
         assert.equal(
           await search.evaluate(
@@ -564,14 +558,7 @@ test("selection matches the displayed pixel at a land-water boundary", async () 
       deviceScaleFactor,
     });
     try {
-      if (deviceScaleFactor === 2) {
-        await page.addInitScript(() => {
-          const getContext = HTMLCanvasElement.prototype.getContext;
-          HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-            return type === "webgl2" ? null : getContext.call(this, type, ...args);
-          };
-        });
-      }
+      if (deviceScaleFactor === 2) await page.addInitScript(disableWebGL);
       await loaded(page, `/${candidate}/index.html`, "v9.0");
       await page.getByRole("button", { name: "Collapse legend" }).click();
       const canvas = page.locator("#canvas");
@@ -834,6 +821,7 @@ test("small pointer motion still picks a cell while dragging preserves the pick"
     await page.mouse.move(x + 2, y);
     await page.mouse.up();
     assert.equal(await selection.textContent(), pick);
+    assert.equal(await page.locator('.legend-item[aria-pressed="true"]').count(), 1);
   } finally {
     await page.close();
   }
@@ -882,15 +870,16 @@ test("copy shortcuts use the selected cell readout and preserve ordinary text co
   }
 });
 
-test("hovering one legend entry brightens it and keeps the other entry outlined", async () => {
+test("map and legend share hover, multi-selection and outlines across land and water", async () => {
   const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
   try {
     await loaded(page, `/${candidate}/index.html`, "v9.0");
     const africa = page.getByRole("button", { name: /Africa/ });
     const asia = page.getByRole("button", { name: /Asia/ });
     const map = page.locator("#canvas");
-    const {x, y, width} = await map.boundingBox();
+    const { width } = await map.boundingBox();
     const water = await pickPoint(page, 70, 20);
+    const land = await pickPoint(page, 90, 20);
     const border = { x: Math.ceil(width * 60 / mapWidth - 0.5) - 1, y: water.y };
     await africa.click();
     const dimmed = await visiblePixel(page, water);
@@ -899,8 +888,23 @@ test("hovering one legend entry brightens it and keeps the other entry outlined"
     assert.deepEqual(await visiblePixel(page, water), [60, 98, 120, 255]);
     assert.deepEqual(await visiblePixel(page, border), [255, 255, 255, 255]);
     assert.equal(await asia.getAttribute("aria-pressed"), "false");
-    await page.mouse.move(x + 40, y + water.y);
+    await map.hover({ position: land });
+    assert.deepEqual(await visiblePixel(page, water), [60, 98, 120, 255]);
+    assert.deepEqual(await visiblePixel(page, border), [255, 255, 255, 255]);
+    assert.equal(await asia.getAttribute("aria-pressed"), "false");
+    await page.locator("h1").hover();
     assert.deepEqual(await visiblePixel(page, water), dimmed);
+    await map.hover({ position: water });
+    assert.deepEqual(await visiblePixel(page, land), [222, 118, 110, 255]);
+    await map.click({ position: water });
+    assert.equal(await asia.getAttribute("aria-pressed"), "true");
+    assert.equal(await africa.getAttribute("aria-pressed"), "true");
+    assert.deepEqual(await visiblePixel(page, border), [233, 180, 76, 255]);
+    await page.getByRole("searchbox").fill("africa");
+    await map.click({ position: land });
+    assert.deepEqual(await visiblePixel(page, water), dimmed);
+    await page.getByRole("searchbox").clear();
+    assert.equal(await asia.getAttribute("aria-pressed"), "false");
   } finally {
     await page.close();
   }
@@ -970,7 +974,6 @@ test("running map recovers in Canvas after losing WebGL", async () => {
     const point = await pickPoint(page, 90, 20);
     const canvas = page.locator("#canvas");
     const asia = page.getByRole("button", { name: /Asia/ });
-    await asia.click();
     await page.getByRole("button", { name: "Zoom in" }).click();
     await canvas.click({ position: point });
     const selected = await page.locator("#selection").textContent();
@@ -1069,12 +1072,7 @@ for (const mobile of [false, true]) {
       ? { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }
       : { viewport: { width: 950, height: 650 } });
     try {
-      if (mobile) await page.addInitScript(() => {
-        const getContext = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-          return type === "webgl2" ? null : getContext.call(this, type, ...args);
-        };
-      });
+      if (mobile) await page.addInitScript(disableWebGL);
       const requests = [];
       page.on("request", (request) => requests.push(new URL(request.url()).pathname));
       await loaded(page, `/${multilevel}/index.html`, "v9.5");
@@ -1101,8 +1099,13 @@ for (const mobile of [false, true]) {
       assert.deepEqual(await visiblePixel(page, await pickPoint(page, 69, 22)), [60, 98, 120, 255]);
       assert.equal(requests.filter((url) => url.endsWith(".u32le.gz")).length, 2);
       assert.equal(requests.length, initialRequests);
+      const eastAsia = page.getByRole("button", { name: /East Asia/ });
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "false");
+      await canvas.click({ position: await pickPoint(page, 98, 24) });
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "true");
       await canvas.click({ position: await pickPoint(page, 69, 22) });
       assert.match(await page.locator("#selection").textContent(), /Unbuilt at this level \(water\)/);
+      assert.equal(await eastAsia.getAttribute("aria-pressed"), "true");
     } finally {
       await page.close();
     }
@@ -1126,6 +1129,13 @@ test("map level buttons fit beside larger zoom controls", async () => {
   }
 });
 
+function waitForTerrain(page, point) {
+  return page.waitForFunction(({ x, y }) => {
+    const overlay = document.querySelector("#terrain-canvas");
+    return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
+  }, point);
+}
+
 test("preview terrain loads by zoom level and preserves cell inspection", async () => {
   const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
   const terrainRequests = [];
@@ -1147,10 +1157,7 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       [233, 180, 76, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
     ]);
     await terrain.check();
-    await page.waitForFunction(({ x, y }) => {
-      const overlay = document.querySelector("#terrain-canvas");
-      return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-    }, points[0]);
+    await waitForTerrain(page, points[0]);
     const after = await colors();
     for (const index of [1, 2]) {
       // Browser compositing can round a neutral channel by one byte.
@@ -1199,14 +1206,7 @@ for (const fallback of [false, true]) {
   test(`terrain preserves adjacent water pixels in ${fallback ? "Canvas" : "WebGL"}`, async () => {
     const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
     try {
-      if (fallback) {
-        await page.addInitScript(() => {
-          const getContext = HTMLCanvasElement.prototype.getContext;
-          HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-            return type === "webgl2" ? null : getContext.call(this, type, ...args);
-          };
-        });
-      }
+      if (fallback) await page.addInitScript(disableWebGL);
       await loaded(page, `/${terrainPreview}/index.html`, "v9.6");
       const mapUsesWebGL = await page.locator("#canvas").evaluate(canvas =>
         Boolean(canvas.getContext("webgl2")));
@@ -1223,10 +1223,7 @@ for (const fallback of [false, true]) {
         "rgb(60, 98, 120)");
 
       await page.getByRole("checkbox", { name: "Terrain" }).check();
-      await page.waitForFunction(({ x, y }) => {
-        const overlay = document.querySelector("#terrain-canvas");
-        return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-      }, land);
+      await waitForTerrain(page, land);
       assert.deepEqual(await visiblePixel(page, water), waterBefore);
       assert.notDeepEqual(await visiblePixel(page, land), landBefore);
     } finally {
@@ -1261,12 +1258,8 @@ test("turning off preview terrain releases the overview, including an in-flight 
       window.overviewDecodes[0].finishDecode();
     });
     const land = await pickPoint(page, 35, 29.5);
-    await page.waitForFunction(({ x, y }) => {
-      const canvas = document.querySelector("#terrain-canvas");
-      return window.overviewDecodes[0].bitmap.width === 0
-        && canvas.width > 0
-        && canvas.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-    }, land);
+    await page.waitForFunction(() => window.overviewDecodes[0].bitmap.width === 0);
+    await waitForTerrain(page, land);
     await terrain.uncheck();
     assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
     assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);
@@ -1294,6 +1287,87 @@ test("all levels can be selected with the network disconnected", async () => {
       await page.getByRole("button", { name: new RegExp(name) }).waitFor();
       assert.equal(await button.getAttribute("aria-pressed"), "true");
     }
+  } finally {
+    await page.close();
+  }
+});
+
+test("search across levels selects a single match and works offline", async () => {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 720 } });
+  try {
+    await loaded(page, `/${multilevel}/index.html`, "v9.5");
+    await page.context().setOffline(true);
+    const search = page.getByRole("combobox", { name: "Search all levels" });
+    const results = page.getByRole("option");
+    const legend = page.locator("#legend-search");
+    const selected = page.locator('.legend-item[aria-pressed="true"] .legend-name');
+    await page.getByRole("button", { name: /Africa/ }).click();
+    await legend.fill("africa");
+    await search.fill(" aSiA ");
+    assert.equal(await legend.isVisible(), true);
+    assert.deepEqual(await results.allTextContents(), ["Asia Continent", "East Asia Subcontinent"]);
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    assert.equal(await search.getAttribute("aria-expanded"), "false");
+    assert.equal(await legend.isVisible(), true);
+    assert.equal(await legend.inputValue(), "");
+    assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
+    assert.match(await page.locator("#selection").textContent(), /^East Asia · /);
+    assert.equal(await page.locator('.map-modes [aria-pressed="true"]').textContent(), "Subcontinent");
+    await search.fill("not a place");
+    assert.equal(await page.getByRole("listbox").textContent(), "No matching places.");
+    await search.press("Escape");
+    assert.equal(await page.getByRole("listbox").isVisible(), false);
+    assert.deepEqual(await selected.allTextContents(), ["East Asia"]);
+    await search.fill("Asia");
+    await results.first().click();
+    assert.equal(await legend.isVisible(), true);
+    assert.deepEqual(await selected.allTextContents(), ["Asia"]);
+    await search.fill("Africa");
+    await search.press("Enter");
+    assert.deepEqual(await selected.allTextContents(), ["Africa"]);
+  } finally {
+    await page.close();
+  }
+});
+
+test("search brings an offscreen match into view in an open legend", async () => {
+  const page = await browser.newPage();
+  try {
+    await loaded(page, "/releases/v9.4-rc.1/index.html", "v9.4");
+    const search = page.getByRole("combobox");
+    await search.fill("Synthetic area 79");
+    await search.press("Enter");
+    const match = page.getByRole("button", { name: /Synthetic area 79/, pressed: true });
+    await match.waitFor({ timeout: 3000 });
+    assert.equal(await match.evaluate((button) => {
+      const row = button.getBoundingClientRect();
+      return button.contains(document.elementFromPoint(
+        row.left + row.width / 2, row.top + row.height / 2,
+      ));
+    }), true);
+  } finally {
+    await page.close();
+  }
+});
+
+test("touch search reaches a finer level without opening a collapsed legend", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true,
+  });
+  try {
+    await loaded(page, `/${multilevel}/index.html`, "v9.5");
+    await page.getByRole("button", { name: "Collapse legend" }).tap();
+    const search = page.getByRole("combobox");
+    await search.tap();
+    await search.fill("East");
+    await page.getByRole("option", { name: /Eastern Region/ }).tap();
+    assert.equal(await page.locator("#legend-panel").isVisible(), false);
+    assert.equal(await page.locator('.map-modes [aria-pressed="true"]').textContent(), "Region");
+    await page.getByRole("button", { name: "Legend", exact: true }).tap();
+    assert.equal(await page.getByRole("button", { name: /Eastern Region/ })
+      .getAttribute("aria-pressed"), "true");
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   } finally {
     await page.close();
   }

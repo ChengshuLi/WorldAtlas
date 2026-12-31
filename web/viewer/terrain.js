@@ -1,3 +1,4 @@
+import { wrapColumn } from "./grid-data.js";
 import { renderLandMask } from "./grid-renderer.js";
 
 const WORLD_COLUMNS = 360;
@@ -23,7 +24,7 @@ export function visibleTerrainTiles({ ox, oy, pixelsPerDegree, width, height }, 
   const visible = [];
   for (let row = firstRow; row < endRow; row++) {
     for (let column = firstColumn; column < endColumn; column++) {
-      const wrappedColumn = ((column % worldColumns) + worldColumns) % worldColumns;
+      const wrappedColumn = wrapColumn(column, worldColumns);
       visible.push({ column, row, wrappedColumn, key: row * worldColumns + wrappedColumn });
     }
   }

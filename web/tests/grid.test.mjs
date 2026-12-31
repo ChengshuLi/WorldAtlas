@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cellValue, validateGrid, wrapColumn } from "../viewer/grid-data.js";
 import { gridTextureWidth, renderPixels } from "../viewer/grid-renderer.js";
-import { activeCategoryCodes, makeModeDisplay } from "../viewer/legend-model.js";
+import { makeModeDisplay, selectionCodes } from "../viewer/legend-model.js";
 
 const meta = {
   width: 4,
@@ -10,6 +10,7 @@ const meta = {
   local_grid: { run_count: 4 },
   categories: [1, 2, 17, 18].map((id) => ({ id })),
 };
+const palette = new Map(Array.from({ length: 32 }, (_, id) => [id, [id, 0, 0]]));
 const rows = Uint32Array.of(0, 2, 4);
 const runs = Uint32Array.of(2, 1, 4, 17, 1, 2, 4, 18);
 
@@ -31,8 +32,8 @@ test("the legend sorts by name and keeps each entry's map codes and colors", () 
     water_rgb: [60, 98, 120],
   };
 
-  const { items, palette } = makeModeDisplay(mode, config);
-  assert.deepEqual(items.map(({ name, codes }) => [name, codes]), [
+  const { groups, palette } = makeModeDisplay(mode, config);
+  assert.deepEqual([...groups.values()].map(({ name, codes }) => [name, codes]), [
     ["Arctic Ocean", [16]],
     ["Asia", [3, 4]],
   ]);
@@ -51,6 +52,11 @@ test("native runs pick the correct cell on each side of a run boundary and the d
     [0, 1, 2, 3].map((x) => pick(x, 1)),
     [2, 18, 18, 18],
   );
+});
+
+test("native rendering preserves each row of the grid", () => {
+  const pixels = renderPixels({ ...meta, palette }, { rows, runs }, meta.width, meta.height, 1, 0, 0);
+  assert.deepEqual([...pixels].map(pixel => pixel & 255), [1, 1, 17, 17, 2, 18, 18, 18]);
 });
 
 test("grid validation rejects malformed offsets, runs, and category codes", () => {
@@ -79,9 +85,6 @@ test("grid validation rejects malformed offsets, runs, and category codes", () =
 });
 
 test("the CPU renderer repeats the map at the dateline and mutes filtered cells", () => {
-  const palette = new Map(
-    Array.from({ length: 32 }, (_, id) => [id, [id, 0, 0]]),
-  );
   const rgb = (r, g = 0, b = 0) =>
     (0xff000000 | (b << 16) | (g << 8) | r) >>> 0;
   const pixels = (mask) => [
@@ -108,9 +111,6 @@ test("grid textures use wider rows when needed to fit the GPU dimensions", () =>
 });
 
 test("the outline follows selection coverage across land, water, and adjacent entities", () => {
-  const palette = new Map(
-    Array.from({ length: 32 }, (_, id) => [id, [id, 0, 0]]),
-  );
   const data = {
     rows: Uint32Array.of(0, 4),
     runs: Uint32Array.of(1, 1, 2, 17, 3, 18, 4, 7),
@@ -138,8 +138,10 @@ test("the outline follows selection coverage across land, water, and adjacent en
 test("sparse uint32 codes and more than 32 entities preserve independent colors and selection", () => {
   const codes = Array.from({ length: 80 }, (_, i) => 0xffffffff - i * 31);
   const categories = codes.map((id, i) => ({ id, entity_id: i + 1000 }));
-  const items = categories.map((c) => ({ id: c.entity_id, codes: [c.id] }));
-  const chosen = activeCategoryCodes(items, new Set([1000, 1064]));
+  const groups = new Map(categories.map(c => [c.entity_id, { codes: [c.id] }]));
+  const selected = new Set([1000, 1064]);
+  const { outlineCodes: chosen, activeCodes } = selectionCodes(groups, selected, 1001);
+  assert.deepEqual(activeCodes, new Set([codes[0], codes[64], codes[1]]));
   assert.deepEqual([...chosen], [codes[0], codes[64]]);
   const input = {
     width: 3,

@@ -1,26 +1,24 @@
 import { loadLocalGrid, cellValue, wrapColumn } from "./grid-data.js";
-import { createRenderer, replaceWithCanvas } from "./grid-renderer.js";
+import { cellIndexAtPixel, createRenderer, replaceWithCanvas } from "./grid-renderer.js";
 import { createTerrainOverlay } from "./terrain.js";
-import {
-  makeModeDisplay,
-  matchingLegendItems,
-  toggleSelection,
-  activeCategoryCodes,
-} from "./legend-model.js";
+import { bindEntitySearch, renderMatches } from "./entity-search.js";
+import { makeModeDisplay, selectionCodes } from "./legend-model.js";
 
 const $ = (selector) => document.querySelector(selector);
 const map = $("#map");
 let canvas = $("#canvas");
 const status = $("#status");
 const selection = $("#selection");
+const legendButton = id => document.getElementById(`legend-item-${id}`);
 
 let meta, data, renderer;
 let terrain;
-let items = [];
+let groups = new Map();
 let categoriesByCode;
 let activeModeId;
-let selectedGroups = new Set();
+const selectedGroups = new Set();
 let hoveredGroup = null;
+let mapPointer = null;
 let selectedCell = null;
 let scale = 1;
 let requestedScale = null; // World view follows the viewport's fit scale.
@@ -35,8 +33,7 @@ function minScale(width = viewportWidth, height = viewportHeight) {
   return Math.min(width / meta.width, height / meta.height);
 }
 
-function constrain() {
-  if (!meta) return;
+function updateView() {
   scale = Math.max(minScale(), scale);
   const period = meta.width * scale;
   ox %= period;
@@ -47,6 +44,9 @@ function constrain() {
     height <= viewportHeight
       ? (viewportHeight - height) / 2
       : Math.min(0, Math.max(viewportHeight - height, oy));
+  // Zoom and keyboard navigation can change the cell under a stationary pointer.
+  if (mapPointer) highlightGroup(ownerOf(cellAt(mapPointer)));
+  requestDraw();
 }
 
 function fitWorld() {
@@ -55,8 +55,7 @@ function fitWorld() {
   scale = minScale();
   ox = (viewportWidth - meta.width * scale) / 2;
   oy = (viewportHeight - meta.height * scale) / 2;
-  constrain();
-  requestDraw();
+  updateView();
 }
 
 function zoom(
@@ -73,8 +72,7 @@ function zoom(
   ox = nextX - ((x - ox) * nextScale) / scale;
   oy = nextY - ((y - oy) * nextScale) / scale;
   scale = nextScale;
-  constrain();
-  requestDraw();
+  updateView();
 }
 
 function requestDraw() {
@@ -83,15 +81,13 @@ function requestDraw() {
   requestAnimationFrame(() => {
     drawing = false;
     if (!renderer) return;
-    constrain();
     renderer.draw({
       scale,
       ox,
       oy,
       dpr,
       selected: selectedCell,
-      activeCodes: activeCategoryCodes(items, selectedGroups, hoveredGroup),
-      outlineCodes: activeCategoryCodes(items, selectedGroups),
+      ...selectionCodes(groups, selectedGroups, hoveredGroup),
     });
     terrain?.update({ scale, ox, oy, dpr, width: viewportWidth, height: viewportHeight });
   });
@@ -115,10 +111,10 @@ function resize() {
   dpr = Math.min(devicePixelRatio || 1, 2);
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
-  if (renderer) requestDraw();
+  if (renderer) updateView();
 }
 
-function cellAt(clientX, clientY) {
+function cellAt({ clientX, clientY }) {
   const bounds = canvas.getBoundingClientRect();
   const px = Math.floor((clientX - bounds.left) * canvas.width / bounds.width);
   const py = Math.floor((clientY - bounds.top) * canvas.height / bounds.height);
@@ -126,82 +122,88 @@ function cellAt(clientX, clientY) {
 
   // Both renderers sample the center of each backing pixel.
   const pixelScale = scale * dpr;
-  const x = wrapColumn(Math.floor((px + 0.5 - ox * dpr) / pixelScale), meta.width);
-  const y = Math.floor((py + 0.5 - oy * dpr) / pixelScale);
-  return y >= 0 && y < meta.height ? { x, y } : null;
+  const x = wrapColumn(cellIndexAtPixel(px, ox * dpr, pixelScale), meta.width);
+  const y = cellIndexAtPixel(py, oy * dpr, pixelScale);
+  if (y < 0 || y >= meta.height) return null;
+  return { x, y, code: cellValue(data.rows, data.runs, x, y) };
 }
 
-function selectCell(cell) {
-  selectedCell = cell;
+function ownerOf(cell) {
+  return categoriesByCode.get(cell?.code)?.ownerId ?? null;
+}
+
+function cellCount(item) {
+  return `${Number(item.count).toLocaleString()} cells`;
+}
+
+function updateSelection() {
+  $("#legend-clear").hidden = selectedGroups.size === 0;
+  const cell = selectedCell;
   if (cell) {
-    const value = cellValue(data.rows, data.runs, cell.x, cell.y);
-    const category = categoriesByCode.get(value);
+    const category = categoriesByCode.get(cell.code);
     const lon = -180 + (cell.x + 0.5) * meta.step;
     const lat = 90 - (cell.y + 0.5) * meta.step;
     selection.textContent = `Cell ${cell.x}, ${cell.y} · ${lat.toFixed(5)}°, ${lon.toFixed(5)}° · ${category?.name || "Unknown"} (${category?.physical_class || "unknown"})`;
+  } else if (selectedGroups.size === 1) {
+    const [id] = selectedGroups;
+    const item = groups.get(id);
+    selection.textContent = `${item.name} · ${cellCount(item)}`;
+  } else if (selectedGroups.size) {
+    selection.textContent = `${selectedGroups.size} selected`;
   } else {
     selection.textContent = "Click a cell to select it.";
   }
   requestDraw();
 }
 
+function highlightGroup(id) {
+  if (id === hoveredGroup) return;
+  legendButton(hoveredGroup)?.classList.remove("highlighted");
+  hoveredGroup = id;
+  legendButton(id)?.classList.add("highlighted");
+  requestDraw();
+}
+
+function toggleGroup(id) {
+  if (selectedGroups.has(id)) selectedGroups.delete(id);
+  else selectedGroups.add(id);
+  highlightGroup(null);
+  legendButton(id)?.setAttribute("aria-pressed", String(selectedGroups.has(id)));
+  updateSelection();
+}
+
 function renderLegend() {
-  const list = $("#legend-list");
-  list.replaceChildren();
-  const clear = $("#legend-clear");
-  clear.hidden = selectedGroups.size === 0;
-  const visible = matchingLegendItems(items, $("#legend-search").value);
-  if (!visible.length) {
-    const empty = document.createElement("div");
-    empty.className = "legend-empty";
-    empty.textContent = "No matching areas.";
-    list.append(empty);
-    return;
-  }
+  const query = $("#legend-search").value;
+  renderMatches($("#legend-list"), groups.values(), query, makeLegendButton);
+}
 
-  for (const item of visible) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "legend-item";
-    button.setAttribute("aria-pressed", String(selectedGroups.has(item.id)));
+function makeLegendButton(item) {
+  const button = document.createElement("button");
+  button.id = `legend-item-${item.id}`;
+  button.type = "button";
+  button.className = "legend-item";
+  button.setAttribute("aria-pressed", String(selectedGroups.has(item.id)));
 
-    const swatch = document.createElement("i");
-    swatch.className = "swatch";
-    swatch.style.backgroundColor = `rgb(${item.color.join(",")})`;
-    swatch.setAttribute("aria-hidden", "true");
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.backgroundColor = `rgb(${item.color.join(",")})`;
+  swatch.setAttribute("aria-hidden", "true");
 
-    const name = document.createElement("span");
-    name.className = "legend-name";
-    name.textContent = item.name;
+  const name = document.createElement("span");
+  name.className = "legend-name";
+  name.textContent = item.name;
 
-    const count = document.createElement("span");
-    count.className = "legend-count";
-    count.textContent = Number(item.count).toLocaleString() + " cells";
-    button.append(swatch, name, count);
+  const count = document.createElement("span");
+  count.className = "legend-count";
+  count.textContent = cellCount(item);
+  button.append(swatch, name, count);
 
-    function highlight() {
-      hoveredGroup = item.id;
-      requestDraw();
-    }
-
-    function clearHighlight() {
-      hoveredGroup = null;
-      requestDraw();
-    }
-
-    button.addEventListener("pointerenter", highlight);
-    button.addEventListener("pointerleave", clearHighlight);
-    button.addEventListener("focus", highlight);
-    button.addEventListener("blur", clearHighlight);
-    button.addEventListener("click", () => {
-      selectedGroups = toggleSelection(selectedGroups, item.id);
-      hoveredGroup = null;
-      button.setAttribute("aria-pressed", String(selectedGroups.has(item.id)));
-      clear.hidden = selectedGroups.size === 0;
-      requestDraw();
-    });
-    list.append(button);
-  }
+  button.addEventListener("pointerenter", () => highlightGroup(item.id));
+  button.addEventListener("pointerleave", () => highlightGroup(null));
+  button.addEventListener("focus", () => highlightGroup(item.id));
+  button.addEventListener("blur", () => highlightGroup(null));
+  button.addEventListener("click", () => toggleGroup(item.id));
+  return button;
 }
 
 function setLegend(open) {
@@ -210,8 +212,11 @@ function setLegend(open) {
   const toggle = $("#legend-toggle");
   toggle.hidden = open;
   toggle.setAttribute("aria-expanded", String(open));
-  hoveredGroup = null;
-  requestDraw();
+  highlightGroup(null);
+  if (open && selectedGroups.size === 1) {
+    const [id] = selectedGroups;
+    legendButton(id)?.scrollIntoView({ block: "nearest" });
+  }
   (open ? panel : toggle).focus({ preventScroll: true });
 }
 
@@ -219,16 +224,15 @@ function bindLegendControls() {
   $("#legend-collapse").addEventListener("click", () => setLegend(false));
   $("#legend-toggle").addEventListener("click", () => setLegend(true));
   $("#legend-search").addEventListener("input", () => {
-    hoveredGroup = null;
+    highlightGroup(null);
     renderLegend();
-    requestDraw();
   });
   $("#legend-clear").addEventListener("click", () => {
     selectedGroups.clear();
-    hoveredGroup = null;
+    highlightGroup(null);
     renderLegend();
     $("#legend-panel").focus({ preventScroll: true });
-    requestDraw();
+    updateSelection();
   });
 }
 
@@ -245,6 +249,12 @@ function bindCanvasControls() {
   let pinch = null;
   const startDrag = ({ x, y }, panning = false) => ({ x, y, ox, oy, panning });
 
+  function clearMapHover() {
+    if (!mapPointer) return;
+    mapPointer = null;
+    highlightGroup(null);
+  }
+
   function measurePinch() {
     const [a, b] = pointers.values();
     return {
@@ -254,11 +264,13 @@ function bindCanvasControls() {
     };
   }
 
+  canvas.addEventListener("pointerleave", clearMapHover);
   canvas.addEventListener("pointerdown", (event) => {
     if (!data || event.button > 0 || pointers.size === 2) return;
     const active = pointers.values().next().value;
     if (active && (active.type !== "touch" || event.pointerType !== "touch")) return;
 
+    mapPointer = null;
     const point = { x: event.offsetX, y: event.offsetY, type: event.pointerType };
     canvas.focus({ preventScroll: true });
     canvas.setPointerCapture(event.pointerId);
@@ -271,8 +283,13 @@ function bindCanvasControls() {
     }
   });
   canvas.addEventListener("pointermove", (event) => {
+    if (!pointers.size && !event.buttons && event.pointerType !== "touch") {
+      mapPointer = { clientX: event.clientX, clientY: event.clientY };
+      highlightGroup(ownerOf(cellAt(mapPointer)));
+      return;
+    }
     const point = pointers.get(event.pointerId);
-    if (!data || !point) return;
+    if (!point) return;
     point.x = event.offsetX;
     point.y = event.offsetY;
     if (pinch) {
@@ -286,10 +303,11 @@ function bindCanvasControls() {
     const dx = point.x - drag.x;
     const dy = point.y - drag.y;
     if (!drag.panning && Math.hypot(dx, dy) < 5) return;
+    highlightGroup(null);
     drag.panning = true;
     ox = drag.ox + dx;
     oy = drag.oy + dy;
-    requestDraw();
+    updateView();
   });
   function finishPointer(event) {
     if (!pointers.delete(event.pointerId)) return;
@@ -298,8 +316,12 @@ function bindCanvasControls() {
       drag = startDrag(pointers.values().next().value, true);
       return;
     }
+    highlightGroup(null);
     if (event.type === "pointerup" && !drag.panning) {
-      selectCell(cellAt(event.clientX, event.clientY));
+      selectedCell = cellAt(event);
+      const id = ownerOf(selectedCell);
+      if (id === null) updateSelection();
+      else toggleGroup(id);
     }
     drag = null;
   }
@@ -348,13 +370,13 @@ function bindCanvasControls() {
       event.preventDefault();
       ox += delta[0];
       oy += delta[1];
-      constrain();
-      requestDraw();
+      updateView();
     }
   });
   canvas.addEventListener("webglcontextlost", (event) => {
     event.preventDefault();
     pointers.clear();
+    clearMapHover();
     renderer.destroy();
     try {
       setRenderer(replaceWithCanvas(canvas, meta, data));
@@ -378,13 +400,19 @@ function showError(error) {
   status.classList.add("error");
 }
 
-function applyMode(mode, display) {
+function applyMode(mode, selectedId = null) {
+  const display = makeModeDisplay(mode, meta);
   activeModeId = mode.level_id;
-  items = display.items;
+  groups = display.groups;
   categoriesByCode = display.categoriesByCode;
   meta.palette = display.palette;
   selectedGroups.clear();
+  if (selectedId !== null) {
+    selectedGroups.add(selectedId);
+    selectedCell = null;
+  }
   hoveredGroup = null;
+  mapPointer = null;
 
   const search = $("#legend-search");
   search.value = "";
@@ -399,10 +427,16 @@ function applyMode(mode, display) {
     button.setAttribute("aria-pressed", String(button.dataset.level === activeModeId));
   $("#legend-list").scrollTop = 0;
   renderLegend();
-  selectCell(selectedCell);
+  updateSelection();
 }
 
 function bindModeControls() {
+  bindEntitySearch(meta.modes, (mode, id) => {
+    applyMode(mode, id);
+    legendButton(id)?.scrollIntoView({ block: "nearest" });
+    fitWorld();
+    canvas.focus({ preventScroll: true });
+  });
   const buttons = $("#map-modes");
   if (meta.modes.length < 2) return;
   buttons.hidden = false;
@@ -413,7 +447,7 @@ function bindModeControls() {
     button.textContent = mode.label;
     button.setAttribute("aria-pressed", String(mode.level_id === activeModeId));
     button.addEventListener("click", () => {
-      if (mode.level_id !== activeModeId) applyMode(mode, makeModeDisplay(mode, meta));
+      if (mode.level_id !== activeModeId) applyMode(mode);
     });
     buttons.append(button);
   }
@@ -431,10 +465,9 @@ async function startViewer() {
       $("#inland-water-release").textContent = `, release ${meta.inland_water_release}`;
     }
     const mode = meta.modes.find(({ level_id }) => level_id === meta.default_mode);
-    const display = makeModeDisplay(mode, meta);
     const grid = await loadLocalGrid(meta, configURL, signal);
     data = grid;
-    applyMode(mode, display);
+    applyMode(mode);
     if (meta.map_version) {
       const release = $("#map-release");
       release.textContent = `${meta.map_version.toUpperCase()} · SHA-256 ${meta.combined_sha256.slice(0, 12)}`;
