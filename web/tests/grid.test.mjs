@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cellValue, validateGrid, wrapColumn } from "../viewer/grid-data.js";
 import { gridTextureWidth, renderPixels } from "../viewer/grid-renderer.js";
-import { activeCategoryCodes, makeModeDisplay } from "../viewer/legend-model.js";
+import { makeModeDisplay, selectionCodes } from "../viewer/legend-model.js";
 
 const meta = {
   width: 4,
@@ -31,8 +31,8 @@ test("the legend sorts by name and keeps each entry's map codes and colors", () 
     water_rgb: [60, 98, 120],
   };
 
-  const { items, palette } = makeModeDisplay(mode, config);
-  assert.deepEqual(items.map(({ name, codes }) => [name, codes]), [
+  const { groups, palette } = makeModeDisplay(mode, config);
+  assert.deepEqual([...groups.values()].map(({ name, codes }) => [name, codes]), [
     ["Arctic Ocean", [16]],
     ["Asia", [3, 4]],
   ]);
@@ -138,8 +138,10 @@ test("the outline follows selection coverage across land, water, and adjacent en
 test("sparse uint32 codes and more than 32 entities preserve independent colors and selection", () => {
   const codes = Array.from({ length: 80 }, (_, i) => 0xffffffff - i * 31);
   const categories = codes.map((id, i) => ({ id, entity_id: i + 1000 }));
-  const items = categories.map((c) => ({ id: c.entity_id, codes: [c.id] }));
-  const chosen = activeCategoryCodes(items, new Set([1000, 1064]));
+  const groups = new Map(categories.map(c => [c.entity_id, { codes: [c.id] }]));
+  const selected = new Set([1000, 1064]);
+  const { outlineCodes: chosen, activeCodes } = selectionCodes(groups, selected, 1001);
+  assert.deepEqual(activeCodes, new Set([codes[0], codes[64], codes[1]]));
   assert.deepEqual([...chosen], [codes[0], codes[64]]);
   const input = {
     width: 3,

@@ -1,27 +1,22 @@
 import { loadLocalGrid, cellValue, wrapColumn } from "./grid-data.js";
 import { createRenderer, replaceWithCanvas } from "./grid-renderer.js";
 import { createTerrainOverlay } from "./terrain.js";
-import { bindEntitySearch } from "./entity-search.js";
-import {
-  makeModeDisplay,
-  matchingLegendItems,
-  toggleSelection,
-  activeCategoryCodes,
-} from "./legend-model.js";
+import { bindEntitySearch, renderMatches } from "./entity-search.js";
+import { makeModeDisplay, selectionCodes } from "./legend-model.js";
 
 const $ = (selector) => document.querySelector(selector);
 const map = $("#map");
 let canvas = $("#canvas");
 const status = $("#status");
 const selection = $("#selection");
-const legendButtons = new Map();
+const legendButton = id => document.getElementById(`legend-item-${id}`);
 
 let meta, data, renderer;
 let terrain;
-let items = [];
+let groups = new Map();
 let categoriesByCode;
 let activeModeId;
-let selectedGroups = new Set();
+const selectedGroups = new Set();
 let hoveredGroup = null;
 let mapPointer = null;
 let selectedCell = null;
@@ -92,8 +87,7 @@ function requestDraw() {
       oy,
       dpr,
       selected: selectedCell,
-      activeCodes: activeCategoryCodes(items, selectedGroups, hoveredGroup),
-      outlineCodes: activeCategoryCodes(items, selectedGroups),
+      ...selectionCodes(groups, selectedGroups, hoveredGroup),
     });
     terrain?.update({ scale, ox, oy, dpr, width: viewportWidth, height: viewportHeight });
   });
@@ -151,7 +145,8 @@ function updateSelection() {
     const lat = 90 - (cell.y + 0.5) * meta.step;
     selection.textContent = `Cell ${cell.x}, ${cell.y} · ${lat.toFixed(5)}°, ${lon.toFixed(5)}° · ${category?.name || "Unknown"} (${category?.physical_class || "unknown"})`;
   } else if (selectedGroups.size === 1) {
-    const item = items.find(item => selectedGroups.has(item.id));
+    const [id] = selectedGroups;
+    const item = groups.get(id);
     selection.textContent = `${item.name} · ${cellCount(item)}`;
   } else if (selectedGroups.size) {
     selection.textContent = `${selectedGroups.size} selected`;
@@ -163,60 +158,52 @@ function updateSelection() {
 
 function highlightGroup(id) {
   if (id === hoveredGroup) return;
-  legendButtons.get(hoveredGroup)?.classList.remove("highlighted");
+  legendButton(hoveredGroup)?.classList.remove("highlighted");
   hoveredGroup = id;
-  legendButtons.get(id)?.classList.add("highlighted");
+  legendButton(id)?.classList.add("highlighted");
   requestDraw();
 }
 
 function toggleGroup(id) {
-  selectedGroups = toggleSelection(selectedGroups, id);
+  if (selectedGroups.has(id)) selectedGroups.delete(id);
+  else selectedGroups.add(id);
   highlightGroup(null);
-  legendButtons.get(id)?.setAttribute("aria-pressed", String(selectedGroups.has(id)));
+  legendButton(id)?.setAttribute("aria-pressed", String(selectedGroups.has(id)));
   updateSelection();
 }
 
 function renderLegend() {
-  const list = $("#legend-list");
-  list.replaceChildren();
-  legendButtons.clear();
-  const visible = matchingLegendItems(items, $("#legend-search").value);
-  if (!visible.length) {
-    const empty = document.createElement("div");
-    empty.className = "legend-empty";
-    empty.textContent = "No matching areas.";
-    list.append(empty);
-    return;
-  }
+  const query = $("#legend-search").value;
+  renderMatches($("#legend-list"), groups.values(), query, makeLegendButton);
+}
 
-  for (const item of visible) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.className = "legend-item";
-    button.setAttribute("aria-pressed", String(selectedGroups.has(item.id)));
+function makeLegendButton(item) {
+  const button = document.createElement("button");
+  button.id = `legend-item-${item.id}`;
+  button.type = "button";
+  button.className = "legend-item";
+  button.setAttribute("aria-pressed", String(selectedGroups.has(item.id)));
 
-    const swatch = document.createElement("i");
-    swatch.className = "swatch";
-    swatch.style.backgroundColor = `rgb(${item.color.join(",")})`;
-    swatch.setAttribute("aria-hidden", "true");
+  const swatch = document.createElement("i");
+  swatch.className = "swatch";
+  swatch.style.backgroundColor = `rgb(${item.color.join(",")})`;
+  swatch.setAttribute("aria-hidden", "true");
 
-    const name = document.createElement("span");
-    name.className = "legend-name";
-    name.textContent = item.name;
+  const name = document.createElement("span");
+  name.className = "legend-name";
+  name.textContent = item.name;
 
-    const count = document.createElement("span");
-    count.className = "legend-count";
-    count.textContent = cellCount(item);
-    button.append(swatch, name, count);
+  const count = document.createElement("span");
+  count.className = "legend-count";
+  count.textContent = cellCount(item);
+  button.append(swatch, name, count);
 
-    button.addEventListener("pointerenter", () => highlightGroup(item.id));
-    button.addEventListener("pointerleave", () => highlightGroup(null));
-    button.addEventListener("focus", () => highlightGroup(item.id));
-    button.addEventListener("blur", () => highlightGroup(null));
-    button.addEventListener("click", () => toggleGroup(item.id));
-    legendButtons.set(item.id, button);
-    list.append(button);
-  }
+  button.addEventListener("pointerenter", () => highlightGroup(item.id));
+  button.addEventListener("pointerleave", () => highlightGroup(null));
+  button.addEventListener("focus", () => highlightGroup(item.id));
+  button.addEventListener("blur", () => highlightGroup(null));
+  button.addEventListener("click", () => toggleGroup(item.id));
+  return button;
 }
 
 function setLegend(open) {
@@ -228,7 +215,7 @@ function setLegend(open) {
   highlightGroup(null);
   if (open && selectedGroups.size === 1) {
     const [id] = selectedGroups;
-    legendButtons.get(id)?.scrollIntoView({ block: "nearest" });
+    legendButton(id)?.scrollIntoView({ block: "nearest" });
   }
   (open ? panel : toggle).focus({ preventScroll: true });
 }
@@ -416,7 +403,7 @@ function showError(error) {
 function applyMode(mode, selectedId = null) {
   const display = makeModeDisplay(mode, meta);
   activeModeId = mode.level_id;
-  items = display.items;
+  groups = display.groups;
   categoriesByCode = display.categoriesByCode;
   meta.palette = display.palette;
   selectedGroups.clear();
@@ -446,7 +433,7 @@ function applyMode(mode, selectedId = null) {
 function bindModeControls() {
   bindEntitySearch(meta.modes, (mode, id) => {
     applyMode(mode, id);
-    legendButtons.get(id)?.scrollIntoView({ block: "nearest" });
+    legendButton(id)?.scrollIntoView({ block: "nearest" });
     fitWorld();
     canvas.focus({ preventScroll: true });
   });

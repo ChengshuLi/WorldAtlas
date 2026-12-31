@@ -1,4 +1,19 @@
-import { matchingLegendItems, sortedLegend } from "./legend-model.js";
+import { sortedLegend } from "./legend-model.js";
+
+export function renderMatches(list, entries, query, makeRow) {
+  const needle = query.trim().toLocaleLowerCase();
+  list.replaceChildren();
+  for (const entry of entries) {
+    if (!needle || entry.name.toLocaleLowerCase().includes(needle))
+      list.append(makeRow(entry));
+  }
+  if (list.childElementCount) return list.firstElementChild;
+  const empty = document.createElement("div");
+  empty.className = "legend-empty";
+  empty.textContent = "No matching places.";
+  list.append(empty);
+  return null;
+}
 
 export function bindEntitySearch(modes, choose) {
   const input = document.querySelector("#entity-search");
@@ -22,38 +37,32 @@ export function bindEntitySearch(modes, choose) {
     input.setAttribute("aria-activedescendant", option.id);
   }
 
+  function makeOption({ name, id, mode }) {
+    const option = document.createElement("div");
+    option.id = `entity-result-${results.childElementCount}`;
+    option.setAttribute("role", "option");
+    const level = document.createElement("small");
+    level.textContent = mode.label;
+    option.append(name + " ", level);
+    option.addEventListener("pointermove", event => {
+      if (event.pointerType === "mouse" && active !== option) activate(option);
+    });
+    option.addEventListener("click", () => {
+      input.value = "";
+      close();
+      choose(mode, id);
+    });
+    return option;
+  }
+
   function search() {
     close();
     if (!input.value.trim()) return;
-    results.replaceChildren();
-    const matches = matchingLegendItems(entries, input.value);
-    for (const { name, id, mode } of matches) {
-      const option = document.createElement("div");
-      option.id = `entity-result-${results.childElementCount}`;
-      option.setAttribute("role", "option");
-      const level = document.createElement("small");
-      level.textContent = mode.label;
-      option.append(name + " ", level);
-      option.addEventListener("pointermove", event => {
-        if (event.pointerType === "mouse" && active !== option) activate(option);
-      });
-      option.addEventListener("click", () => {
-        input.value = "";
-        close();
-        choose(mode, id);
-      });
-      results.append(option);
-    }
-    if (!matches.length) {
-      const empty = document.createElement("div");
-      empty.className = "legend-empty";
-      empty.textContent = "No matching places.";
-      results.append(empty);
-    }
+    const first = renderMatches(results, entries, input.value, makeOption);
     results.hidden = false;
     results.scrollTop = 0;
     input.setAttribute("aria-expanded", "true");
-    if (matches.length) activate(results.firstElementChild);
+    if (first) activate(first);
   }
 
   input.disabled = false;

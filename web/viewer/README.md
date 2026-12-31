@@ -31,10 +31,10 @@ The switcher appears when the release has multiple [geographic modes](../../src/
 | File | Responsibility |
 | --- | --- |
 | [`app.js`](app.js) | Connect the interface to the grid and legend. |
-| [`entity-search.js`](entity-search.js) | Find and select an entity across map levels. |
+| [`entity-search.js`](entity-search.js) | Filter both lists and handle selection across map levels. |
 | [`grid-data.js`](grid-data.js) | Load and verify the grid streams. |
 | [`grid-renderer.js`](grid-renderer.js) | Draw the map using WebGL or Canvas. |
-| [`legend-model.js`](legend-model.js) | Map cell codes to entities and sort the legend. |
+| [`legend-model.js`](legend-model.js) | Map cell codes to entities, sort the legend and resolve selection highlights. |
 | [`terrain.js`](terrain.js) | Load and draw the optional relief overlay. |
 
 The browser suite checks desktop WebGL, mobile touch and the Canvas fallback, separate homepage and preview files, the sources dialog, keyboard navigation, legend totals, and changing modes without reloading the map. It also checks errors for missing configuration or map data and corrupted grid checksums. [Run the website tests](../README.md#code-and-tests)
