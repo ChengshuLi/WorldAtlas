@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { once } from "node:events";
+import { extname } from "node:path";
 import { after, before, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { chromium } from "playwright";
 import worker from "../worker.js";
 
 const viewer = new URL("../viewer/", import.meta.url);
+const assetTypes = new Map([[".js", "text/javascript"], [".css", "text/css"]]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const mapWidth = 120;
 const mapHeight = 60;
@@ -93,25 +95,10 @@ function bundle(prefix, version, east, width = mapWidth) {
   store(`${prefix}/config.json`, JSON.stringify(config), "application/json");
   store(`${prefix}/rows.u32le.gz`, gzipSync(rows), "application/gzip");
   store(`${prefix}/runs.u32le.gz`, gzipSync(runs), "application/gzip");
-  for (const name of [
-    "app.js",
-    "entity-search.js",
-    "grid-data.js",
-    "grid-renderer.js",
-    "legend-model.js",
-    "terrain.js",
-  ]) {
-    store(
-      `${prefix}/${name}`,
-      readFileSync(new URL(name, viewer)),
-      "text/javascript",
-    );
+  for (const name of readdirSync(viewer)) {
+    const type = assetTypes.get(extname(name));
+    if (type) store(`${prefix}/${name}`, readFileSync(new URL(name, viewer)), type);
   }
-  store(
-    `${prefix}/style.css`,
-    readFileSync(new URL("style.css", viewer)),
-    "text/css",
-  );
   const index = readFileSync(new URL("index.html", viewer), "utf8").replace(
     "<head>",
     `<head><base href="/${prefix}/">`,
@@ -299,6 +286,15 @@ test("latest RC link opens the staged preview and long legend labels fit on one 
   }
 });
 
+function disableWebGL() {
+  for (const type of [HTMLCanvasElement, OffscreenCanvas]) {
+    const getContext = type.prototype.getContext;
+    type.prototype.getContext = function (kind, ...args) {
+      return kind === "webgl2" ? null : getContext.call(this, kind, ...args);
+    };
+  }
+}
+
 async function pickPoint(page, x, y) {
   const { width, height } = await page.locator("#canvas").boundingBox();
   const scale = Math.min(width / mapWidth, height / mapHeight);
@@ -387,17 +383,9 @@ for (const { name, options, fallback, sparse, uploadFailure } of [
               return failed.delete(this) ? this.OUT_OF_MEMORY : getError.call(this);
             };
           });
-        } else if (fallback)
-          await page.addInitScript(() => {
-            for (const type of [HTMLCanvasElement, OffscreenCanvas]) {
-              const getContext = type.prototype.getContext;
-              type.prototype.getContext = function (kind, ...args) {
-                return kind === "webgl2"
-                  ? null
-                  : getContext.call(this, kind, ...args);
-              };
-            }
-          });
+        } else if (fallback) {
+          await page.addInitScript(disableWebGL);
+        }
         const errors = [];
         page.on("pageerror", (error) => errors.push(error.message));
         await loaded(
@@ -570,14 +558,7 @@ test("selection matches the displayed pixel at a land-water boundary", async () 
       deviceScaleFactor,
     });
     try {
-      if (deviceScaleFactor === 2) {
-        await page.addInitScript(() => {
-          const getContext = HTMLCanvasElement.prototype.getContext;
-          HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-            return type === "webgl2" ? null : getContext.call(this, type, ...args);
-          };
-        });
-      }
+      if (deviceScaleFactor === 2) await page.addInitScript(disableWebGL);
       await loaded(page, `/${candidate}/index.html`, "v9.0");
       await page.getByRole("button", { name: "Collapse legend" }).click();
       const canvas = page.locator("#canvas");
@@ -1091,12 +1072,7 @@ for (const mobile of [false, true]) {
       ? { viewport: { width: 390, height: 780 }, hasTouch: true, isMobile: true }
       : { viewport: { width: 950, height: 650 } });
     try {
-      if (mobile) await page.addInitScript(() => {
-        const getContext = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-          return type === "webgl2" ? null : getContext.call(this, type, ...args);
-        };
-      });
+      if (mobile) await page.addInitScript(disableWebGL);
       const requests = [];
       page.on("request", (request) => requests.push(new URL(request.url()).pathname));
       await loaded(page, `/${multilevel}/index.html`, "v9.5");
@@ -1153,6 +1129,13 @@ test("map level buttons fit beside larger zoom controls", async () => {
   }
 });
 
+function waitForTerrain(page, point) {
+  return page.waitForFunction(({ x, y }) => {
+    const overlay = document.querySelector("#terrain-canvas");
+    return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
+  }, point);
+}
+
 test("preview terrain loads by zoom level and preserves cell inspection", async () => {
   const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
   const terrainRequests = [];
@@ -1174,10 +1157,7 @@ test("preview terrain loads by zoom level and preserves cell inspection", async 
       [233, 180, 76, 255], [60, 98, 120, 255], [233, 180, 76, 255], [222, 118, 110, 255],
     ]);
     await terrain.check();
-    await page.waitForFunction(({ x, y }) => {
-      const overlay = document.querySelector("#terrain-canvas");
-      return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-    }, points[0]);
+    await waitForTerrain(page, points[0]);
     const after = await colors();
     for (const index of [1, 2]) {
       // Browser compositing can round a neutral channel by one byte.
@@ -1226,14 +1206,7 @@ for (const fallback of [false, true]) {
   test(`terrain preserves adjacent water pixels in ${fallback ? "Canvas" : "WebGL"}`, async () => {
     const page = await browser.newPage({ viewport: { width: 800, height: 650 } });
     try {
-      if (fallback) {
-        await page.addInitScript(() => {
-          const getContext = HTMLCanvasElement.prototype.getContext;
-          HTMLCanvasElement.prototype.getContext = function (type, ...args) {
-            return type === "webgl2" ? null : getContext.call(this, type, ...args);
-          };
-        });
-      }
+      if (fallback) await page.addInitScript(disableWebGL);
       await loaded(page, `/${terrainPreview}/index.html`, "v9.6");
       const mapUsesWebGL = await page.locator("#canvas").evaluate(canvas =>
         Boolean(canvas.getContext("webgl2")));
@@ -1250,10 +1223,7 @@ for (const fallback of [false, true]) {
         "rgb(60, 98, 120)");
 
       await page.getByRole("checkbox", { name: "Terrain" }).check();
-      await page.waitForFunction(({ x, y }) => {
-        const overlay = document.querySelector("#terrain-canvas");
-        return overlay.width && overlay.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-      }, land);
+      await waitForTerrain(page, land);
       assert.deepEqual(await visiblePixel(page, water), waterBefore);
       assert.notDeepEqual(await visiblePixel(page, land), landBefore);
     } finally {
@@ -1288,12 +1258,8 @@ test("turning off preview terrain releases the overview, including an in-flight 
       window.overviewDecodes[0].finishDecode();
     });
     const land = await pickPoint(page, 35, 29.5);
-    await page.waitForFunction(({ x, y }) => {
-      const canvas = document.querySelector("#terrain-canvas");
-      return window.overviewDecodes[0].bitmap.width === 0
-        && canvas.width > 0
-        && canvas.getContext("2d").getImageData(x, y, 1, 1).data[3] > 0;
-    }, land);
+    await page.waitForFunction(() => window.overviewDecodes[0].bitmap.width === 0);
+    await waitForTerrain(page, land);
     await terrain.uncheck();
     assert.equal(await page.evaluate(() => window.overviewDecodes[1].bitmap.width), 0);
     assert.equal(await page.locator("#terrain-canvas").evaluate((canvas) => canvas.width), 0);

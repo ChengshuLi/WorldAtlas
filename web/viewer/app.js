@@ -1,5 +1,5 @@
 import { loadLocalGrid, cellValue, wrapColumn } from "./grid-data.js";
-import { createRenderer, replaceWithCanvas } from "./grid-renderer.js";
+import { cellIndexAtPixel, createRenderer, replaceWithCanvas } from "./grid-renderer.js";
 import { createTerrainOverlay } from "./terrain.js";
 import { bindEntitySearch, renderMatches } from "./entity-search.js";
 import { makeModeDisplay, selectionCodes } from "./legend-model.js";
@@ -122,8 +122,8 @@ function cellAt({ clientX, clientY }) {
 
   // Both renderers sample the center of each backing pixel.
   const pixelScale = scale * dpr;
-  const x = wrapColumn(Math.floor((px + 0.5 - ox * dpr) / pixelScale), meta.width);
-  const y = Math.floor((py + 0.5 - oy * dpr) / pixelScale);
+  const x = wrapColumn(cellIndexAtPixel(px, ox * dpr, pixelScale), meta.width);
+  const y = cellIndexAtPixel(py, oy * dpr, pixelScale);
   if (y < 0 || y >= meta.height) return null;
   return { x, y, code: cellValue(data.rows, data.runs, x, y) };
 }
