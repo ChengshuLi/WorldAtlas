@@ -16,7 +16,7 @@ The instructions below address the worker unless they name Main. Run branch and 
 
 Number reviewable passes consecutively from 1 across all three phases, including after a base or importer change. Trials and visual rerenders do not advance the pass number.
 
-1. **Granularity exploration.** [Identify what separates the children](#choose-what-separates-the-children). Use the shared Phase 1 viewer to compare a few plausible subdivisions side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
+1. **Granularity exploration.** For each assigned parent, [identify what separates its children](#choose-what-separates-the-children). Decide which waters belong with adjacent land and which [merit children of their own](#when-water-becomes-its-own-division). Use the shared Phase 1 viewer to compare a few plausible subdivisions side by side at the same scale. See `WorldAtlas-work/analysis/tools/granularity-review/README.md` for instructions. Color each proposed extent where geographic evidence supports it. Leave uncertain areas gray. A point alone cannot establish an extent.
 
    Give each option’s child count, [proposed names](#name-the-divisions), defining physical features and tradeoffs. Recommend one. Explain what a coarser split would combine and which distinctions belong one level down. Challenge any large remainder that groups unrelated features. Test whether the hardest proposed boundary has a credible source before committing to the split.
 
@@ -34,6 +34,8 @@ Decide which physical features belong together before choosing a dataset, thresh
 
 **Land.** Match the boundary to the feature at this scale. A drainage divide separates catchments. A range front separates mountains from a plain. A river channel separates banks. For example, draining toward the same river does not establish that two plains belong together. Check the terrain and the extent of each plain.
 
+**Coastal and inland water.** When sharing water between adjacent land areas, start with proximity to eligible shores. Check enclosing banks, headlands, islands and passages. If proximity cuts a sheltered bay off from its shores, compare keeping it together. Opposite shores can share a basin even when the seabed suggests a different split. Exclude cultural and economic ties from boundary decisions.
+
 **Open ocean.** Within the established parent, compare options in this priority order. If a lower priority better explains the division at this scale, say where and why.
 
 1. **Seafloor geography.** Start with basin floors, ridges, rises, trenches, plateaus and shelves. Compare relief with geological provinces. Decide whether the boundary follows a crest, a slope or a geological contact. For example, the Mid-Atlantic Ridge separates basin systems on its two sides.
@@ -41,6 +43,22 @@ Decide which physical features belong together before choosing a dataset, thresh
 3. **Marine biogeography.** Use published ecological provinces where the distribution of marine life gives the stronger geographic division. Check the coverage of shelf and open-ocean classifications at their meeting points.
 
 These priorities guide the choice of feature. The [default sources](#default-sources) identify where to obtain it. For example, Sarma et al. (2013, §2.1 and Figure 1) give the geographic basis for dividing the Indian Ocean at 18°S. The Indian Ocean Tuna Commission grid supplies the exact line.
+
+### When water becomes its own division
+
+Under the six land continents, **Area is the highest rank for a water-only child**. At each level, decide whether the water belongs with adjacent land, joins a larger water unit or merits a child of its own. A name or published outline alone cannot settle that choice.
+
+Rivers remain part of adjacent geographic divisions at every level. Do not create separate water-only children for river channels.
+
+1. **Identify the whole feature.** Compare the water in the parent with the relevant [source outlines](#default-sources). Look beyond those outlines for connected waters, including estuaries and broad river reaches. Consider unnamed lakes and reservoirs too. Trace inlets to where they open and look for barriers between pools. Account for overlapping waters only once.
+
+2. **Find where each part belongs.** Check both sides of parent boundaries. A small share can belong with its shore, as the western shallows of Lake Athabasca do with the Peace–Athabasca Delta. A continuous shelf or passage can also unite parts of different named seas. If a different parent boundary better fits the geography, show Main the alternatives and affected cells. Main obtains user approval and coordinates the [upstream change](#after-an-upstream-change) first.
+
+3. **Choose the rank.** Compare the whole body with similar waters worldwide, then judge each proposed unit by what it actually contains. A Location can represent one local feature. A Province groups distinct local waters. An Area brings together systems that warrant their own Provinces. Compare units of the same rank and explain any unusually large or small extent.
+
+   For a Province or Area, describe the likely subdivisions and what separates them. Count only distinctions within the proposed unit. For example, the Caspian’s major basins cross several parents, so they cannot justify an Area on each shore.
+
+4. **Check consistency across parents.** When several portions of one body merit separate units, each must rank below the geographic scale of the whole. Main checks that the proposed units use the same rank unless the user approves an exception. A fringe absorbed into a neighboring unit has no separate rank.
 
 ### Name the divisions
 
@@ -57,16 +75,17 @@ Follow the [Neon naming conventions](../database/README.md#naming-geography-reco
 
 For a parent with land, use these four stages in order. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier stages. See the [build guide](../src/worldatlas/map_build/README.md#inside-one-parent-division) for execution order and the additional water rules used for World.
 
-1. **Establish child boundaries and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+1. **Establish child boundaries, water extents and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
+   - **Assigning water explicitly.** Use `assign_area` with a published `scope_area` to give a whole body of water to one child, whether mixed or water-only. To split a specific basin, use `divide_area` with its `scope_area`, a boundary and labels. Without a scope the rule covers all water in the parent. Set `physical_class=water`, `unit=cell` and `unassigned_only=false` so the rule runs before shore assignments and leaves island land untouched. Resolve conflicting claims where extents overlap.
    - **Dividing a landmass.** [Choose the land scope](#choose-the-land-scope) and use `divide_area` with `unit=cell`. Give each resulting piece containing selected land a [source-derived label point](../src/worldatlas/source_imports/vector/README.md#vector-selections). For each whole coastal anchor, select the island in the same rule and label it. A label alone does not select land.
    - **Separating island groups.** When a documented boundary separates groups of whole islands, use `divide_area` with `unit=component`. Check [how the rule assigns islands crossed by the boundary](../src/worldatlas/map_build/division/README.md#boundary-cuts-and-assignments). Set `unassigned_only=true` to preserve earlier mainland and anchor assignments. Use a [boundary envelope](../src/worldatlas/map_build/division/README.md#boundary-envelopes) only when the line’s own extent covers the intended islands. Compare with `nearest_land` and inspect islands along all four edges. Never extend a line just to enlarge its scope.
    - **Assigning anchors without a boundary.** Group the anchors by child and use one `assign_area` rule per child with `unit=component`. Use `scope_landmass` to include the whole island within its coastline.
 
 2. **Assign remaining islands with `nearest_land`.** For each dry component, [find the nearest eligible shore](../src/worldatlas/map_build/land/README.md#how-it-works) using the whole component. Only its unassigned cells go to that shore’s owner. Explicitly reuse mainland and anchor scope points as [distance references](../src/worldatlas/map_build/division/README.md#land-selectors). Omit a reference only if comparing both outcomes shows that its exclusion improves satellite assignments.
 
-3. **Assign named seas with `nearest_basin_water`.** For each World basin with water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
+3. **Share unassigned water in named seas with `nearest_basin_water`.** For each World basin with unassigned water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule with `unassigned_only=true`. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
 
-4. **Fill remaining water with `nearest_water`.** Let adjacent children share lakes and rivers by nearest eligible shore. Avoid overrides that force a water body into one child.
+4. **Fill remaining water with `nearest_water`.** Share unassigned lakes, rivers and coastal waters by nearest eligible shore.
 
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. If both are needed, explain which waters the line alone cannot divide correctly. Check gaps, overlaps and connectivity across 180°.
 
@@ -155,7 +174,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
    - **Terrain.** Follow the ridge, valley or plain through its full extent on relief, then check ownership. A plausible line can cut a continuous ridge in two or leave an entire mountain on the wrong side without triggering a warning. Check gaps in Copernicus coverage and confirm elevations with the [default source](#default-sources) for that latitude.
    - **Island anchors.** Verify that each point selects the intended island. Check which child would receive it automatically and which satellites depend on its shore. When several rules apply, review the island and satellite results for each search separately.
    - **Island ownership.** Inspect split dry components, closer competing shores and larger islands left out of the distance search. Decide which group the island belongs to before testing anchors. Check the main island and its satellites together, including across a channel. An entire cluster can have the wrong owner. Keep each island whole unless geography justifies a split at this scale.
-   - **Water-only parents.** Check disconnected pieces, narrow passages and extensions, including across 180°. Use the viewer’s ocean shading for regional context. Resolve local questions against the source grid or published feature at its native resolution.
+   - **Water boundaries.** Inspect disconnected pieces, narrow passages and extensions, including across 180°. Where outlines overlap or leave gaps, compare both sides with the shoreline and source features at native resolution. For example, subtracting the mapped outline of Ungava Bay from Hudson Strait can leave the strait with isolated inlets that open only into the bay. For water-only parents, use ocean shading for regional context.
 
 4. **Inspect each suspect area at two scales.** For every flag and anything suspicious you spot yourself, compare a native-grid close-up with a wider view showing ownership, the source line and relief. Keep the assignment when the geography explains it. If a river or shore looks misplaced, check [JRC Global Surface Water Occurrence v1.5](https://global-surface-water.appspot.com/download). A low reading alone cannot rule out a narrow or vegetated channel.
 
@@ -167,7 +186,7 @@ Propose a new default when a recurring job has a reliable, authoritative source 
 6. **Check for regressions.** Use the build and viewer results to verify exact parent coverage, unchanged ownership outside the parent and an unchanged physical grid. Compare with the previous verified pass when available. Before a migration or a series of refinements, keep the last accepted build and its [reused files](../src/worldatlas/map_build/README.md#reuse-and-cleanup) available through review. Use `--compare-to EARLIER_BUILD` to check the cumulative effect. Confirm the baseline shown in the viewer.
 
    - **Child names.** Integration can renumber children, so the viewer matches them by exact name. If the sets of names differ, it shows the maps without change totals. Compare the maps visually and establish which children correspond before counting changes.
-   - **Changed cells.** Use **Compare** to review each change group. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. For an equivalent rewrite, verify identical assignments. For a geographic correction, judge both maps against the intended feature.
+   - **Changed cells.** Use **Compare** to review each change group. Cells entering or leaving the parent show **Outside parent** on one side. Trace those changes to the ancestor division that changed the parent’s extent. Within the parent, check new fragments and water affected by changed shores. For an equivalent rewrite, verify identical assignments. For a geographic correction, judge both maps against the intended feature. When an approved decision specifies cells, compare the exact changes and their destinations. Investigate every missing, extra or misdirected cell even if totals match.
    - **Changed methods.** Compare the changed rules and source decisions with the baseline even when no cells moved. Check which exceptions, connectors, scopes and exclusions from the distance search appeared or disappeared. An unchanged total can hide a new exception.
 
 7. **Decide when to stop.** Before another trial, check the alternatives already tested and identify which result would change the decision. Reuse the earlier comparison unless the inputs or evidence have changed. If trials repeat the same failure, reconsider the defining feature or try a different source. Where two routes differ only within the uncertainty of the sources, prefer the simpler supported route. Fix confirmed errors before recommending finalization.
@@ -187,7 +206,7 @@ Use `<Parent> · Pass <N>` for the title. Keep the final chat update brief and i
 
 1. **Boundaries.** Use the viewer’s numbered groups to inspect consecutive segments with the same sources, job and exception status. Check selection settings, joins and individual and group lengths. Lengths cover the full imported line, including any extension outside the parent. Count standalone [figure traces](../src/worldatlas/source_imports/interpreted/README.md#figure-traces) separately from connectors between segments.
 2. **Islands.** Show each explicit anchor, its owner, source and role as a distance reference. Use the anchor tests to explain why it is needed. Summarize automatic assignments by component count.
-3. **Water.** Show each named basin, its source and the remaining-water rule where applicable. For water-only parents, review the actual dividing lines or assigned extents.
+3. **Water.** Show each independent water child’s extent or dividing lines, each named basin, their sources and any remaining-water rule. Review both land and water checks where applicable.
 
 Confirm suggested defaults, resolve unrated uses and record each source exception’s justification in the viewer. Do not write a separate report.
 
