@@ -42,6 +42,7 @@ from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
     read_selection,
+    save_scoped_selection,
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
 from worldatlas.map_build.physical.build import (
@@ -165,8 +166,8 @@ class Pipeline:
             resume: Continue a run that already has an identity file.
             selection: Frozen geographic selection JSON file. Otherwise read the
                 working selection.
-            divide: Parent entity IDs to divide, including their necessary
-                ancestors. Defaults to all configured divisions.
+            divide: Parents to include in the output. Their ancestors still
+                determine membership. Defaults to all configured divisions.
             reuse_from: Earlier run whose physical grid and all compatible
                 geographic assignments may be reused.
             recompute_division: Reuse only the physical grid from the earlier run.
@@ -239,7 +240,7 @@ class Pipeline:
         self.save_colors_to_neon = (
             saved_identity["save_colors_to_neon"]
             if saved_identity is not None
-            else self._selection_path is None
+            else self._selection_path is None and self.output_parents is None
         )
 
         self.selection = self._load_selection(
@@ -294,6 +295,9 @@ class Pipeline:
         self.reuse_from = reuse
         self.recompute_division = recompute_division
         self.requested_parents = divide
+        # World includes every ancestor result. A local build uses ancestors
+        # to determine membership without packaging their other children.
+        self.output_parents = set(divide) if divide and 0 not in divide else None
 
     def _load_selection(
         self, source_ids: set[str], selection: Path | str | None
@@ -360,7 +364,13 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            write_bytes_atomic(self.out / "input-selection.json", selection_bytes)
+            snapshot = self.out / "input-selection.json"
+            if self.output_parents is None:
+                write_bytes_atomic(snapshot, selection_bytes)
+            else:
+                save_scoped_selection(
+                    snapshot, self.selection, self.output_parents, self.cache_dir
+                )
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 
@@ -430,7 +440,7 @@ class Pipeline:
             timing=self.attempt.timing,
             run_lock=self.attempt.run_lock,
         )
-        return operation.run()
+        return operation.run(self.output_parents)
 
     def encode_map(self, physical: Path, ownership: Path) -> Path:
         """Encode each cell's owner and land or water class as a map code.
@@ -590,10 +600,11 @@ class Pipeline:
                         raise ValueError(
                             "saved build configuration changed during pipeline"
                         )
+                    rows, runs, summary = files.layer(final)
                     final_pins: FinalMapPins = {
-                        "rows": files.pin(final / "rows.u32le"),
-                        "runs": files.pin(final / "runs.u32le"),
-                        "report": files.pin(final / "report.json"),
+                        "rows": rows,
+                        "runs": runs,
+                        "report": summary,
                     }
                     modes_pin = files.pin(modes)
                     if self.save_colors_to_neon:
@@ -668,7 +679,7 @@ def main() -> None:
         action="append",
         metavar="PARENT_ID",
         help=(
-            "divide this parent and its ancestors; repeat to select several parents "
+            "map this parent, using ancestors for membership; repeat for more parents "
             "(default: divide every parent with saved rules)"
         ),
     )

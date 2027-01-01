@@ -11,6 +11,7 @@ from worldatlas.map_build.core.comparison import ComparisonReport, compare
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import LayerReport
 from worldatlas.map_build.inputs.releases import cache_release_reference
+from worldatlas.map_build.inputs.selection import read_saved_build_selection
 from worldatlas.map_build.inputs.selection_types import MapCodeBinding
 from worldatlas.map_build.reports import BuildReport, RunIdentity
 from worldatlas.shared.files import (
@@ -60,7 +61,9 @@ def compare_release(
     )
     summary: LayerReport = read_json(summary_path)
     grid = Grid(**summary["grid"])
-    selection = read_json(run / "input-selection.json")
+    if sum(summary["counts"].values()) != grid.width * grid.height:
+        raise ValueError("release comparison requires a full map")
+    selection = read_saved_build_selection(run / "input-selection.json")
     identity: RunIdentity = read_json(identity_path)
     if (
         hashlib.sha256(compact_json_bytes(selection)).hexdigest()

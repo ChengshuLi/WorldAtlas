@@ -16,6 +16,7 @@ from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
     read_selection,
+    save_scoped_selection,
     validate_map_code_bindings,
 )
 from worldatlas.map_build.test_support import selection
@@ -99,6 +100,48 @@ class BindingTests(unittest.TestCase):
             ValueError, "map code 2 assigns water to Asia, whose physical class is land"
         ):
             validate_map_code_bindings(self.geography)
+
+    def test_shared_features_survive_cache_removal_and_preserve_order(self):
+        self.geography["rules"] = [dict(id="world", parent_id=0), dict(id="area", parent_id=2)]
+        self.geography["rule_features"] = [
+            dict(rule_id=rule, feature_id=key, role="scope_area")
+            for rule, key in (("area", "a"), ("area", "b"), ("world", "b"))
+        ]
+        self.geography["features"] = [
+            dict(id=key, construction_id=key, geometry=dict(type="Point", coordinates=[0, y]))
+            for y, key in enumerate(("b", "a"))
+        ]
+        changed = deepcopy(self.frozen)
+        changed["geography"]["features"][0]["geometry"]["coordinates"][0] = 1
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cache = root / "cache"
+
+            def save(name, data):
+                run = root / name
+                run.mkdir()
+                save_scoped_selection(run / "input-selection.json", data, {2}, cache)
+                return run / "features-0.json"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                a, b = pool.map(lambda name: save(name, self.frozen), ("first", "second"))
+            # A later pass with a local change uses the same upstream file.
+            local = deepcopy(self.frozen)
+            local["geography"]["features"][1]["geometry"]["coordinates"][0] = 2
+            later = save("local", local)
+            other = save("changed", changed)
+            self.assertTrue(a.samefile(b))
+            self.assertTrue(a.samefile(later))
+            self.assertEqual(read_saved_build_selection(later.parent / "input-selection.json"), local)
+            self.assertFalse(a.samefile(other))
+            for path in (cache / "division-features").iterdir():
+                path.unlink()
+            a.unlink()
+            self.assertEqual(read_saved_build_selection(b.parent / "input-selection.json"), self.frozen)
+            self.assertEqual(read_saved_build_selection(other.parent / "input-selection.json"), changed)
+            b.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                read_saved_build_selection(b.parent / "input-selection.json")
 
     def test_saved_values_are_read_without_querying_neon(self):
         with tempfile.TemporaryDirectory() as temp:

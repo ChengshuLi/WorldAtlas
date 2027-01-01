@@ -203,7 +203,14 @@ def write_map_modes(
         water_rgb=list(water),
         unbuilt_land_rgb=list(unbuilt_land),
     )
-    ownership = summarize_ownership_levels(geography, division)
+    counts = read_json(encoded_grid_directory / "report.json")["counts"]
+    # Local previews omit neighbors. Never exchange their palettes with
+    # a global build, even when both used the same parent results.
+    ownership = (
+        summarize_ownership_levels(geography, division)
+        if sum(counts.values()) == grid.width * grid.height
+        else {}
+    )
     saved_colors = (
         {}
         if reuse_from is None
@@ -215,7 +222,7 @@ def write_map_modes(
         grid,
         geography,
         bindings,
-        read_json(encoded_grid_directory / "report.json")["counts"],
+        counts,
         (water, unbuilt_land),
         saved_colors=saved_colors,
     )

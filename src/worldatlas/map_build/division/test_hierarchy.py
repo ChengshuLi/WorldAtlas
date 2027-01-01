@@ -565,6 +565,16 @@ class HierarchyTests(unittest.TestCase):
                 **serial_args,
             ).run()
 
+            # The parent and its descendant overlap. The deeper assignment
+            # wins, and the unrequested ocean stays outside both results.
+            local = HierarchyDivision(
+                geography, grid, physical, root / "local",
+                division_workers=1, compiled_divisions=compiled,
+                reuse=root / "serial", **self.hierarchy_arguments(root / "local"),
+            ).run({201, 101})
+            with open_grid(local["directory"], grid) as result:
+                self.assertEqual(result.row(0)[1].tolist(), [301, 0])
+
             changed = self.hierarchy_arguments(root / "changed")
             changed["physical_inputs"]["landmass.zip"] = "b" * 64
             rebuilt = HierarchyDivision(

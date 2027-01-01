@@ -124,7 +124,7 @@ def encode(
             Yields:
                 (row, ends, codes) with one uint32 array for each run field.
             """
-            for row_index in range(grid.height):
+            for row_index in ownership.stored_rows:
                 try:
                     run_ends, map_codes = _encode_row(
                         *physical.row(row_index),
@@ -140,4 +140,4 @@ def encode(
                     ) from error
                 yield row_index, run_ends, map_codes
 
-        return write_run_rows(directory, grid, rows())
+        return write_run_rows(directory, grid, rows(), trim_empty_rows=True)

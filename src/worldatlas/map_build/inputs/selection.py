@@ -1,6 +1,10 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
+import hashlib
+import json
+from collections import defaultdict
 from collections.abc import Iterable
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import LiteralString, cast
@@ -17,7 +21,12 @@ from worldatlas.map_build.inputs.selection_types import (
     GeographicSelection,
     SourceAsset,
 )
-from worldatlas.shared.files import read_json
+from worldatlas.shared.files import (
+    compact_json_bytes,
+    link_verified_file,
+    read_json,
+    write_bytes_atomic,
+)
 
 HERE = Path(__file__).resolve().parent
 
@@ -216,6 +225,62 @@ def prepare_geography(
     return compiled
 
 
+def save_scoped_selection(
+    path: Path, selection: BuildSelection, parents: set[int], cache: Path
+) -> None:
+    """Store shared geometry once per upstream division across worker passes.
+
+    Args:
+        path: New input-selection.json inside the build directory.
+        selection: Complete frozen selection in original feature order.
+        parents: Divisions being mapped in this run.
+        cache: Shared build input cache.
+    """
+    geography = selection["geography"]
+    upstream = {
+        rule["id"]: rule["parent_id"]
+        for rule in geography["rules"]
+        if rule["parent_id"] not in parents
+    }
+    # A feature shared by several rules only needs one copy. Labels that
+    # occur only in targets are small points and stay with the local records.
+    by_feature: dict[str, int] = {}
+    for link in geography["rule_features"]:
+        if link["rule_id"] in upstream:
+            by_feature.setdefault(link["feature_id"], upstream[link["rule_id"]])
+    groups: dict[int, dict[str, GeographicFeature]] = defaultdict(dict)
+    features: list[str | GeographicFeature] = []
+    for feature in geography["features"]:
+        key = feature["id"]
+        if key in by_feature:
+            groups[by_feature[key]][key] = feature
+            features.append(key)
+        else:
+            features.append(feature)
+
+    directory = cache / "division-features"
+    directory.mkdir(parents=True, exist_ok=True)
+    hashes: list[str] = []
+    for index, group in enumerate(groups.values()):
+        data = compact_json_bytes(group)
+        digest = hashlib.sha256(data).hexdigest()
+        source = directory / digest
+        if not source.exists():
+            # Concurrent workers can publish the same division. Verify
+            # whichever copy won before sharing it with this run.
+            with suppress(FileExistsError):
+                write_bytes_atomic(source, data)
+        link_verified_file(source, path.with_name(f"features-{index}.json"), digest)
+        hashes.append(digest)
+    snapshot = {
+        **selection,
+        "schema": "worldatlas-scoped-selection-v1",
+        "geography": {**geography, "features": features},
+        "feature_files": hashes,
+    }
+    write_bytes_atomic(path, compact_json_bytes(snapshot))
+
+
 def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     """Read a frozen map build selection from disk.
 
@@ -226,9 +291,24 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
         Saved geography, construction records, and raw source catalog entries.
 
     Raises:
-        ValueError: The file has an incompatible schema.
+        ValueError: The schema is incompatible or shared features changed.
+        OSError: A required file is missing or unreadable.
     """
-    saved_selection: BuildSelection = read_json(selection_path)
+    path = Path(selection_path)
+    saved_selection = read_json(path)
+    if saved_selection.get("schema") == "worldatlas-scoped-selection-v1":
+        shared: dict[str, GeographicFeature] = {}
+        for index, digest in enumerate(saved_selection.pop("feature_files")):
+            data = path.with_name(f"features-{index}.json").read_bytes()
+            if hashlib.sha256(data).hexdigest() != digest:
+                raise ValueError(f"feature file {index} hash mismatch")
+            shared.update(json.loads(data))
+        geography = saved_selection["geography"]
+        geography["features"] = [
+            shared[row] if isinstance(row, str) else row
+            for row in geography["features"]
+        ]
+        saved_selection["schema"] = "worldatlas-input-selection-v4"
     if saved_selection.get("schema") != "worldatlas-input-selection-v4":
         raise ValueError(
             "this selection requires its release archive's captured implementation"

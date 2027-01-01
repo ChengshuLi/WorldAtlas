@@ -10,6 +10,10 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 
 [`selection.py`](selection.py) reads the inputs in one read-only, repeatable-read transaction. [`geography.sql`](geography.sql) selects the hierarchy, rules and links. The builder streams feature geometry separately in the same transaction and closes it before downloads or calculation. The current selection format is v4 with geography v2.
 
+Worldwide builds keep a single compact JSON file. Local builds use a scoped snapshot. `input-selection.json` keeps the ordered feature list with IDs in place of shared records. Adjacent `features-N.json` files hold those records grouped by upstream division. Keep them with the selection. [`read_saved_build_selection()`](selection.py) verifies their hashes and restores the full selection in order for replay and review.
+
+Identical groups share disk blocks through hard links to `division-features/` in the input cache. The files are immutable. Removing cache entries or other runs leaves each saved selection intact. Across filesystems the builder copies the data.
+
 | Neon records | What the builder reads |
 | --- | --- |
 | `geographic_entities`, `geographic_levels`, `map_category_bindings` | Parent and child relationships, physical eligibility and the map codes that encode ownership. |

@@ -519,6 +519,28 @@ class EndToEndTests(unittest.TestCase):
                     [102],
                 )
 
+                # A worker needs the ancestor divisions for membership, but
+                # only its own cells should appear in the packaged map.
+                local = root / "local"
+                report_local = Pipeline(
+                    cfg, local, cache_dir=inputs, selection=region_file,
+                    divide=[101], reuse_from=region_run,
+                ).run()
+                self.assertEqual(report_local["color_ownership_sha256"], {})
+                self.assertFalse((local / "division/ownership").exists())
+                self.assertEqual(
+                    read_json(local / "division/report.json")["directory"],
+                    region_parents["101"]["directory"],
+                )
+                expected = read_json(region_run / "final/report.json")["counts"]
+                self.assertEqual(
+                    read_json(local / "final/report.json")["counts"],
+                    {code: expected[code] for code in ("70003", "70004") if code in expected},
+                )
+                self.assertEqual(
+                    Pipeline(cfg, local, cache_dir=inputs, resume=True).run(), report_local
+                )
+
                 # Change a World rule without changing which cells First owns.
                 # Its own division can be reused, but its view must recolor.
                 first_rule = next(rule for rule in geography["rules"]
