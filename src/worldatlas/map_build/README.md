@@ -135,7 +135,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
 | `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
 | `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
-| `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. An unchanged parent can share this file with the earlier run through a hard link. Treat it as immutable. Deleting one link leaves the other intact. |
+| `division/parent-{ID}/definition.json` | Stores the operative rules, geometry, and physical and membership checksums as compact JSON. An unchanged parent can share this file with the earlier run through a hard link. Treat it as immutable. Deleting one link leaves the other intact. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Combined results when the output includes multiple divisions. [Assembly](division/README.md#assemble-the-ownership-grid) |
 | `final/` | The finished map grid, encoded as map codes. |

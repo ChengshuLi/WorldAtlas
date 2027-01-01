@@ -43,7 +43,7 @@ from worldatlas.map_build.execution.runtime import (
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
 from worldatlas.map_build.test_support import selection, write_test_coastline
-from worldatlas.shared.files import sha256_file
+from worldatlas.shared.files import json_bytes, sha256_file
 
 
 def write_test_land(root: Path, physical: np.ndarray) -> None:
@@ -1051,6 +1051,16 @@ class HierarchyTests(unittest.TestCase):
             self.assertEqual(second["directory"], first["directory"])
             definition = "parent-0/definition.json"
             saved = root / "first" / definition
+            self.assertEqual(len(saved.read_bytes().splitlines()), 1)
+            with patch(
+                "worldatlas.map_build.division.hierarchy.compact_json_bytes", json_bytes
+            ):
+                build(root / "published")
+            baseline = root / "published" / definition
+            self.assertGreater(baseline.stat().st_size, saved.stat().st_size)
+            repeated = build(root / "repeat", reuse=root / "published")
+            self.assertTrue(repeated["parents"]["0"]["reused"])
+            self.assertTrue((root / "repeat" / definition).samefile(baseline))
             with patch.object(Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "cross-device")):
                 build(root / "copy", reuse=root / "first")
             copied = root / "copy" / definition

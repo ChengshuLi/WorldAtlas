@@ -47,6 +47,7 @@ from worldatlas.map_build.inputs.selection_types import GeographicSelection
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
+    compact_json_bytes,
     json_bytes,
     link_verified_file,
     read_json,
@@ -445,13 +446,20 @@ def divide_parent(
         compiled=job.compiled,
         files=files,
     )
-    definition_bytes = json_bytes(parent_definition)
+    definition_bytes = compact_json_bytes(parent_definition)
     definition_sha256 = hashlib.sha256(definition_bytes).hexdigest()
     definition_path = job.directory / "definition.json"
-    reuse_parent = (
-        previous_run_receipt is not None
-        and previous_run_receipt["definition_sha256"] == definition_sha256
-    )
+    # The published baseline uses indented JSON. Keep its verified file and
+    # receipt together when only the encoding differs.
+    reuse_parent = False
+    if previous_run_receipt is not None:
+        saved_hash = previous_run_receipt["definition_sha256"]
+        reuse_parent = (
+            saved_hash == definition_sha256
+            or saved_hash == hashlib.sha256(json_bytes(parent_definition)).hexdigest()
+        )
+        if reuse_parent:
+            definition_sha256 = saved_hash
     if definition_path.exists():
         if sha256_file(definition_path) != definition_sha256:
             raise ValueError("parent definition changed on resume")
