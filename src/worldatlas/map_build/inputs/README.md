@@ -10,12 +10,7 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 
 [`selection.py`](selection.py) reads the inputs in one read-only, repeatable-read transaction. [`geography.sql`](geography.sql) selects the hierarchy, rules and links. The builder streams feature geometry separately in the same transaction and closes it before downloads or calculation. The current selection format is v4 with geography v2.
 
-For replay, always pass `--selection` the path to `input-selection.json`. Worldwide builds store the entire selection in that file. For a local build, keep these files together in the run folder.
-
-- `input-selection.json` holds the rules, source records, ordered feature IDs and checksums of the geometry files.
-- `features-<sha256>.json.gz` files hold the corresponding feature records, including point coordinates, boundary lines and polygon outlines. [The reader](selection.py) verifies the checksums and restores the full selection automatically.
-
-A new local build can share any unchanged group of features with a sibling run, including its own division’s geometry. The builder checks the file’s contents before creating a hard link. If no match is available or linking fails, it writes the file locally. Treat these files as immutable. Deleting a run leaves the other frozen selections readable. Disk space is reclaimed when the last link is removed.
+Pass the saved file to `--selection` for replay. A local build stores `input-selection.json.gz` and a worldwide build stores `input-selection.json`. Both contain the complete selection, including the coordinates used by ancestor rules. You can copy this file on its own. The [build configuration and raw inputs](../README.md#use) remain separate. A run that reuses calculated grids still needs the referenced builds for resume.
 
 | Neon records | What the builder reads |
 | --- | --- |

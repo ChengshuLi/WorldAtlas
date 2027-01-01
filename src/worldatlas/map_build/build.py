@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import threading
@@ -42,7 +43,6 @@ from worldatlas.map_build.inputs.selection import (
     prepare_geography,
     read_saved_build_selection,
     read_selection,
-    save_scoped_selection,
 )
 from worldatlas.map_build.inputs.selection_types import BuildSelection, PhysicalClass
 from worldatlas.map_build.physical.build import (
@@ -298,6 +298,9 @@ class Pipeline:
         # World includes every ancestor result. A local build uses ancestors
         # to determine membership without packaging their other children.
         self.output_parents = set(divide) if divide and 0 not in divide else None
+        self.saved_selection = self.out / (
+            "input-selection.json.gz" if self.output_parents else "input-selection.json"
+        )
 
     def _load_selection(
         self, source_ids: set[str], selection: Path | str | None
@@ -315,7 +318,7 @@ class Pipeline:
             ValueError: No database connection is configured for a new selection.
         """
         if self.resume:
-            return read_saved_build_selection(self.out / "input-selection.json")
+            return read_saved_build_selection(self.saved_selection)
         if selection is not None:
             return read_saved_build_selection(selection)
         try:
@@ -364,11 +367,11 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            snapshot = self.out / "input-selection.json"
-            if self.output_parents is None:
-                write_bytes_atomic(snapshot, selection_bytes)
-            else:
-                save_scoped_selection(snapshot, self.selection)
+            if self.output_parents:
+                selection_bytes = gzip.compress(
+                    selection_bytes, compresslevel=1, mtime=0
+                )
+            write_bytes_atomic(self.saved_selection, selection_bytes)
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 
@@ -454,7 +457,7 @@ class Pipeline:
         checkpoints = self.attempt.checkpoints
         files = checkpoints.files
         inputs = [
-            files.pin(self.out / "input-selection.json"),
+            files.pin(self.saved_selection),
             *files.row_streams(physical),
             *files.row_streams(ownership),
         ]
@@ -512,7 +515,7 @@ class Pipeline:
             timing=self.attempt.timing,
             inputs=[
                 *files.layer(final),
-                files.pin(self.out / "input-selection.json"),
+                files.pin(self.saved_selection),
                 files.pin(self.out / "division/report.json"),
                 files.pin(self.saved_config),
             ],

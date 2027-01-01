@@ -16,7 +16,7 @@ from worldatlas.map_build.execution.code_archive import SourceArchive, read_sour
 from worldatlas.map_build.execution.runtime import BuildProducer
 from worldatlas.map_build.inputs.configuration import BuildConfiguration, DisplayColors
 from worldatlas.map_build.inputs.selection import (
-    read_saved_build_selection,
+    read_run_selection,
     validate_map_code_bindings,
 )
 from worldatlas.map_build.inputs.selection_types import (
@@ -119,7 +119,7 @@ def _read_build(
         ),
     )
 
-    selection = read_saved_build_selection(run / "input-selection.json")
+    selection = read_run_selection(run)
     if (
         hashlib.sha256(compact_json_bytes(selection)).hexdigest()
         != identity["input_selection_sha256"]

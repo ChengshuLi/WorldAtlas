@@ -1,5 +1,6 @@
 """Small raw-source → imported records → physical grid → final map fixture."""
 
+import gzip
 import io
 import json
 import os
@@ -22,6 +23,7 @@ from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.map_build import compare as comparison_command
 from worldatlas.map_build.division.hierarchy import read_parent_receipts
+from worldatlas.map_build.inputs.selection import read_run_selection
 from worldatlas.map_build.build import Pipeline, physical_reference
 from worldatlas.map_build.display import modes as display_modes
 from worldatlas.map_build.division import engine
@@ -519,6 +521,9 @@ class EndToEndTests(unittest.TestCase):
                     cfg, local, cache_dir=inputs, selection=region_file,
                     divide=[101], reuse_from=region_run,
                 ).run()
+                snapshot = local / "input-selection.json.gz"
+                self.assertEqual(json.loads(gzip.decompress(snapshot.read_bytes())), region_selection)
+                self.assertEqual(read_run_selection(local), region_selection)
                 self.assertEqual(report_local["color_ownership_sha256"], {})
                 self.assertFalse((local / "division/ownership").exists())
                 self.assertEqual(

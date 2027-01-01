@@ -1,9 +1,7 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
 import gzip
-import hashlib
 import json
-from collections import defaultdict
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,12 +19,7 @@ from worldatlas.map_build.inputs.selection_types import (
     GeographicSelection,
     SourceAsset,
 )
-from worldatlas.shared.files import (
-    compact_json_bytes,
-    read_json,
-    sha256_file,
-    write_bytes_atomic,
-)
+from worldatlas.shared.files import read_json
 
 HERE = Path(__file__).resolve().parent
 
@@ -225,92 +218,41 @@ def prepare_geography(
     return compiled
 
 
-def _save_feature_group(directory: Path, group: dict[str, GeographicFeature]) -> str:
-    """Store one immutable geometry file in the run, sharing identical bytes.
-
-    Args:
-        directory: New build directory.
-        group: Features keyed by ID.
-
-    Returns:
-        Checksum of the compressed file.
-    """
-    data = gzip.compress(compact_json_bytes(group), compresslevel=1, mtime=0)
-    digest = hashlib.sha256(data).hexdigest()
-    path = directory / f"features-{digest}.json.gz"
-    # Sibling passes may reuse the same official baseline independently.
-    # A match is optional. Never depend on the sibling surviving cleanup.
-    for source in directory.parent.glob(f"*/{path.name}"):
-        try:
-            if source.is_file(follow_symlinks=False) and sha256_file(source) == digest:
-                path.hardlink_to(source)
-                return digest
-        except OSError:
-            # A pass may disappear during cleanup or live on another volume.
-            continue
-    write_bytes_atomic(path, data)
-    return digest
-
-
-def save_scoped_selection(path: Path, selection: BuildSelection) -> None:
-    """Share each division's compressed geometry across worker passes.
-
-    Args:
-        path: New input-selection.json inside the build directory.
-        selection: Complete frozen selection in original feature order.
-    """
-    geography = selection["geography"]
-    parents = {rule["id"]: rule["parent_id"] for rule in geography["rules"]}
-    # Keep shared features in the first division that references them. Labels
-    # linked only through targets share a group of their own.
-    by_feature: dict[str, int] = {}
-    for link in geography["rule_features"]:
-        by_feature.setdefault(link["feature_id"], parents[link["rule_id"]])
-    groups: dict[int | None, dict[str, GeographicFeature]] = defaultdict(dict)
-    for feature in geography["features"]:
-        key = feature["id"]
-        groups[by_feature.get(key)][key] = feature
-
-    hashes = [_save_feature_group(path.parent, group) for group in groups.values()]
-    snapshot = {
-        **selection,
-        "schema": "worldatlas-scoped-selection-v1",
-        "geography": {
-            **geography,
-            "features": [f["id"] for f in geography["features"]],
-        },
-        "feature_files": hashes,
-    }
-    write_bytes_atomic(path, compact_json_bytes(snapshot))
-
-
 def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     """Read a frozen map build selection from disk.
 
     Args:
-        selection_path: Path to the selection JSON file.
+        selection_path: Path to the plain or gzip-compressed JSON file.
 
     Returns:
         Saved geography, construction records, and raw source catalog entries.
 
     Raises:
-        ValueError: The schema is incompatible or shared features changed.
-        OSError: A required file is missing or unreadable.
+        ValueError: The file has an incompatible schema.
     """
     path = Path(selection_path)
-    saved_selection = read_json(path)
-    if saved_selection.get("schema") == "worldatlas-scoped-selection-v1":
-        shared: dict[str, GeographicFeature] = {}
-        for digest in saved_selection.pop("feature_files"):
-            data = path.with_name(f"features-{digest}.json.gz").read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError(f"feature file {digest} hash mismatch")
-            shared.update(json.loads(gzip.decompress(data)))
-        geography = saved_selection["geography"]
-        geography["features"] = [shared[row] for row in geography["features"]]
-        saved_selection["schema"] = "worldatlas-input-selection-v4"
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as stream:
+            saved_selection: BuildSelection = json.load(stream)
+    else:
+        saved_selection = read_json(path)
     if saved_selection.get("schema") != "worldatlas-input-selection-v4":
         raise ValueError(
             "this selection requires its release archive's captured implementation"
         )
     return saved_selection
+
+
+def read_run_selection(run: Path) -> BuildSelection:
+    """Read the frozen selection from a build directory.
+
+    Args:
+        run: Directory containing a local or worldwide build.
+
+    Returns:
+        The complete selection used by the build.
+    """
+    compressed = run / "input-selection.json.gz"
+    return read_saved_build_selection(
+        compressed if compressed.is_file() else run / "input-selection.json"
+    )

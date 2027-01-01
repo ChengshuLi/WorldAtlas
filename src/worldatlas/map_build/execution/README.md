@@ -12,7 +12,7 @@ Press Ctrl+C to stop a build. Choose the command based on what you want to prese
 | Continue a standalone physical build | `worldatlas-build-physical PHYSICAL_CONFIG OUTPUT --resume` |
 | Apply edited rules or a new selection | Start a fresh run. Use [`--reuse-from`](../README.md#use) to reuse compatible outputs. |
 
-Keep the original configuration path and contents, output path and input cache. A full build restores its selection and options from `input-selection.json` and `run-identity.json`. When resuming, omit the [options that would override them](../README.md#use). A standalone physical build needs `run-request.json`. If setup stopped before saving these inputs, start in a new output directory. Use the original code for older checkpoint formats.
+Keep the original configuration path and contents, output path and input cache. A map build restores its [frozen selection](../inputs/README.md#how-it-works) and the options in `run-identity.json`. When resuming, omit the [options that would override them](../README.md#use). A standalone physical build needs `run-request.json`. If setup stopped before saving these inputs, start in a new output directory. Use the original code for older checkpoint formats.
 
 Before reusing checkpoints, setup checks the [computational runtime](../../shared/README.md#runtime-identity) recorded in each contributing attempt’s `producer.json`. If it differs, restore the original environment or start a new run.
 
