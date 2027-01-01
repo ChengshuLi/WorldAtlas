@@ -135,7 +135,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
 | `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
 | `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
-| `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. |
+| `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. An unchanged parent can share this file with the earlier run through a hard link. Treat it as immutable. Deleting one link leaves the other intact. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Ownership assembled after all selected subdivisions. A World-only build uses World’s result directly. |
 | `final/` | The finished map grid, encoded as map codes. |
@@ -150,7 +150,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 
 For a [division handoff](../../../docs/geography.md#report-and-hand-off-the-division), read the checksums from the completed run.
 
-- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the selection. Hashing the indented `input-selection.json` file directly gives a different result.
+- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the selection. New builds save those same bytes in `input-selection.json`. Older snapshots may be indented.
 - **Map.** `report.json` stores the two stream checksums in `final.rows.sha256` and `final.runs.sha256`. Each covers the original uncompressed bytes. The [release viewer](../../../web/viewer/README.md#how-it-works) also shows a combined hash.
 
 ## GDAL and release replays

@@ -257,8 +257,6 @@ class Pipeline:
             if self.reuse_from is not None
             else None
         )
-        self._prepare_run_identity()
-
         self._save_or_check_run_inputs(saved_identity, config_bytes)
 
     def _prepare_output(self) -> None:
@@ -327,23 +325,6 @@ class Pipeline:
                 parents=self.requested_parents,
             )
 
-    def _prepare_run_identity(self) -> None:
-        """Record the inputs and options that must match when resuming."""
-        self.identity: RunIdentity = {
-            "schema": RUN_IDENTITY_SCHEMA,
-            "request": self.config_pin,
-            "output": str(self.out),
-            "divide": self.requested_parents,
-            "reuse_from": str(self.reuse_from) if self.reuse_from is not None else None,
-            "recompute_division": self.recompute_division,
-            "save_colors_to_neon": self.save_colors_to_neon,
-            "input_selection_sha256": hashlib.sha256(
-                compact_json_bytes(self.selection)
-            ).hexdigest(),
-        }
-        if self.physical_reuse is not None:
-            self.identity["physical_reuse"] = self.physical_reuse
-
     def _save_or_check_run_inputs(
         self, saved_identity: RunIdentity | None, config_bytes: bytes
     ) -> None:
@@ -356,6 +337,20 @@ class Pipeline:
         Raises:
             ValueError: Saved settings or run identity changed.
         """
+        selection_bytes = compact_json_bytes(self.selection)
+        self.identity: RunIdentity = {
+            "schema": RUN_IDENTITY_SCHEMA,
+            "request": self.config_pin,
+            "output": str(self.out),
+            "divide": self.requested_parents,
+            "reuse_from": str(self.reuse_from) if self.reuse_from is not None else None,
+            "recompute_division": self.recompute_division,
+            "save_colors_to_neon": self.save_colors_to_neon,
+            "input_selection_sha256": hashlib.sha256(selection_bytes).hexdigest(),
+        }
+        if self.physical_reuse is not None:
+            self.identity["physical_reuse"] = self.physical_reuse
+
         self.saved_config = self.out / "build-config.json"
         if saved_identity is not None:
             if saved_identity != self.identity:
@@ -365,7 +360,7 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            write_json(self.out / "input-selection.json", self.selection)
+            write_bytes_atomic(self.out / "input-selection.json", selection_bytes)
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 

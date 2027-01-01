@@ -1,5 +1,6 @@
 """Divide parents by hierarchy level and reuse verified outputs."""
 
+import errno
 import hashlib
 import shutil
 import threading
@@ -49,6 +50,7 @@ from worldatlas.shared.files import (
     JSONValue,
     json_bytes,
     read_json,
+    sha256_file,
     write_bytes_atomic,
     write_json,
 )
@@ -76,17 +78,17 @@ class DivisionReport(TypedDict):
     parents: dict[str, ParentDivisionReceipt]
 
 
-def read_parent_receipts(directory: Path) -> dict[str, ParentDivisionReceipt]:
-    """Load one receipt per parent listed in the division report.
+def parent_directories(directory: Path) -> dict[str, Path]:
+    """Locate the parents listed in the completed division report.
 
     Args:
         directory: Completed division directory.
 
     Returns:
-        Parent IDs as strings mapped to their individual receipts.
+        Parent IDs as strings mapped to their division directories.
     """
     return {
-        str(parent_id): read_json(directory / f"parent-{parent_id}" / "result.json")
+        str(parent_id): directory / f"parent-{parent_id}"
         for parent_id in read_json(directory / "report.json")["parents"]
     }
 
@@ -321,7 +323,7 @@ class ParentJob:
     physical_inputs: dict[str, str]
     directory: Path
     ancestor_receipt: ParentDivisionReceipt | None
-    previous_run_receipt: ParentDivisionReceipt | None
+    previous_directory: Path | None
 
 
 def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
@@ -419,7 +421,10 @@ def divide_parent(
     current_receipt: ParentDivisionReceipt | None = (
         read_json(parent_receipt_path) if parent_receipt_path.exists() else None
     )
-    previous_run_receipt = job.previous_run_receipt
+    previous = job.previous_directory
+    previous_run_receipt: ParentDivisionReceipt | None = (
+        read_json(previous / "result.json") if previous is not None else None
+    )
     membership = None
     if job.ancestor_receipt is not None:
         saved_receipt = current_receipt or previous_run_receipt
@@ -442,9 +447,26 @@ def divide_parent(
     definition_bytes = json_bytes(parent_definition)
     definition_sha256 = hashlib.sha256(definition_bytes).hexdigest()
     definition_path = job.directory / "definition.json"
+    reuse_parent = (
+        previous_run_receipt is not None
+        and previous_run_receipt["definition_sha256"] == definition_sha256
+    )
     if definition_path.exists():
-        if files.pin(definition_path)["sha256"] != definition_sha256:
+        if sha256_file(definition_path) != definition_sha256:
             raise ValueError("parent definition changed on resume")
+    elif reuse_parent:
+        # The definition is immutable. Each run keeps its own directory entry.
+        assert previous is not None
+        source = previous / "definition.json"
+        # Concurrent links change the inode timestamp without changing its bytes.
+        if sha256_file(source) != definition_sha256:
+            raise ValueError(f"parent definition hash mismatch: {source}")
+        try:
+            definition_path.hardlink_to(source)
+        except OSError as error:
+            if error.errno not in (errno.EXDEV, errno.EMLINK):
+                raise
+            write_bytes_atomic(definition_path, definition_bytes)
     else:
         write_bytes_atomic(definition_path, definition_bytes)
     # Keep the original reuse status when resuming this build.
@@ -456,10 +478,8 @@ def divide_parent(
 
     # Reuse the whole parent division when its shared inputs and every rule
     # match. The saved grid already assigns this parent's cells to its children.
-    if (
-        previous_run_receipt is not None
-        and previous_run_receipt["definition_sha256"] == definition_sha256
-    ):
+    if reuse_parent:
+        assert previous_run_receipt is not None
         files.verify(previous_run_receipt["outputs"])
         parent_receipt = previous_run_receipt.copy()
         parent_receipt["reused"] = True
@@ -604,9 +624,7 @@ class HierarchyDivision:
         self.timing = timing
         self.run_lock = run_lock
         self.compiled_divisions = compiled_divisions
-        self.previous_run_parent_receipts: dict[str, ParentDivisionReceipt] = (
-            {} if reuse is None else read_parent_receipts(Path(reuse))
-        )
+        self.previous_parents = {} if reuse is None else parent_directories(Path(reuse))
         self._physical_shore_geometry = None
         self._physical_shore_lock = threading.Lock()
 
@@ -756,9 +774,7 @@ class HierarchyDivision:
                         ancestor_receipt=None
                         if ancestor_id is None
                         else parent_receipts[str(ancestor_id)],
-                        previous_run_receipt=self.previous_run_parent_receipts.get(
-                            str(parent_id)
-                        ),
+                        previous_directory=self.previous_parents.get(str(parent_id)),
                     )
                 )
             if self.division_workers == 1 or len(jobs) == 1:

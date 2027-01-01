@@ -3,6 +3,7 @@
 from contextlib import closing
 from itertools import product
 from pathlib import Path
+import errno
 import tempfile
 import threading
 from types import SimpleNamespace
@@ -859,6 +860,9 @@ class HierarchyTests(unittest.TestCase):
             changed = changed_build.run()
             self.assertFalse(changed["parents"]["0"]["reused"])
             self.assertTrue(changed["parents"]["101"]["reused"])
+            for ident, shared in ((0, False), (101, True)):
+                name = f"parent-{ident}/definition.json"
+                self.assertEqual((root / "changed" / name).samefile(root / "division" / name), shared)
             self.assertEqual(
                 changed["parents"]["101"]["membership"],
                 result["parents"]["101"]["membership"],
@@ -1035,6 +1039,19 @@ class HierarchyTests(unittest.TestCase):
             second = build(root / "second", reuse=root / "first")
             self.assertTrue(second["parents"]["0"]["reused"])
             self.assertEqual(second["directory"], first["directory"])
+            definition = "parent-0/definition.json"
+            saved = root / "first" / definition
+            with patch.object(Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "cross-device")):
+                build(root / "copy", reuse=root / "first")
+            copied = root / "copy" / definition
+            self.assertFalse(copied.samefile(saved))
+            self.assertEqual(copied.read_bytes(), saved.read_bytes())
+            with patch.object(Path, "hardlink_to", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    build(root / "denied", reuse=root / "first")
+            copied.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "hash mismatch"):
+                build(root / "damaged", reuse=root / "copy")
 
     def test_assembly_keeps_siblings_and_applies_three_levels(self):
         grid = Grid(720, 360, 0.5)

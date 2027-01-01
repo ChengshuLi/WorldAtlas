@@ -441,7 +441,9 @@ class Fixture(unittest.TestCase):
             )
             with open_prepared_pipeline(runner):
                 original = runner.identity["input_selection_sha256"]
-                self.assertEqual(read_json(runner.out / "input-selection.json"), selected)
+                snapshot = runner.out / "input-selection.json"
+                self.assertEqual(read_json(snapshot), selected)
+                self.assertEqual(sha256_file(snapshot), original)
             resumed = pipeline.Pipeline(
                 config,
                 runner.out,
