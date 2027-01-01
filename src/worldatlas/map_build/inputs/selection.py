@@ -1,12 +1,10 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
-import errno
 import gzip
 import hashlib
 import json
 from collections import defaultdict
 from collections.abc import Iterable
-from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import LiteralString, cast
@@ -227,45 +225,39 @@ def prepare_geography(
     return compiled
 
 
-def _save_feature_group(
-    directory: Path, path: Path, group: dict[str, GeographicFeature]
-) -> str:
-    """Save one division's immutable features under a shared and a local name.
+def _save_feature_group(directory: Path, group: dict[str, GeographicFeature]) -> str:
+    """Store one immutable geometry file in the run, sharing identical bytes.
 
     Args:
-        directory: Shared feature cache.
-        path: New file in this build.
+        directory: New build directory.
         group: Features keyed by ID.
 
     Returns:
-        Checksum of the saved bytes.
+        Checksum of the compressed file.
     """
     data = gzip.compress(compact_json_bytes(group), compresslevel=1, mtime=0)
     digest = hashlib.sha256(data).hexdigest()
-    source = directory / digest
-    if not source.exists():
-        # Two workers can publish identical inputs concurrently.
-        with suppress(FileExistsError):
-            write_bytes_atomic(source, data)
-    try:
-        path.hardlink_to(source)
-    except OSError as error:
-        if error.errno not in (errno.EXDEV, errno.EMLINK):
-            raise
-        write_bytes_atomic(path, data)
-    else:
-        if sha256_file(path) != digest:
-            raise ValueError(f"shared feature hash mismatch: {source}")
+    path = directory / f"features-{digest}.json.gz"
+    # Sibling passes may reuse the same official baseline independently.
+    # A match is optional. Never depend on the sibling surviving cleanup.
+    for source in directory.parent.glob(f"*/{path.name}"):
+        try:
+            if source.is_file(follow_symlinks=False) and sha256_file(source) == digest:
+                path.hardlink_to(source)
+                return digest
+        except OSError:
+            # A pass may disappear during cleanup or live on another volume.
+            continue
+    write_bytes_atomic(path, data)
     return digest
 
 
-def save_scoped_selection(path: Path, selection: BuildSelection, cache: Path) -> None:
+def save_scoped_selection(path: Path, selection: BuildSelection) -> None:
     """Share each division's compressed geometry across worker passes.
 
     Args:
         path: New input-selection.json inside the build directory.
         selection: Complete frozen selection in original feature order.
-        cache: Shared build input cache.
     """
     geography = selection["geography"]
     parents = {rule["id"]: rule["parent_id"] for rule in geography["rules"]}
@@ -279,14 +271,7 @@ def save_scoped_selection(path: Path, selection: BuildSelection, cache: Path) ->
         key = feature["id"]
         groups[by_feature.get(key)][key] = feature
 
-    directory = cache / "division-features"
-    directory.mkdir(parents=True, exist_ok=True)
-    hashes = [
-        _save_feature_group(
-            directory, path.with_name(f"features-{index}.json.gz"), group
-        )
-        for index, group in enumerate(groups.values())
-    ]
+    hashes = [_save_feature_group(path.parent, group) for group in groups.values()]
     snapshot = {
         **selection,
         "schema": "worldatlas-scoped-selection-v1",
@@ -316,10 +301,10 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     saved_selection = read_json(path)
     if saved_selection.get("schema") == "worldatlas-scoped-selection-v1":
         shared: dict[str, GeographicFeature] = {}
-        for index, digest in enumerate(saved_selection.pop("feature_files")):
-            data = path.with_name(f"features-{index}.json.gz").read_bytes()
+        for digest in saved_selection.pop("feature_files"):
+            data = path.with_name(f"features-{digest}.json.gz").read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError(f"feature file {index} hash mismatch")
+                raise ValueError(f"feature file {digest} hash mismatch")
             shared.update(json.loads(gzip.decompress(data)))
         geography = saved_selection["geography"]
         geography["features"] = [shared[row] for row in geography["features"]]

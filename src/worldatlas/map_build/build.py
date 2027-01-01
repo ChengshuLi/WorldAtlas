@@ -368,7 +368,7 @@ class Pipeline:
             if self.output_parents is None:
                 write_bytes_atomic(snapshot, selection_bytes)
             else:
-                save_scoped_selection(snapshot, self.selection, self.cache_dir)
+                save_scoped_selection(snapshot, self.selection)
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 

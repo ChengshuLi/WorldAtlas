@@ -1,6 +1,6 @@
 # Frozen build inputs
 
-The builder saves `input-selection.json` before calculating the map. It records the geography and file identities used by that run. [Execution records](../execution/README.md#code-snapshots) capture the code and runtime separately.
+Before calculating the map, the builder saves the geography and source file identities used by that run. [Execution records](../execution/README.md#code-snapshots) capture the code and runtime separately.
 
 ## Use
 
@@ -10,9 +10,12 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 
 [`selection.py`](selection.py) reads the inputs in one read-only, repeatable-read transaction. [`geography.sql`](geography.sql) selects the hierarchy, rules and links. The builder streams feature geometry separately in the same transaction and closes it before downloads or calculation. The current selection format is v4 with geography v2.
 
-Worldwide builds keep a single compact JSON file. Local builds use a scoped snapshot. `input-selection.json` keeps the ordered feature list with IDs in place of shared records. Adjacent `features-N.json.gz` files hold those records grouped by division. Keep them with the selection. [`read_saved_build_selection()`](selection.py) verifies their hashes and restores the full selection in order for replay and review.
+For replay, always pass `--selection` the path to `input-selection.json`. Worldwide builds store the entire selection in that file. For a local build, keep these files together in the run folder.
 
-Identical groups share disk blocks through hard links to `division-features/` in the input cache. The files are immutable. Removing cache entries or other runs leaves each saved selection intact. Clear this cache when retiring worker passes to reclaim unreferenced groups. Across filesystems the builder copies the data.
+- `input-selection.json` holds the rules, source records, ordered feature IDs and checksums of the geometry files.
+- `features-<sha256>.json.gz` files hold the corresponding feature records, including point coordinates, boundary lines and polygon outlines. [The reader](selection.py) verifies the checksums and restores the full selection automatically.
+
+A new local build can share any unchanged group of features with a sibling run, including its own division’s geometry. The builder checks the file’s contents before creating a hard link. If no match is available or linking fails, it writes the file locally. Treat these files as immutable. Deleting a run leaves the other frozen selections readable. Disk space is reclaimed when the last link is removed.
 
 | Neon records | What the builder reads |
 | --- | --- |

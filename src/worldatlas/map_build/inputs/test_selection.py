@@ -3,6 +3,7 @@
 import errno
 import json
 import os
+import shutil
 import tempfile
 import threading
 import unittest
@@ -103,61 +104,71 @@ class BindingTests(unittest.TestCase):
         ):
             validate_map_code_bindings(self.geography)
 
-    def test_shared_features_survive_cache_removal_and_preserve_order(self):
-        self.geography["rules"] = [dict(id="world", parent_id=0), dict(id="area", parent_id=2)]
+    def test_shared_features_survive_pass_removal_and_preserve_order(self):
+        self.geography["rules"] = [
+            dict(id="world", parent_id=0),
+            dict(id="area", parent_id=2),
+        ]
         self.geography["rule_features"] = [
             dict(rule_id=rule, feature_id=key, role="scope_area")
             for rule, key in (("world", "b"), ("area", "a"), ("area", "b"))
         ]
         self.geography["features"] = [
-            dict(id=key, construction_id=key, geometry=dict(type="Point", coordinates=[0, y]))
+            dict(
+                id=key,
+                construction_id=key,
+                geometry=dict(type="Point", coordinates=[0, y]),
+            )
             for y, key in enumerate(("b", "a", "label"))
         ]
         changed = deepcopy(self.frozen)
         changed["geography"]["features"][0]["geometry"]["coordinates"][0] = 1
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            cache = root / "cache"
 
             def save(name, data):
                 run = root / name
                 run.mkdir()
-                save_scoped_selection(run / "input-selection.json", data, cache)
-                return run / "features-0.json.gz"
+                path = run / "input-selection.json"
+                save_scoped_selection(path, data)
+                self.assertEqual(read_saved_build_selection(path), data)
+                return [
+                    run / f"features-{h}.json.gz"
+                    for h in json.loads(path.read_text())["feature_files"]
+                ]
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                a, b = pool.map(lambda name: save(name, self.frozen), ("first", "second"))
-            # A later pass with a local change uses the same upstream file.
+            a = save("first", self.frozen)
+            b = save("second", self.frozen)
+            self.assertTrue(all(x.samefile(y) for x, y in zip(a, b, strict=True)))
             local = deepcopy(self.frozen)
             local["geography"]["features"][1]["geometry"]["coordinates"][0] = 2
             later = save("local", local)
+            self.assertTrue(a[0].samefile(later[0]))
+            self.assertFalse(a[1].samefile(later[1]))
+            self.assertTrue(a[2].samefile(later[2]))
             other = save("changed", changed)
-            self.assertTrue(a.samefile(b))
-            self.assertTrue(a.samefile(later))
-            local_file = a.with_name("features-1.json.gz")
-            self.assertTrue(local_file.samefile(b.with_name(local_file.name)))
-            self.assertFalse(local_file.samefile(later.with_name(local_file.name)))
-            self.assertEqual(read_saved_build_selection(later.parent / "input-selection.json"), local)
-            self.assertFalse(a.samefile(other))
-            with patch.object(Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "cross-device")):
+            self.assertFalse(a[0].samefile(other[0]))
+            self.assertTrue(a[1].samefile(other[1]))
+            with patch.object(
+                Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "cross-device")
+            ):
                 copied = save("copy", self.frozen)
-            self.assertFalse(copied.samefile(a))
-            self.assertEqual(copied.read_bytes(), a.read_bytes())
-            with patch.object(Path, "hardlink_to", side_effect=PermissionError):
-                with self.assertRaises(PermissionError):
-                    save("denied", self.frozen)
-            for path in (cache / "division-features").iterdir():
-                path.unlink()
-            a.unlink()
-            self.assertEqual(read_saved_build_selection(b.parent / "input-selection.json"), self.frozen)
-            self.assertEqual(read_saved_build_selection(other.parent / "input-selection.json"), changed)
-            corrupt = save("corrupt", self.frozen)
-            corrupt.write_text("{}")
-            with self.assertRaisesRegex(ValueError, "shared feature hash mismatch"):
-                save("reject", self.frozen)
-            b.write_text("{}")
+            self.assertFalse(copied[0].samefile(a[0]))
+            shutil.rmtree(root / "first")
+            self.assertEqual(
+                read_saved_build_selection(root / "second/input-selection.json"),
+                self.frozen,
+            )
+            self.assertEqual(
+                read_saved_build_selection(root / "local/input-selection.json"), local
+            )
+            shutil.rmtree(root / "copy")
+            b[0].write_text("{}")
             with self.assertRaisesRegex(ValueError, "hash mismatch"):
-                read_saved_build_selection(b.parent / "input-selection.json")
+                read_saved_build_selection(root / "second/input-selection.json")
+            # A corrupt sibling must not poison the next independent build.
+            clean = save("clean", self.frozen)
+            self.assertFalse(clean[0].samefile(b[0]))
 
     def test_saved_values_are_read_without_querying_neon(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -62,7 +62,7 @@ For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "o
 
 #### Geographic assignments
 
-The builder freezes [the selected Neon records](inputs/README.md#how-it-works) in `input-selection.json`. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
+The builder saves [the selected Neon records](inputs/README.md#how-it-works) in the run folder. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
 
 #### Concurrency
 
@@ -125,7 +125,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | File or directory | Purpose |
 | --- | --- |
 | `build-config.json` | Keeps the exact input configuration bytes. Release staging verifies this copy using the original request checksum. |
-| `input-selection.json` and any `features-N.json.gz` files | Preserve the [frozen selection](inputs/README.md#how-it-works) for resume and replay. |
+| `input-selection.json` and any `features-<sha256>.json.gz` files | Preserve the [frozen selection](inputs/README.md#how-it-works) for resume and replay. |
 | `run-identity.json` | Records the options and input checksums required to resume the same run. |
 | `physical-build-config.json` | Lets the standalone physical command read the grid, coastline settings, and inland-water settings and file pins from one file. |
 | `physical/` | When built here, contains the masks, `components/` and the combined grid under `physical/physical/`. For a reused grid, follow `physical_directory` in the run report. |
