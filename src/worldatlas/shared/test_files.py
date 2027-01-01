@@ -1,12 +1,21 @@
 """Check that atomic writes preserve completed files and handle failed publication."""
 
+import hashlib
 import os
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from worldatlas.shared.files import write_bytes_atomic
+from worldatlas.shared.files import sha256_json, write_bytes_atomic
+
+
+class JsonDigestTests(unittest.TestCase):
+    def test_digest_preserves_the_compact_json_format(self):
+        data = '{"a":"Québec","b":[1,2]}\n'.encode()
+        self.assertEqual(
+            sha256_json({"b": [1, 2], "a": "Québec"}), hashlib.sha256(data).hexdigest()
+        )
 
 
 class AtomicWriteTests(unittest.TestCase):

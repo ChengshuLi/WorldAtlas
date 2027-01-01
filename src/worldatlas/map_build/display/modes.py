@@ -1,6 +1,5 @@
 """Build per-level legends and color lookups over a single encoded map grid."""
 
-import hashlib
 from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -23,7 +22,7 @@ from worldatlas.map_build.inputs.selection_types import (
     MapCodeBinding,
 )
 from worldatlas.map_build.reports import BuildReport, ColoringPolicy
-from worldatlas.shared.files import compact_json_bytes, read_json, write_json
+from worldatlas.shared.files import read_json, sha256_json, write_json
 
 # Bump when the palette generator, neighbor search, or color selection changes.
 COLORING_POLICY_VERSION = 1
@@ -106,9 +105,7 @@ def summarize_ownership_levels(
             # Reused layers retain their original output paths and checksums.
             receipt_inputs.append((parent_id, sorted(child_ids), receipt["outputs"]))
             all_reused = all_reused and receipt["reused"]
-        checksum = hashlib.sha256(
-            compact_json_bytes((level, parent_checksum, receipt_inputs))
-        ).hexdigest()
+        checksum = sha256_json((level, parent_checksum, receipt_inputs))
         summaries[level] = checksum, all_reused
 
     return {level: summaries[level] for level in children_by_level}

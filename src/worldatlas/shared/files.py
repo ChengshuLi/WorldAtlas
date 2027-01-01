@@ -172,6 +172,18 @@ def compact_json_bytes(value: JSONValue) -> bytes:
     return (text + "\n").encode("utf-8")
 
 
+def sha256_json(value: JSONValue) -> Sha256Digest:
+    """Hash one value using the compact, sorted JSON representation.
+
+    Args:
+        value: JSON-compatible value to encode.
+
+    Returns:
+        SHA-256 of the exact bytes produced by compact_json_bytes.
+    """
+    return hashlib.sha256(compact_json_bytes(value)).hexdigest()
+
+
 def sync_directory(path: Path | str) -> None:
     """Flush directory entry changes to disk.
 

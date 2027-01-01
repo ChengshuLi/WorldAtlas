@@ -47,9 +47,9 @@ from worldatlas.map_build.inputs.selection_types import GeographicSelection
 from worldatlas.shared.files import (
     FilePin,
     JSONValue,
-    compact_json_bytes,
     json_bytes,
     read_json,
+    sha256_json,
     write_bytes_atomic,
     write_json,
 )
@@ -139,7 +139,7 @@ def parent_division_reuse_inputs(
     )
     parent_definition = ParentDivisionDefinition(
         **shared_reuse_inputs,
-        rules_sha256=hashlib.sha256(compact_json_bytes(compiled.rules)).hexdigest(),
+        rules_sha256=sha256_json(compiled.rules),
     )
     return shared_reuse_inputs, parent_definition
 

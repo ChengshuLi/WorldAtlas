@@ -1,7 +1,6 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
 import gzip
-import hashlib
 import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -20,7 +19,7 @@ from worldatlas.map_build.inputs.selection_types import (
     GeographicSelection,
     SourceAsset,
 )
-from worldatlas.shared.files import compact_json_bytes, read_json
+from worldatlas.shared.files import read_json, sha256_json
 
 HERE = Path(__file__).resolve().parent
 
@@ -261,6 +260,6 @@ def read_run_selection(run: Path, expected_sha256: str) -> BuildSelection:
     selection = read_saved_build_selection(
         compressed if compressed.is_file() else run / "input-selection.json"
     )
-    if hashlib.sha256(compact_json_bytes(selection)).hexdigest() != expected_sha256:
+    if sha256_json(selection) != expected_sha256:
         raise ValueError("the saved geographic selection changed after the build")
     return selection
