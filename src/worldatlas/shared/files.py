@@ -1,6 +1,5 @@
 """Read, verify, and publish local files."""
 
-import errno
 import hashlib
 import json
 import os
@@ -187,30 +186,6 @@ def sync_directory(path: Path | str) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
-
-
-def link_verified_file(source: Path, path: Path, digest: str) -> None:
-    """Keep an independent name for an immutable file, copying across volumes.
-
-    Args:
-        source: Existing immutable file.
-        path: New path inside this run.
-        digest: Expected SHA-256 of the contents.
-
-    Raises:
-        ValueError: The file does not contain the expected bytes.
-        OSError: The destination exists or cannot be written.
-    """
-    # Other runs may link the same file concurrently, changing the inode
-    # timestamp without changing the data.
-    if sha256_file(source) != digest:
-        raise ValueError(f"file hash mismatch: {source}")
-    try:
-        path.hardlink_to(source)
-    except OSError as error:
-        if error.errno not in (errno.EXDEV, errno.EMLINK):
-            raise
-        write_bytes_atomic(path, source.read_bytes())
 
 
 def write_bytes_atomic(path: Path | str, data: bytes) -> Path:

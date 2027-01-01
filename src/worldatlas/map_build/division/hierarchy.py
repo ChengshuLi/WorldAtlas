@@ -49,9 +49,7 @@ from worldatlas.shared.files import (
     JSONValue,
     compact_json_bytes,
     json_bytes,
-    link_verified_file,
     read_json,
-    sha256_file,
     write_bytes_atomic,
     write_json,
 )
@@ -79,17 +77,17 @@ class DivisionReport(TypedDict):
     parents: dict[str, ParentDivisionReceipt]
 
 
-def parent_directories(directory: Path) -> dict[str, Path]:
-    """Locate the parents listed in the completed division report.
+def read_parent_receipts(directory: Path) -> dict[str, ParentDivisionReceipt]:
+    """Load one receipt per parent listed in the division report.
 
     Args:
         directory: Completed division directory.
 
     Returns:
-        Parent IDs as strings mapped to their division directories.
+        Parent IDs as strings mapped to their individual receipts.
     """
     return {
-        str(parent_id): directory / f"parent-{parent_id}"
+        str(parent_id): read_json(directory / f"parent-{parent_id}" / "result.json")
         for parent_id in read_json(directory / "report.json")["parents"]
     }
 
@@ -116,7 +114,7 @@ def parent_division_reuse_inputs(
 
     Returns:
         Two dictionaries. The first has the inputs shared by every rule group.
-        The second adds the compiled rules for whole-division reuse.
+        The second adds their compiled rule checksum for whole-division reuse.
     """
     children = [
         DivisionChild(id=child_id, physical_class=child["physical_class"])
@@ -141,7 +139,7 @@ def parent_division_reuse_inputs(
     )
     parent_definition = ParentDivisionDefinition(
         **shared_reuse_inputs,
-        rules=compiled.rules,
+        rules_sha256=hashlib.sha256(compact_json_bytes(compiled.rules)).hexdigest(),
     )
     return shared_reuse_inputs, parent_definition
 
@@ -325,7 +323,7 @@ class ParentJob:
     physical_inputs: dict[str, str]
     directory: Path
     ancestor_receipt: ParentDivisionReceipt | None
-    previous_directory: Path | None
+    previous_run_receipt: ParentDivisionReceipt | None
 
 
 def read_physical_shores(physical: Path, grid: Grid) -> ShoreGeometry:
@@ -423,10 +421,7 @@ def divide_parent(
     current_receipt: ParentDivisionReceipt | None = (
         read_json(parent_receipt_path) if parent_receipt_path.exists() else None
     )
-    previous = job.previous_directory
-    previous_run_receipt: ParentDivisionReceipt | None = (
-        read_json(previous / "result.json") if previous is not None else None
-    )
+    previous_run_receipt = job.previous_run_receipt
     membership = None
     if job.ancestor_receipt is not None:
         saved_receipt = current_receipt or previous_run_receipt
@@ -446,29 +441,12 @@ def divide_parent(
         compiled=job.compiled,
         files=files,
     )
-    definition_bytes = compact_json_bytes(parent_definition)
+    definition_bytes = json_bytes(parent_definition)
     definition_sha256 = hashlib.sha256(definition_bytes).hexdigest()
     definition_path = job.directory / "definition.json"
-    # The published baseline uses indented JSON. Keep its verified file and
-    # receipt together when only the encoding differs.
-    reuse_parent = False
-    if previous_run_receipt is not None:
-        saved_hash = previous_run_receipt["definition_sha256"]
-        reuse_parent = (
-            saved_hash == definition_sha256
-            or saved_hash == hashlib.sha256(json_bytes(parent_definition)).hexdigest()
-        )
-        if reuse_parent:
-            definition_sha256 = saved_hash
     if definition_path.exists():
-        if sha256_file(definition_path) != definition_sha256:
+        if files.pin(definition_path)["sha256"] != definition_sha256:
             raise ValueError("parent definition changed on resume")
-    elif reuse_parent:
-        # The definition is immutable. Each run keeps its own directory entry.
-        assert previous is not None
-        link_verified_file(
-            previous / "definition.json", definition_path, definition_sha256
-        )
     else:
         write_bytes_atomic(definition_path, definition_bytes)
     # Keep the original reuse status when resuming this build.
@@ -480,8 +458,10 @@ def divide_parent(
 
     # Reuse the whole parent division when its shared inputs and every rule
     # match. The saved grid already assigns this parent's cells to its children.
-    if reuse_parent:
-        assert previous_run_receipt is not None
+    if (
+        previous_run_receipt is not None
+        and previous_run_receipt["definition_sha256"] == definition_sha256
+    ):
         files.verify(previous_run_receipt["outputs"])
         parent_receipt = previous_run_receipt.copy()
         parent_receipt["reused"] = True
@@ -626,7 +606,9 @@ class HierarchyDivision:
         self.timing = timing
         self.run_lock = run_lock
         self.compiled_divisions = compiled_divisions
-        self.previous_parents = {} if reuse is None else parent_directories(Path(reuse))
+        self.previous_run_parent_receipts: dict[str, ParentDivisionReceipt] = (
+            {} if reuse is None else read_parent_receipts(Path(reuse))
+        )
         self._physical_shore_geometry = None
         self._physical_shore_lock = threading.Lock()
 
@@ -781,7 +763,9 @@ class HierarchyDivision:
                         ancestor_receipt=None
                         if ancestor_id is None
                         else parent_receipts[str(ancestor_id)],
-                        previous_directory=self.previous_parents.get(str(parent_id)),
+                        previous_run_receipt=self.previous_run_parent_receipts.get(
+                            str(parent_id)
+                        ),
                     )
                 )
             if self.division_workers == 1 or len(jobs) == 1:

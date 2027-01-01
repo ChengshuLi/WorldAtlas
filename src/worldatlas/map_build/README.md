@@ -125,7 +125,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | File or directory | Purpose |
 | --- | --- |
 | `build-config.json` | Keeps the exact input configuration bytes. Release staging verifies this copy using the original request checksum. |
-| `input-selection.json` and any `features-N.json` files | Preserve the [frozen selection](inputs/README.md#how-it-works) for resume and replay. |
+| `input-selection.json` and any `features-N.json.gz` files | Preserve the [frozen selection](inputs/README.md#how-it-works) for resume and replay. |
 | `run-identity.json` | Records the options and input checksums required to resume the same run. |
 | `physical-build-config.json` | Lets the standalone physical command read the grid, coastline settings, and inland-water settings and file pins from one file. |
 | `physical/` | When built here, contains the masks, `components/` and the combined grid under `physical/physical/`. For a reused grid, follow `physical_directory` in the run report. |
@@ -135,7 +135,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
 | `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
 | `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
-| `division/parent-{ID}/definition.json` | Stores the operative rules, geometry, and physical and membership checksums as compact JSON. An unchanged parent can share this file with the earlier run through a hard link. Treat it as immutable. Deleting one link leaves the other intact. |
+| `division/parent-{ID}/definition.json` | Stores the parent, children, grid, tie order, physical and membership checksums, and a checksum of the compiled rules. Read geometry from the frozen selection. Use `RuleIndex(selection["geography"]).compile(parent_id).rules` to resolve the rules. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
 | `division/ownership/` | Combined results when the output includes multiple divisions. [Assembly](division/README.md#assemble-the-ownership-grid) |
 | `final/` | The finished map grid, encoded as map codes. |

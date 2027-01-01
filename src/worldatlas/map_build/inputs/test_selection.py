@@ -1,5 +1,6 @@
 """Freeze one coherent dependency selection and validate its executable contracts."""
 
+import errno
 import json
 import os
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -105,11 +107,11 @@ class BindingTests(unittest.TestCase):
         self.geography["rules"] = [dict(id="world", parent_id=0), dict(id="area", parent_id=2)]
         self.geography["rule_features"] = [
             dict(rule_id=rule, feature_id=key, role="scope_area")
-            for rule, key in (("area", "a"), ("area", "b"), ("world", "b"))
+            for rule, key in (("world", "b"), ("area", "a"), ("area", "b"))
         ]
         self.geography["features"] = [
             dict(id=key, construction_id=key, geometry=dict(type="Point", coordinates=[0, y]))
-            for y, key in enumerate(("b", "a"))
+            for y, key in enumerate(("b", "a", "label"))
         ]
         changed = deepcopy(self.frozen)
         changed["geography"]["features"][0]["geometry"]["coordinates"][0] = 1
@@ -120,8 +122,8 @@ class BindingTests(unittest.TestCase):
             def save(name, data):
                 run = root / name
                 run.mkdir()
-                save_scoped_selection(run / "input-selection.json", data, {2}, cache)
-                return run / "features-0.json"
+                save_scoped_selection(run / "input-selection.json", data, cache)
+                return run / "features-0.json.gz"
 
             with ThreadPoolExecutor(max_workers=2) as pool:
                 a, b = pool.map(lambda name: save(name, self.frozen), ("first", "second"))
@@ -132,13 +134,27 @@ class BindingTests(unittest.TestCase):
             other = save("changed", changed)
             self.assertTrue(a.samefile(b))
             self.assertTrue(a.samefile(later))
+            local_file = a.with_name("features-1.json.gz")
+            self.assertTrue(local_file.samefile(b.with_name(local_file.name)))
+            self.assertFalse(local_file.samefile(later.with_name(local_file.name)))
             self.assertEqual(read_saved_build_selection(later.parent / "input-selection.json"), local)
             self.assertFalse(a.samefile(other))
+            with patch.object(Path, "hardlink_to", side_effect=OSError(errno.EXDEV, "cross-device")):
+                copied = save("copy", self.frozen)
+            self.assertFalse(copied.samefile(a))
+            self.assertEqual(copied.read_bytes(), a.read_bytes())
+            with patch.object(Path, "hardlink_to", side_effect=PermissionError):
+                with self.assertRaises(PermissionError):
+                    save("denied", self.frozen)
             for path in (cache / "division-features").iterdir():
                 path.unlink()
             a.unlink()
             self.assertEqual(read_saved_build_selection(b.parent / "input-selection.json"), self.frozen)
             self.assertEqual(read_saved_build_selection(other.parent / "input-selection.json"), changed)
+            corrupt = save("corrupt", self.frozen)
+            corrupt.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "shared feature hash mismatch"):
+                save("reject", self.frozen)
             b.write_text("{}")
             with self.assertRaisesRegex(ValueError, "hash mismatch"):
                 read_saved_build_selection(b.parent / "input-selection.json")

@@ -21,7 +21,7 @@ from osgeo import ogr
 from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.map_build import compare as comparison_command
-from worldatlas.map_build.division.hierarchy import parent_directories
+from worldatlas.map_build.division.hierarchy import read_parent_receipts
 from worldatlas.map_build.build import Pipeline, physical_reference
 from worldatlas.map_build.display import modes as display_modes
 from worldatlas.map_build.division import engine
@@ -31,13 +31,6 @@ from worldatlas.map_build.physical import water as physical_water
 from worldatlas.map_build.physical.build import run as build_physical
 from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin
 from worldatlas.shared.files import compact_json_bytes, pin_file, read_json, sha256_file, write_json
-
-
-def read_parent_receipts(directory):
-    return {
-        key: read_json(parent / "result.json")
-        for key, parent in parent_directories(directory).items()
-    }
 
 
 @unittest.skipUnless(
