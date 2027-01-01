@@ -83,7 +83,7 @@ Ownership reports record the first and last occupied rows for each child. When p
 
 ### Parent layers
 
-Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The whole-map inputs and final assembled output retain their full coverage.
+Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The final map uses the same row format. Worldwide maps retain their full coverage.
 
 The parent's `temporary/` directory holds shared grids and their checkpoints. When clipping to the parent, the builder checks the original land polygons. It reuses a physical tile if only open water lies outside the parent, but clips even a narrow land bridge that crosses the parent edge. Each rule reads the clipped tiles where available and the original tiles elsewhere. It recomputes only tiles touched by its own boundary lines or scope polygons. See [worker settings](../README.md#physical-grid) for tile parallelism.
 
@@ -91,7 +91,7 @@ Rule scratch files hold cut pieces or shore search indexes until the rule return
 
 ### Assemble the ownership grid
 
-Each division checks that only its direct children claim cells and that they cover exactly its parent’s cells. After the divisions finish, one checkpoint assembles those verified results into a complete ownership grid. It reads local results a block of rows at a time, lines up the runs once per row, and picks the deepest available owner for each stretch of cells. A World-only build can use World’s result directly. A deeper build can reuse the same World result by reference.
+Each division checks that only its direct children claim cells and that they cover exactly its parent’s cells. For one [requested parent](../README.md#use), the encoder reads that parent’s result directly. For several, one checkpoint combines the requested results a block of rows at a time, lines up the runs once per row, and picks the deepest available owner for each stretch of cells.
 
 ## Code and tests
 

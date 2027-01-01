@@ -32,6 +32,7 @@ class CompareCommandTests(unittest.TestCase):
         final = self.run / "final"
         write_layer(final, self.grid, [(0, np.array([(0, 3, 1), (3, 4, 2)]))])
         self.selection = {
+            "schema": "worldatlas-input-selection-v4",
             "geography": {
                 "category_bindings": [
                     {"code": code, "entity_id": code, "physical_class": "land"}
@@ -114,6 +115,19 @@ class CompareCommandTests(unittest.TestCase):
             self.run, "v8.3", self.output, cache_dir=self.cache_dir
         )
 
+    def test_local_map_cannot_report_outside_cells_as_removed(self):
+        summary = self.run / "final/report.json"
+        report = read_json(self.build_report)
+        data = read_json(summary)
+        del data["counts"]["2"]
+        summary.unlink()
+        report["final"]["report"] = pin_file(write_json(summary, data))
+        self.build_report.unlink()
+        write_json(self.build_report, report)
+        with self.assertRaisesRegex(ValueError, "requires a full map"):
+            self.compare()
+        self.storage.get_object.assert_not_called()
+
     def test_command_compares_assignments_and_reuses_files_for_another_release(self):
         saved = pin_file(self.build_report)
         with (
@@ -189,7 +203,8 @@ class CompareCommandTests(unittest.TestCase):
         ):
             self.compare()
         self.output.rmdir()
-        (self.run / "input-selection.json").write_text('{}')
+        self.selection["geography"]["category_bindings"].clear()
+        (self.run / "input-selection.json").write_bytes(compact_json_bytes(self.selection))
         with self.assertRaisesRegex(ValueError, "saved geographic selection changed"):
             self.compare()
         self.release_assets.assert_not_called()

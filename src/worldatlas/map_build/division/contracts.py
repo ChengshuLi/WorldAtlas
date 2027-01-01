@@ -105,7 +105,7 @@ class DivisionReuseInputs(TypedDict):
 class ParentDivisionDefinition(DivisionReuseInputs):
     """Record all inputs needed to reuse a finished parent division."""
 
-    rules: list[CompiledRule]
+    rules_sha256: str
 
 
 @dataclass(frozen=True)

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import threading
@@ -39,6 +40,7 @@ from worldatlas.map_build.inputs.configuration import (
     physical_configuration,
 )
 from worldatlas.map_build.inputs.selection import (
+    SELECTION_FILENAME,
     prepare_geography,
     read_saved_build_selection,
     read_selection,
@@ -165,8 +167,8 @@ class Pipeline:
             resume: Continue a run that already has an identity file.
             selection: Frozen geographic selection JSON file. Otherwise read the
                 working selection.
-            divide: Parent entity IDs to divide, including their necessary
-                ancestors. Defaults to all configured divisions.
+            divide: Parents to include in the output. Their ancestors still
+                determine membership. Defaults to all configured divisions.
             reuse_from: Earlier run whose physical grid and all compatible
                 geographic assignments may be reused.
             recompute_division: Reuse only the physical grid from the earlier run.
@@ -239,7 +241,7 @@ class Pipeline:
         self.save_colors_to_neon = (
             saved_identity["save_colors_to_neon"]
             if saved_identity is not None
-            else self._selection_path is None
+            else self._selection_path is None and self.output_parents is None
         )
 
         self.selection = self._load_selection(
@@ -257,8 +259,6 @@ class Pipeline:
             if self.reuse_from is not None
             else None
         )
-        self._prepare_run_identity()
-
         self._save_or_check_run_inputs(saved_identity, config_bytes)
 
     def _prepare_output(self) -> None:
@@ -296,6 +296,10 @@ class Pipeline:
         self.reuse_from = reuse
         self.recompute_division = recompute_division
         self.requested_parents = divide
+        # World includes every ancestor result. A local build uses ancestors
+        # to determine membership without packaging their other children.
+        self.output_parents = set(divide) if divide and 0 not in divide else None
+        self.saved_selection = self.out / SELECTION_FILENAME
 
     def _load_selection(
         self, source_ids: set[str], selection: Path | str | None
@@ -313,7 +317,7 @@ class Pipeline:
             ValueError: No database connection is configured for a new selection.
         """
         if self.resume:
-            return read_saved_build_selection(self.out / "input-selection.json")
+            return read_saved_build_selection(self.saved_selection)
         if selection is not None:
             return read_saved_build_selection(selection)
         try:
@@ -327,23 +331,6 @@ class Pipeline:
                 parents=self.requested_parents,
             )
 
-    def _prepare_run_identity(self) -> None:
-        """Record the inputs and options that must match when resuming."""
-        self.identity: RunIdentity = {
-            "schema": RUN_IDENTITY_SCHEMA,
-            "request": self.config_pin,
-            "output": str(self.out),
-            "divide": self.requested_parents,
-            "reuse_from": str(self.reuse_from) if self.reuse_from is not None else None,
-            "recompute_division": self.recompute_division,
-            "save_colors_to_neon": self.save_colors_to_neon,
-            "input_selection_sha256": hashlib.sha256(
-                compact_json_bytes(self.selection)
-            ).hexdigest(),
-        }
-        if self.physical_reuse is not None:
-            self.identity["physical_reuse"] = self.physical_reuse
-
     def _save_or_check_run_inputs(
         self, saved_identity: RunIdentity | None, config_bytes: bytes
     ) -> None:
@@ -356,6 +343,20 @@ class Pipeline:
         Raises:
             ValueError: Saved settings or run identity changed.
         """
+        selection_bytes = compact_json_bytes(self.selection)
+        self.identity: RunIdentity = {
+            "schema": RUN_IDENTITY_SCHEMA,
+            "request": self.config_pin,
+            "output": str(self.out),
+            "divide": self.requested_parents,
+            "reuse_from": str(self.reuse_from) if self.reuse_from is not None else None,
+            "recompute_division": self.recompute_division,
+            "save_colors_to_neon": self.save_colors_to_neon,
+            "input_selection_sha256": hashlib.sha256(selection_bytes).hexdigest(),
+        }
+        if self.physical_reuse is not None:
+            self.identity["physical_reuse"] = self.physical_reuse
+
         self.saved_config = self.out / "build-config.json"
         if saved_identity is not None:
             if saved_identity != self.identity:
@@ -365,7 +366,10 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            write_json(self.out / "input-selection.json", self.selection)
+            write_bytes_atomic(
+                self.saved_selection,
+                gzip.compress(selection_bytes, compresslevel=1, mtime=0),
+            )
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 
@@ -435,7 +439,7 @@ class Pipeline:
             timing=self.attempt.timing,
             run_lock=self.attempt.run_lock,
         )
-        return operation.run()
+        return operation.run(self.output_parents)
 
     def encode_map(self, physical: Path, ownership: Path) -> Path:
         """Encode each cell's owner and land or water class as a map code.
@@ -451,7 +455,7 @@ class Pipeline:
         checkpoints = self.attempt.checkpoints
         files = checkpoints.files
         inputs = [
-            files.pin(self.out / "input-selection.json"),
+            files.pin(self.saved_selection),
             *files.row_streams(physical),
             *files.row_streams(ownership),
         ]
@@ -509,7 +513,7 @@ class Pipeline:
             timing=self.attempt.timing,
             inputs=[
                 *files.layer(final),
-                files.pin(self.out / "input-selection.json"),
+                files.pin(self.saved_selection),
                 files.pin(self.out / "division/report.json"),
                 files.pin(self.saved_config),
             ],
@@ -595,10 +599,11 @@ class Pipeline:
                         raise ValueError(
                             "saved build configuration changed during pipeline"
                         )
+                    rows, runs, summary = files.layer(final)
                     final_pins: FinalMapPins = {
-                        "rows": files.pin(final / "rows.u32le"),
-                        "runs": files.pin(final / "runs.u32le"),
-                        "report": files.pin(final / "report.json"),
+                        "rows": rows,
+                        "runs": runs,
+                        "report": summary,
                     }
                     modes_pin = files.pin(modes)
                     if self.save_colors_to_neon:
@@ -673,7 +678,7 @@ def main() -> None:
         action="append",
         metavar="PARENT_ID",
         help=(
-            "divide this parent and its ancestors; repeat to select several parents "
+            "map this parent, using ancestors for membership; repeat for more parents "
             "(default: divide every parent with saved rules)"
         ),
     )

@@ -4,7 +4,7 @@ The builder uses raw coastline and inland-water files from R2 to mark each map c
 
 ## Use
 
-Set up the [project environment](../../../README.md#pipeline-code) and [connections](../../../README.md#connections-and-storage). Run the command from the repository root. Builds started from Neon [write land colors back to that branch](display/README.md#reuse-colors-from-an-earlier-build).
+Set up the [project environment](../../../README.md#pipeline-code) and [connections](../../../README.md#connections-and-storage). Run the command from the repository root. Full builds started from Neon [write land colors back to that branch](display/README.md#reuse-colors-from-an-earlier-build).
 
 ```bash
 work=/absolute/path/to/WorldAtlas-work
@@ -17,11 +17,11 @@ Keep each run directory separate from the [input cache shared across builds](../
 
 | Option | When to use it |
 | --- | --- |
-| `--divide PARENT_ID` | Optional. By default, divide every parent with rules in the saved selection. Supply a parent entity ID to run only its division and the ancestor divisions it needs. For example, `--divide 0` divides World into continents. Repeat the option to select several parents. |
+| `--divide PARENT_ID` | Repeat to map several parents. A local build uses ancestors to determine membership and leaves cells outside the requested parents unassigned. Include World (`--divide 0`) to map the requested divisions and their ancestors worldwide. Omit the option to build all saved divisions. |
 | `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder can also [reuse divisions, groups and individual rules](division/README.md#reuse-a-division). |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
 | `--resume` | [Continue an interrupted build](execution/README.md#use) with its saved selection and options. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
-| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
+| `--selection FILE` | Start a fresh build with a [saved selection](inputs/README.md#how-it-works). This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
 
 ### Reuse and cleanup
 
@@ -31,7 +31,7 @@ Before deleting a run, check the [output records](#reading-the-output) of runs y
 
 ### Compare a finished build
 
-Use `worldatlas-compare` to compare a completed run with an official release or numbered candidate on the same grid. It needs read access to `atlas.map_releases` and the release files in R2. The [worker launcher](../../../database/README.md#geography-worker-access) limits R2 access to raw sources. To compare worker passes, use the [division viewer](../../../docs/geography.md#review-the-map-and-the-cells).
+Use `worldatlas-compare` to compare a completed worldwide run with an official release or numbered candidate on the same grid. It needs read access to `atlas.map_releases` and the release files in R2. The [worker launcher](../../../database/README.md#geography-worker-access) limits R2 access to raw sources. To compare worker passes, use the [division viewer](../../../docs/geography.md#review-the-map-and-the-cells).
 
 Choose a new output directory whose parent exists.
 
@@ -62,7 +62,7 @@ For a cataloged file, set `r2_source` to its source ID, such as `"r2_source": "o
 
 #### Geographic assignments
 
-The builder freezes [the selected Neon records](inputs/README.md#how-it-works) in `input-selection.json`. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
+The builder saves [the selected Neon records](inputs/README.md#how-it-works) in the run folder. Run [source imports](../source_imports/README.md#run-one-construction) before the build if the construction settings have changed.
 
 #### Concurrency
 
@@ -125,7 +125,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | File or directory | Purpose |
 | --- | --- |
 | `build-config.json` | Keeps the exact input configuration bytes. Release staging verifies this copy using the original request checksum. |
-| `input-selection.json` | Preserves the rules, geometry, entity IDs, map-code bindings and catalog entries the builder checked. Resume and replay use this snapshot. |
+| `input-selection.json.gz` | Preserves the [frozen selection](inputs/README.md#how-it-works) for resume and replay. |
 | `run-identity.json` | Records the options and input checksums required to resume the same run. |
 | `physical-build-config.json` | Lets the standalone physical command read the grid, coastline settings, and inland-water settings and file pins from one file. |
 | `physical/` | When built here, contains the masks, `components/` and the combined grid under `physical/physical/`. For a reused grid, follow `physical_directory` in the run report. |
@@ -135,9 +135,9 @@ The physical grid records land or water. The ownership grid records the IDs of W
 | `division/parent-{ID}/membership/` | Holds a newly calculated mask of the cells owned by a non-World parent. The receipt can also point to a mask from an earlier build. |
 | `division/parent-{ID}/calculation/` | Keeps rule claims and group results for resume and reuse. See [how parent layers store rows](division/README.md#parent-layers). |
 | `division/parent-{ID}/temporary/` | Holds [temporary parent layers and checkpoints](division/README.md#parent-layers) while the division is in progress. |
-| `division/parent-{ID}/definition.json` | Records the operative rules, geometry, and physical and membership file checksums that identify this parent calculation. |
+| `division/parent-{ID}/definition.json` | Stores the parent, children, grid, tie order, physical and membership checksums, and a checksum of the compiled rules. Read geometry from the frozen selection. Use `RuleIndex(selection["geography"]).compile(parent_id).rules` to resolve the rules. |
 | `division/parent-{ID}/result.json` | Records the parent’s completed direct-child ownership grid and the saved results of its rule groups. Each result includes its input checksum and the paths and checksums of its output files. Those paths can point to an earlier run. |
-| `division/ownership/` | Ownership assembled after all selected subdivisions. A World-only build uses World’s result directly. |
+| `division/ownership/` | Combined results when the output includes multiple divisions. [Assembly](division/README.md#assemble-the-ownership-grid) |
 | `final/` | The finished map grid, encoded as map codes. |
 | `final/report.json` | Counts the cells using each map code. The builder uses the counts to make the legends. |
 | `map-modes.json` | Saves the category lookup, colors, and legend counts for each built level. Release packaging reads this file. |
@@ -150,7 +150,7 @@ The physical grid records land or water. The ownership grid records the IDs of W
 
 For a [division handoff](../../../docs/geography.md#report-and-hand-off-the-division), read the checksums from the completed run.
 
-- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the selection. Hashing the indented `input-selection.json` file directly gives a different result.
+- **Selection.** `run-identity.json` stores `input_selection_sha256`. The builder and review tools hash the [compact, sorted JSON](../shared/files.py) of the complete selection returned by the [snapshot reader](inputs/README.md#how-it-works).
 - **Map.** `report.json` stores the two stream checksums in `final.rows.sha256` and `final.runs.sha256`. Each covers the original uncompressed bytes. The [release viewer](../../../web/viewer/README.md#how-it-works) also shows a combined hash.
 
 ## GDAL and release replays
