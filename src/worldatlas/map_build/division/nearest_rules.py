@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 
+from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from worldatlas.map_build.core.layers import LayerReport, write_layer
+from worldatlas.map_build.core.layers import LayerReport, merge_rows, write_layer
 from worldatlas.map_build.division.nearest_shore_claims import (
     eligible_land_component_ids,
+    nearest_water_rows,
     write_nearest_land_component_claims,
     write_nearest_water_cell_claims,
 )
 from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.division.water_gaps import WaterGaps, marine_rows
 from worldatlas.map_build.water.basins import count_basin_water_cells_and_shore_edges
 
 if TYPE_CHECKING:
@@ -119,13 +122,15 @@ def nearest_water(
     directory: Path | str,
     *,
     distance_limit: float | None = None,
+    gaps: WaterGaps | None = None,
 ) -> LayerReport:
-    """Assign eligible water to the nearest participating shore.
+    """Assign water from bordering marine claims or eligible land shores.
 
     Args:
         context: Parent's land owners and their shores.
         scope: Water cells eligible for assignment.
         directory: New output directory.
+        gaps: Pre-fill components and eligible marine references.
         distance_limit: Maximum distance from shore in metres, if limited.
 
     Returns:
@@ -133,15 +138,28 @@ def nearest_water(
         limit stays available to later rules.
     """
     eligible_rows = scope.iter_eligible_cell_rows()
-    first_eligible_row = next(eligible_rows, None)
-    if first_eligible_row is None:
-        # Skip loading the shore data when there are no claims to write.
-        return write_layer(directory, scope.grid, ())
-    return write_nearest_water_cell_claims(
-        scope.grid,
-        chain((first_eligible_row,), eligible_rows),
-        context.shore_references_for_water(scope.starting_ownership),
-        distance_limit,
-        column_windows=scope.assignment_column_windows,
-        directory=directory,
-    )
+    overrides = scope.rule.get("shore_overrides", [])
+    save_evidence = None
+    streams = []
+    if gaps is not None:
+        shore, marine, chosen = gaps.partition(eligible_rows, overrides)
+        streams.append(marine_rows(scope.grid, marine, gaps.contacts))
+        save_evidence = partial(gaps.save, directory, chosen)
+        eligible_rows = iter(shore)
+    elif overrides:
+        raise ValueError("shore overrides require an earlier marine claim")
+    first = next(eligible_rows, None)
+    if first is not None:
+        streams.append(
+            nearest_water_rows(
+                scope.grid,
+                chain((first,), eligible_rows),
+                context.shore_references_for_water(scope.starting_ownership),
+                distance_limit,
+                column_windows=scope.assignment_column_windows,
+            )
+        )
+    report = write_layer(directory, scope.grid, merge_rows(streams))
+    if save_evidence is not None:
+        save_evidence()
+    return report

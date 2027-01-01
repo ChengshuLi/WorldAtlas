@@ -259,6 +259,12 @@ def _validate_operation_requirements(
     operation = rule["operation"]
     requirements = OPERATION_REQUIREMENTS[operation]
     rule_description = f"rule {rule['id']} ({operation})"
+    if "marine_only" in rule and rule["physical_class"] != "water":
+        raise ValueError(f"{rule_description}: marine_only requires a water rule")
+    if "shore_overrides" in rule and operation != "nearest_water":
+        raise ValueError(
+            f"{rule_description}: only nearest_water accepts shore_overrides"
+        )
     if "scope_landmass" in features and rule["physical_class"] != "land":
         raise ValueError(f"{rule_description}: landmass scopes require a land rule")
     for role, required in requirements.feature_counts.items():

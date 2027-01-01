@@ -16,7 +16,24 @@ Measure WGS84 distances between the centres of the water cell and eligible [shor
 | --- | --- | --- | --- |
 | Coastal water (`nearest_coastal_water`) | Eligible water in the rule's scope | All eligible assigned shores | The rule's `coastal_band_metres`, including the exact limit |
 | Named basin (`nearest_basin_water`) | Eligible water inside the basin polygon | All eligible shores of owners that border the basin, including their shores outside the polygon | None |
-| Remaining water (`nearest_water`) | Eligible water in the rule's scope | All eligible assigned shores | None |
+| [Remaining water](#remaining-water) (`nearest_water`) | Eligible water in the rule's scope | Adjacent marine claims or eligible shores | None |
+
+### Remaining water
+
+Set `marine_only=true` on a water rule to limit it to water outside the original coastline landmass, before applying connectivity or choosing basin shores. Omit the field for inland water. This choice describes the claim, independently of whether its owner also receives land.
+
+Before `nearest_water` runs, group unassigned marine cells connected by shared edges inside the parent, including across 180°. Use the same starting map for every rule. Where a gap touches cells assigned by a marine-only `assign_area` or `divide_area`, each cell goes to the nearest such bordering cell. A shore-based assignment inside a basin or coastal band supplies no references beyond its scope. A corner or a claim outside the parent supplies no reference. Keep the search within the rule's writable scope while using references from the entire gap.
+
+Use the ordinary eligible land shores for other water and for gaps selected by `shore_overrides`. Neither search changes an earlier assignment. If the selected search has no reference, establish the extent in an earlier rule.
+
+To choose shores after [reviewing the result](../../../../docs/geography.md), use the completed parent folder, rule ID and gap numbers from the same pass. For example, to add gaps 12, 37 and 89, run
+
+```bash
+python -m worldatlas.map_build.division.shore_overrides \
+  "$RUN/division/parent-54" atlas-mountains-water-shores 12 37 89
+```
+
+Copy the printed field into the next recipe for that rule. The command keeps its previous choices. To remove a choice, remove its entry, omitting the field when none remain. The saved centre identifies the first cell and the digest verifies the complete gap. Changed footprints require a fresh review. Gap numbers are temporary and never enter the recipe.
 
 ### How one check can assign many cells
 

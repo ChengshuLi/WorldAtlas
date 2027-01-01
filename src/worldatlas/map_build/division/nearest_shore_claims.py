@@ -207,6 +207,45 @@ def write_nearest_water_cell_claims(
     Raises:
         ValueError: The prepared cells cannot be assigned.
     """
+    rows = nearest_water_rows(
+        grid,
+        eligible_rows,
+        reference_cells,
+        distance_limit,
+        column_windows=column_windows,
+        eligible_shore_owner_entity_ids=eligible_shore_owner_entity_ids,
+    )
+    return write_layer(directory, grid, rows)
+
+
+def nearest_water_rows(
+    grid: Grid,
+    eligible_rows: Iterator[tuple[int, np.ndarray]],
+    reference_cells: OwnedShoreRuns,
+    distance_limit: float | None = None,
+    *,
+    column_windows: tuple[tuple[int, int], ...],
+    eligible_shore_owner_entity_ids: Collection[int] | None = None,
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Find claims for eligible water cells using the nearest eligible shore.
+
+    Args:
+        grid: Full map dimensions.
+        eligible_rows: Nonempty stream of sorted (row, spans) records of cells
+            the rule can claim.
+        reference_cells: Labelled shore runs and spatial indexes.
+        distance_limit: Optional cutoff in metres for cell assignments.
+        column_windows: Disjoint column ranges containing the eligible cells.
+        eligible_shore_owner_entity_ids: Distinct owner IDs whose shores the rule
+            may use. None uses every owner in reference_cells. An empty collection
+            means there are no eligible owners.
+
+    Returns:
+        Iterator of global row numbers and labelled spans in column order.
+
+    Raises:
+        ValueError: The prepared cells cannot be assigned.
+    """
     shore_owner_entity_ids = reference_cells.shore_owner_entity_ids
     if eligible_shore_owner_entity_ids is not None:
         requested = set(eligible_shore_owner_entity_ids)
@@ -218,24 +257,20 @@ def write_nearest_water_cell_claims(
         if distance_limit is None:
             raise ValueError("selected cells have no eligible reference shores")
         # The coastal rule can leave this water for a later rule to assign.
-        return write_layer(directory, grid, ())
+        return iter(())
     if len(shore_owner_entity_ids) == 1 and distance_limit is None:
         # Every eligible cell goes to the sole owner, so skip the distance search.
-        return write_layer(
-            directory,
-            grid,
-            _single_owner_rows(eligible_rows, shore_owner_entity_ids[0]),
-        )
+        return _single_owner_rows(eligible_rows, shore_owner_entity_ids[0])
     reference_indexes = reference_cells.indexes
     shore_indexes = {
         entity_id: reference_indexes[entity_id] for entity_id in shore_owner_entity_ids
     }
 
     def iter_claim_rows() -> Iterator[tuple[int, np.ndarray]]:
-        """Process the eligible windows and merge their assigned spans in row order.
+        """Stream the windows after validating all references.
 
         Yields:
-            (row, spans) with the nearest eligible owner.
+            Global row number and labelled spans in column order.
         """
         for search_windows in iter_shore_search_masks(eligible_rows, column_windows):
             window_claim_rows = []
@@ -254,4 +289,4 @@ def write_nearest_water_cell_claims(
                 )
             yield from merge_rows(window_claim_rows)
 
-    return write_layer(directory, grid, iter_claim_rows())
+    return iter_claim_rows()

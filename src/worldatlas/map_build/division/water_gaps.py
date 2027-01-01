@@ -1,0 +1,257 @@
+"""Continue explicit marine claims into gaps on the pre-fill ownership map."""
+
+from collections.abc import Iterable, Iterator, Sequence
+from hashlib import sha256
+from itertools import groupby
+from operator import itemgetter
+from pathlib import Path
+
+import numpy as np
+
+from worldatlas.map_build.core.component_grid import ComponentGrid
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import merge_rows
+from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, complete_row, overlay
+from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
+from worldatlas.map_build.division.shores import OwnedShoreRuns
+from worldatlas.map_build.inputs.selection_types import ShoreOverride
+
+
+def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> ShoreOverride:
+    """Identify a numbered gap independently of other gaps in this pass.
+
+    Args:
+        grid: Native grid.
+        spans: Row-ordered (row, first, exclusive end, gap number) records.
+        number: One-based gap number in this parent.
+
+    Returns:
+        First cell centre in degrees and a digest of the complete gap.
+    """
+    cells = spans[spans[:, 3] == number, :3]
+    y, x, _ = cells[0]
+    digest = sha256(np.asarray([grid.width, grid.height], "<u4").tobytes())
+    digest.update(cells.astype("<u4", copy=False).tobytes())
+    return ShoreOverride(
+        longitude=float(grid.longitude(int(x))),
+        latitude=float(grid.latitude(int(y))),
+        footprint=digest.hexdigest(),
+    )
+
+
+def _contacts(
+    components: ComponentGrid, spans: np.ndarray, claims: Sequence[RowRunGrid]
+) -> np.ndarray:
+    """Find the marine cells sharing an edge with each gap.
+
+    Args:
+        components: Parent-wide unassigned marine water.
+        spans: Component runs numbered in first-cell order.
+        claims: Earlier marine claims checked for agreement at merge.
+
+    Returns:
+        Runs (gap, owner, row, first, exclusive end) in row order.
+    """
+    width = components.grid.width
+    parts = [np.empty((0, 5), dtype="<u4")]
+    index = components.row_index
+    for y in range(
+        max(0, index.first_row - 1), min(components.grid.height, index.end_row + 1)
+    ):
+        active = [layer.row(y) for layer in claims if y in layer.stored_rows]
+        if not active:
+            continue
+        _, ends, labels = overlay(*active)
+        donors = (ends, np.maximum.reduce(labels))
+        for row in (y - 1, y, y + 1):
+            runs = spans[components.row_index.run_slice(row), 1:]
+            if not len(runs):
+                continue
+            first, end, (owner, gap) = overlay(donors, complete_row(width, runs))
+            # Only east and west wrap. On this row the touching cells are
+            # the first and last cells of the assigned run.
+            edges = (
+                ((np.roll(gap, 1), first, first + 1), (np.roll(gap, -1), end - 1, end))
+                if row == y
+                else ((gap, first, end),)
+            )
+            for adjacent, left, right in edges:
+                hit = (owner != 0) & (adjacent != 0)
+                if hit.any():
+                    parts.append(
+                        np.column_stack(
+                            (
+                                adjacent[hit],
+                                owner[hit],
+                                np.full(hit.sum(), y),
+                                left[hit],
+                                right[hit],
+                            )
+                        )
+                    )
+    return np.concatenate(parts, dtype="<u4", casting="unsafe")
+
+
+def gap_rows(spans: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
+    """Group sorted numbered spans into row records.
+
+    Args:
+        spans: Row, first column, exclusive end and label.
+
+    Yields:
+        Global row index and labelled spans.
+    """
+    for y, group in groupby(spans, key=itemgetter(0)):
+        yield int(y), np.asarray(list(group))[:, 1:]
+
+
+def marine_rows(
+    grid: Grid, spans: np.ndarray, contacts: np.ndarray
+) -> Iterator[tuple[int, np.ndarray]]:
+    """Use only each gap's own bordering marine claims as references.
+
+    Args:
+        grid: Native grid.
+        spans: In-scope (row, first, exclusive end, gap) runs with donors.
+        contacts: Border runs (gap, owner, row, first, exclusive end).
+
+    Yields:
+        Global row and owner-labelled spans.
+    """
+    # Most gaps border one owner. Search only where owners compete.
+    count = int(contacts[:, 0].max(initial=0)) + 1
+    owners = np.zeros(count, np.uint32)
+    numbers, labels = contacts[:, :2].T
+    owners[numbers] = labels
+    multiple = np.unique(numbers[owners[numbers] != labels])
+    competing = np.isin(spans[:, 3], multiple)
+    simple = spans[~competing]
+    simple[:, 3] = owners[simple[:, 3]]
+    streams: list[Iterable[tuple[int, np.ndarray]]] = [gap_rows(simple)]
+    for number in np.unique(spans[competing, 3]):
+        _, owner, y, first, end = contacts[contacts[:, 0] == number].T
+        offsets = np.bincount(y - y[0]).cumsum()
+        references = OwnedShoreRuns(
+            grid, RowRunIndex(int(y[0]), np.r_[0, offsets]), first, end, owner
+        )
+        rows = gap_rows(spans[spans[:, 3] == number])
+        streams.append(
+            nearest_water_rows(
+                grid, rows, references, column_windows=((0, grid.width),)
+            )
+        )
+    yield from merge_rows(streams)
+
+
+class WaterGaps:
+    """Share a fixed snapshot of unassigned marine components between rules."""
+
+    def __init__(self, components: ComponentGrid, claims: Sequence[RowRunGrid]) -> None:
+        """Number gaps in reading order and collect bordering references.
+
+        Args:
+            components: Unassigned seaward components before nearest water.
+            claims: Marine claim grids from earlier rule groups.
+        """
+        self.components = components
+        runs = components.runs
+        ids, first, inverse = np.unique(
+            runs[:, 2], return_index=True, return_inverse=True
+        )
+        order = first.argsort()
+        self.numbers = {int(key): n for n, key in enumerate(ids[order], 1)}
+        rows = components.row_index.rows_for_runs(np.arange(len(runs)))
+        self.spans = np.column_stack(
+            (rows, runs[:, :2], order.argsort()[inverse] + 1)
+        ).astype("<u4")
+        self.contacts = _contacts(components, self.spans, claims)
+        self.has_donor = np.zeros(len(ids) + 1, bool)
+        self.has_donor[self.contacts[:, 0]] = True
+
+    def partition(
+        self,
+        eligible: Iterator[tuple[int, np.ndarray]],
+        overrides: Sequence[ShoreOverride],
+    ) -> tuple[list[tuple[int, np.ndarray]], np.ndarray, np.ndarray]:
+        """Split one rule's eligible runs between the shore and marine searches.
+
+        Args:
+            eligible: Sorted rows of eligible spans.
+            overrides: Persisted shore choices for this rule.
+
+        Returns:
+            Shore rows, in-scope marine runs and the selected gap numbers.
+
+        Raises:
+            ValueError: A choice no longer identifies a distinct eligible gap.
+        """
+        selected = set()
+        for choice in overrides:
+            key = self.components.component_id_at_point(
+                choice["longitude"], choice["latitude"]
+            )
+            number = self.numbers.get(key, 0) if key is not None else 0
+            if (
+                not self.has_donor[number]
+                or number in selected
+                or shore_selection(self.components.grid, self.spans, number) != choice
+            ):
+                raise ValueError(
+                    "review stale or duplicate nearest_water shore override"
+                )
+            selected.add(number)
+        chosen = np.array(sorted(selected), dtype="<u4")
+        use_water = self.has_donor.copy()
+        use_water[chosen] = False
+        shore = []
+        marine = [np.empty((0, 4), dtype="<u4")]
+        covered = np.zeros_like(use_water)
+        width = self.components.grid.width
+        for y, scope in eligible:
+            runs = self.spans[self.components.row_index.run_slice(y), 1:]
+            first, end, (inside, numbers) = overlay(
+                complete_row(width, scope), complete_row(width, runs)
+            )
+            covered[numbers[inside != 0]] = True
+            at_sea = (inside != 0) & use_water[numbers]
+            if at_sea.any():
+                marine.append(
+                    np.column_stack(
+                        (
+                            np.full(at_sea.sum(), y),
+                            first[at_sea],
+                            end[at_sea],
+                            numbers[at_sea],
+                        )
+                    )
+                )
+            land = (inside != 0) & ~use_water[numbers]
+            if land.any():
+                shore.append(
+                    (
+                        y,
+                        np.column_stack((first[land], end[land], inside[land])).astype(
+                            "<u4"
+                        ),
+                    )
+                )
+        if not covered[chosen].all():
+            raise ValueError("shore override outside nearest_water scope")
+        return shore, np.concatenate(marine, dtype="<u4", casting="unsafe"), chosen
+
+    def save(self, directory: Path | str, chosen: np.ndarray) -> None:
+        """Save compact evidence for review and generating future selections.
+
+        Args:
+            directory: Finished rule layer.
+            chosen: Numbers of gaps assigned by explicit shore choice.
+        """
+        grid = self.components.grid
+        np.savez_compressed(
+            Path(directory) / "water-gaps.npz",
+            width=grid.width,
+            height=grid.height,
+            spans=self.spans,
+            contacts=self.contacts,
+            overrides=chosen,
+        )

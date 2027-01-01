@@ -1,0 +1,67 @@
+"""Generate nearest_water shore selections from a completed parent division."""
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.rle import open_grid
+from worldatlas.map_build.division.water_gaps import shore_selection
+from worldatlas.map_build.inputs.selection_types import ShoreOverride
+from worldatlas.shared.files import read_json, verify_pins
+
+
+def selections(parent: Path, rule: str, numbers: list[int]) -> list[ShoreOverride]:
+    """Translate this pass's gap numbers to persistent shore choices.
+
+    Args:
+        parent: Completed division/parent-N folder.
+        rule: ID of the final nearest_water rule.
+        numbers: Gap numbers to add, keeping existing choices.
+
+    Returns:
+        Complete shore_overrides field for the next pass.
+
+    Raises:
+        ValueError: The rule cannot choose shores for a requested gap.
+    """
+    receipt = read_json(parent / "result.json")
+    claim = receipt["groups"]["nearest-water"]["claims"][rule]
+    verify_pins(claim["outputs"])
+    directory = Path(claim["directory"])
+    with np.load(directory / "water-gaps.npz") as data:
+        width = int(data["width"])
+        grid = Grid(width, int(data["height"]), 360 / width)
+        spans = data["spans"]
+        available = set(data["contacts"][:, 0])
+        chosen = sorted(set(numbers).union(map(int, data["overrides"])))
+    result = []
+    with open_grid(directory, grid) as layer:
+        for number in chosen:
+            if number not in available or not any(
+                layer.crop(int(y), int(first), int(end)).any()
+                for y, first, end, _ in spans[spans[:, 3] == number]
+            ):
+                raise ValueError(f"{rule} cannot override gap {number} in this pass")
+            result.append(shore_selection(grid, spans, number))
+    return result
+
+
+def main() -> None:
+    """Print the rule field for a worker's next recipe."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("parent", type=Path)
+    parser.add_argument("rule")
+    parser.add_argument("gaps", nargs="+", type=int)
+    args = parser.parse_args()
+    print(
+        json.dumps(
+            {"shore_overrides": selections(args.parent, args.rule, args.gaps)}, indent=2
+        )
+    )
+
+
+if __name__ == "__main__":
+    main()

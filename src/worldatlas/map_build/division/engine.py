@@ -19,7 +19,7 @@ from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
 from worldatlas.map_build.core.physical_codes import PHYSICAL_CODE_BY_CLASS
-from worldatlas.map_build.core.rle import RowRunGrid, open_grid, overlay
+from worldatlas.map_build.core.rle import RowRunGrid, complete_row, open_grid, overlay
 from worldatlas.map_build.division.areas import assign_area, divide_area
 from worldatlas.map_build.division.claim_merge import (
     ChildOwnershipEligibility,
@@ -44,6 +44,7 @@ from worldatlas.map_build.division.shores import (
     OwnedShoreRuns,
     ShoreGeometry,
 )
+from worldatlas.map_build.division.water_gaps import WaterGaps
 from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import TaskTiming
@@ -263,16 +264,19 @@ def execute_rule(
     """
     started = time.monotonic()
     with open_grid(snapshot_directory, context.grid) as snapshot:
+        marine = rule.get("marine_only", False)
         scope = Scope(
             rule,
             context.grid,
-            context.full_physical_grid,
+            context.marine_grid() if marine else context.full_physical_grid,
             context.membership_grid,
             snapshot,
-            context.physical_component_grid,
+            lambda kind: context.physical_component_grid(
+                "marine" if marine and kind == "water" else kind
+            ),
             get_eligible_component_grid=lambda physical_class, unassigned_only: (
                 context.eligible_component_grid(
-                    snapshot_directory, physical_class, unassigned_only
+                    snapshot_directory, physical_class, unassigned_only, marine=marine
                 )
             ),
         )
@@ -299,6 +303,9 @@ def execute_rule(
                     scope,
                     directory,
                     distance_limit=rule.get("coastal_band_metres"),
+                    gaps=context.water_gaps(snapshot_directory)
+                    if operation == "nearest_water"
+                    else None,
                 )
             case "nearest_basin_water":
                 result = nearest_basin_water(context, scope, directory)
@@ -389,6 +396,8 @@ class ParentDivision:
         self.timing = timing
         self.file_checksums = checkpoints.files
         self.temporary_directory = temporary_directory
+        self._marine_grid: RowRunGrid | None = None
+        self._water_gaps: WaterGaps | None = None
         self._parent_physical_grid = None
         self._parent_physical_grid_directory = None
         self.input_pins = list(input_pins)
@@ -586,6 +595,56 @@ class ParentDivision:
             directory, self.grid, parent_physical_rows(), trim_empty_rows=True
         )
 
+    def marine_grid(self) -> RowRunGrid:
+        """Open the parent's water outside the original coastline.
+
+        Returns:
+            A compact physical mask shared by marine rules in this division.
+        """
+        with self._cache_lock:
+            if self._marine_grid is None:
+                directory = self.temporary_directory / "marine"
+                land = self.physical_component_grid("landmass")
+
+                def marine_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+                    """Exclude original landmass cells.
+
+                    Yields:
+                        Row number, run ends and marine membership.
+                    """
+                    for y in self.membership_grid.stored_rows:
+                        runs = land.row(y).copy()
+                        runs[:, 2] = 1
+                        _, ends, (inside, on_land) = overlay(
+                            self.membership_grid.row(y),
+                            complete_row(self.grid.width, runs),
+                        )
+                        yield (
+                            y,
+                            ends.astype(np.uint32),
+                            ((inside != 0) & (on_land == 0)).astype(np.uint32),
+                        )
+
+                self.run_checkpointed_task(
+                    "marine",
+                    partial(
+                        write_run_rows,
+                        directory,
+                        self.grid,
+                        marine_rows(),
+                        trim_empty_rows=True,
+                    ),
+                    [directory],
+                    inputs=self.input_pins
+                    + self.file_checksums.row_streams(self.membership_directory)
+                    + self.file_checksums.row_streams(land.directory),
+                    temporary=True,
+                )
+                self._marine_grid = self._open_grid_resources.enter_context(
+                    open_grid(directory, self.grid)
+                )
+            return self._marine_grid
+
     def physical_component_grid(self, physical_class: str) -> ComponentGrid:
         """Find or build the parent's physical components of one class.
 
@@ -622,9 +681,13 @@ class ParentDivision:
         Returns:
             Verified directory containing the component runs and row index.
         """
-        if physical_class == "water":
-            directory = self.temporary_directory / "water-components"
-            physical = self.get_parent_physical_grid_directory()
+        if physical_class in ("water", "marine"):
+            directory = self.temporary_directory / f"{physical_class}-components"
+            if physical_class == "marine":
+                self.marine_grid()
+                physical = self.temporary_directory / "marine"
+            else:
+                physical = self.get_parent_physical_grid_directory()
             operation = partial(
                 build_components,
                 self.grid,
@@ -698,6 +761,8 @@ class ParentDivision:
         snapshot_directory: Path | str,
         physical_class: EligibleClass,
         unassigned_only: bool,
+        *,
+        marine: bool = False,
     ) -> ComponentGrid:
         """Find connected pieces of the parent's eligible domain.
 
@@ -705,11 +770,12 @@ class ParentDivision:
             snapshot_directory: Owners at the start of the rule group.
             physical_class: Eligible class, or "mixed" for both.
             unassigned_only: Whether to exclude cells already assigned.
+            marine: Limit water to the seaward side of the coastline.
 
         Returns:
             Cached component grid shared by rules that use the same domain.
         """
-        scope_key = (str(snapshot_directory), physical_class, unassigned_only)
+        scope_key = (str(snapshot_directory), physical_class, unassigned_only, marine)
         with self._cache_lock:
             if scope_key not in self._eligible_components_by_scope:
                 checkpoint_name = (
@@ -722,7 +788,7 @@ class ParentDivision:
                         checkpoint_name,
                         partial(
                             build_eligible_components,
-                            self.full_physical_grid,
+                            self.marine_grid() if marine else self.full_physical_grid,
                             self.membership_grid,
                             snapshot,
                             physical_class,
@@ -743,6 +809,50 @@ class ParentDivision:
                 )
                 self._eligible_components_by_scope[scope_key] = component_grid
             return self._eligible_components_by_scope[scope_key]
+
+    def marine_claims(self) -> list[OwnershipReceipt]:
+        """Find explicit marine claims already merged into this parent.
+
+        Returns:
+            Claim receipts in execution order, including those by mixed owners.
+        """
+        # A shore search inside a basin establishes no claim beyond its scope.
+        marine_ids = {
+            r["id"]
+            for r in self.rules
+            if r["operation"] in AREA_OPERATIONS and r.get("marine_only")
+        }
+        return [
+            claim
+            for group in self.rule_group_receipts.values()
+            for key, claim in group["claims"].items()
+            if key in marine_ids
+        ]
+
+    def water_gaps(self, snapshot: Path | str) -> WaterGaps | None:
+        """Share one pre-fill partition across all final water rules.
+
+        Args:
+            snapshot: Merged assignments before nearest water.
+
+        Returns:
+            Unassigned marine components and bordering claims, if enabled.
+        """
+        claims = self.marine_claims()
+        if not claims:
+            return None
+        with self._cache_lock:
+            if self._water_gaps is None:
+                components = self.eligible_component_grid(
+                    snapshot, "water", True, marine=True
+                )
+                with ExitStack() as stack:
+                    layers = [
+                        stack.enter_context(open_grid(c["directory"], self.grid))
+                        for c in claims
+                    ]
+                    self._water_gaps = WaterGaps(components, layers)
+            return self._water_gaps
 
     def prepare_group_claims(
         self,
@@ -811,7 +921,7 @@ class ParentDivision:
             return rule_id, OwnershipReceipt(
                 directory=str(claim_directory),
                 definition_sha256=rule_definition_sha256,
-                outputs=self.file_checksums.layer(claim_directory),
+                outputs=self.file_checksums.inventory([claim_directory]),
                 reused=False,
             )
 
@@ -872,6 +982,15 @@ class ParentDivision:
             **self.shared_reuse_inputs,
             "starting_ownership": [pin["sha256"] for pin in snapshot_pins],
         }
+        # Marine intent can change while every starting owner stays the same.
+        donor_pins = (
+            [pin for claim in self.marine_claims() for pin in claim["outputs"]]
+            if name == "nearest-water"
+            else []
+        )
+        if donor_pins:
+            self.file_checksums.verify(donor_pins)
+            starting_inputs["marine_claims"] = [pin["sha256"] for pin in donor_pins]
         group_reuse_inputs = {
             **starting_inputs,
             "rules": list(rules),
@@ -895,6 +1014,7 @@ class ParentDivision:
             checkpoint_inputs = [
                 *self.input_pins,
                 *snapshot_pins,
+                *donor_pins,
                 *self.file_checksums.row_streams(self.membership_directory),
             ]
             saved_claims = {} if saved_group is None else saved_group["claims"]

@@ -1,0 +1,266 @@
+"""End-to-end coverage for marine claim scope, ownership and replay."""
+
+from pathlib import Path
+import tempfile
+import unittest
+
+import numpy as np
+
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import patch_rows, write_layer
+from worldatlas.map_build.core.rle import open_grid
+from worldatlas.map_build.division import test_hierarchy
+from worldatlas.map_build.division.contracts import RuleIndex
+from worldatlas.map_build.division.hierarchy import HierarchyDivision
+from worldatlas.map_build.division.water_gaps import shore_selection
+from worldatlas.map_build.test_support import selection
+
+
+class MarineTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.grid = Grid(24, 12, 15)
+        self.geo = geo = selection()["geography"]
+        geo["entities"] += [
+            dict(id=n, parent_id=0, physical_class="water" if n != 11 else "mixed")
+            for n in (11, 12, 13)
+        ]
+        geo["category_bindings"] = [
+            dict(code=n, entity_id=n, physical_class="water") for n in (11, 12, 13)
+        ] + [dict(code=14, entity_id=11, physical_class="land")]
+        for n in (11, 12, 13):
+            geo["rules"].append(
+                dict(
+                    id=str(n),
+                    parent_id=0,
+                    operation="assign_area",
+                    physical_class="land" if n == 11 else "water",
+                    unit="cell",
+                    unassigned_only=False,
+                )
+            )
+            geo["rule_targets"].append(
+                dict(rule_id=str(n), entity_id=n, label_point_id=None)
+            )
+            if n != 11:
+                geo["rules"][-1]["marine_only"] = True
+                west = -150 if n == 12 else 120
+                east = west + 15
+                geo["features"].append(
+                    dict(
+                        id=str(n),
+                        geometry=dict(
+                            type="Polygon",
+                            coordinates=[
+                                [
+                                    [west, -30],
+                                    [east, -30],
+                                    [east, 30],
+                                    [west, 30],
+                                    [west, -30],
+                                ]
+                            ],
+                        ),
+                    )
+                )
+                geo["rule_features"].append(
+                    dict(rule_id=str(n), feature_id=str(n), role="scope_area")
+                )
+        geo["rules"].append(
+            dict(
+                id="remaining",
+                operation="nearest_water",
+                parent_id=0,
+                unit="cell",
+                physical_class="water",
+                unassigned_only=True,
+            )
+        )
+        surface = np.full((12, 24), 17, np.uint32)
+        surface[5, :] = 1
+        surface[4, 1] = 1
+        surface[6, 21] = 1
+        surface[8, 9] = 1
+        test_hierarchy.write_test_land(self.root, surface)
+        surface[7, 2] = 1
+        write_layer(
+            self.root / "physical",
+            self.grid,
+            patch_rows(surface, self.grid.bounds, self.grid),
+        )
+        self.fixture = test_hierarchy.HierarchyTests()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def build(self, name="base", reuse=None):
+        directory = self.root / name
+        result = HierarchyDivision(
+            self.geo,
+            self.grid,
+            self.root / "physical",
+            directory,
+            division_workers=2,
+            compiled_divisions=RuleIndex(self.geo).compile_divisions(),
+            reuse=reuse,
+            **self.fixture.hierarchy_arguments(directory),
+        ).run()
+        with open_grid(result["directory"], self.grid) as layer:
+            return np.stack([layer.crop(y, 0, 24) for y in range(12)])
+
+    def test_default_and_override(self):
+        actual = self.build()
+        self.assertEqual(actual[5].tolist(), [12] * 12 + [13] * 11 + [12])
+        self.assertEqual(actual[7, 2], 11)
+        self.assertEqual(actual[8, 9], 11)
+        self.assertEqual(actual[4, 1], 12)
+        self.assertEqual(actual[6, 21], 13)
+        path = next(self.root.rglob("water-gaps.npz"))
+        with np.load(path) as data:
+            choice = shore_selection(self.grid, data["spans"], 1)
+        self.geo["rules"][-1]["shore_overrides"] = [choice]
+        after = self.build("override", reuse=self.root / "base")
+        self.assertEqual(after[5, :3].tolist(), [11, 11, 12])
+        self.assertEqual(after[5, -1:].tolist(), [11])
+        self.assertEqual(after[5, 2:21].tolist(), actual[5, 2:21].tolist())
+        self.assertEqual(after[4, 1], 11)
+        self.assertEqual(after[6, 21], 11)
+        self.geo["features"][1]["geometry"]["coordinates"][0][1:3] = [
+            [150, -30],
+            [150, 30],
+        ]
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.build("changed", reuse=self.root / "override")
+
+    def test_cli_and_stale_choices(self):
+        import json, sys, subprocess
+        from worldatlas.map_build.division.shore_overrides import selections
+
+        self.build()
+        parent = self.root / "base" / "parent-0"
+
+        with self.assertRaisesRegex(ValueError, "cannot override"):
+            selections(parent, "remaining", [3])
+        output = subprocess.check_output(
+            [
+                sys.executable,
+                "-m",
+                "worldatlas.map_build.division.shore_overrides",
+                str(parent),
+                "remaining",
+                "1",
+                "1",
+                "2",
+            ]
+        )
+        choices = json.loads(output)["shore_overrides"]
+        self.assertEqual(len(choices), 2)
+        self.assertEqual(choices[0]["longitude"], self.grid.longitude(1))
+        self.assertEqual(choices[0]["latitude"], self.grid.latitude(4))
+        self.geo["rules"][-1]["shore_overrides"] = choices
+        after = self.build("both", reuse=self.root / "base")
+        self.assertEqual(np.count_nonzero(after != 11), 2)
+        parent = self.root / "both" / "parent-0"
+        self.assertEqual(selections(parent, "remaining", [1]), choices)
+        self.geo["rules"][-1]["shore_overrides"] = [choices[0], choices[0]]
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            self.build("duplicate", reuse=self.root / "base")
+        self.geo["rules"][-1]["shore_overrides"] = [dict(choices[0], latitude=75)]
+        with self.assertRaisesRegex(ValueError, "stale"):
+            self.build("stale", reuse=self.root / "base")
+        for r in self.geo["rules"]:
+            r.pop("marine_only", None)
+        with self.assertRaisesRegex(ValueError, "earlier marine claim"):
+            self.build("ordinary", reuse=self.root / "base")
+
+    def test_contracts(self):
+        self.geo["rules"][0]["marine_only"] = True
+        with self.assertRaisesRegex(ValueError, "requires a water rule"):
+            RuleIndex(self.geo).compile(0)
+        self.geo["rules"][0].pop("marine_only")
+        self.geo["rules"][1]["shore_overrides"] = []
+        with self.assertRaisesRegex(ValueError, "only nearest_water"):
+            RuleIndex(self.geo).compile(0)
+
+    def test_marine_component_and_empty_eligible_domain(self):
+        rule = self.geo["rules"][1]
+        self.geo["features"].append(
+            dict(id="point", geometry=dict(type="Point", coordinates=[-142.5, 7.5]))
+        )
+        self.geo["rule_features"] = [
+            dict(rule_id=rule["id"], feature_id="point", role="scope_component")
+        ]
+        self.geo["rules"].pop(2)
+        self.geo["rule_targets"].pop()
+        self.geo["category_bindings"] = [
+            b for b in self.geo["category_bindings"] if b["entity_id"] != 13
+        ]
+        self.geo["entities"].pop()
+        expected = self.build()
+        self.assertEqual(expected[7, 2], 11)
+        self.assertEqual(expected[8, 9], 11)
+        self.assertTrue((expected[5] == 12).all())
+        self.geo["rule_features"][0]["role"] = "connected_to"
+        np.testing.assert_array_equal(self.build("filtered"), expected)
+
+    def test_scope_does_not_change_references(self):
+        original = self.build()
+        with np.load(next(self.root.rglob("water-gaps.npz"))) as data:
+            choice = shore_selection(self.grid, data["spans"], 1)
+        self.geo["features"].append(
+            dict(
+                id="east",
+                geometry=dict(
+                    type="Polygon",
+                    coordinates=[[[0, 0], [60, 0], [60, 15], [0, 15], [0, 0]]],
+                ),
+            )
+        )
+        self.geo["rules"].append(dict(self.geo["rules"][-1], id="east"))
+        self.geo["rule_features"].append(
+            dict(rule_id="east", feature_id="east", role="scope_area")
+        )
+        after = self.build("overlap")
+        np.testing.assert_array_equal(after, original)
+        self.geo["rules"][-1]["shore_overrides"] = [choice]
+        with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
+            self.build("outside", reuse=self.root / "base")
+
+    def test_claim_intent_invalidates_reuse_with_identical_snapshot(self):
+        before = self.build()
+        # The eastern rectangle covers marine water only. Dropping its marine
+        # role changes the references but leaves the earlier winner untouched.
+        self.geo["rules"][2].pop("marine_only")
+        changed = self.build("one", reuse=self.root / "base")
+        self.assertEqual(changed[5, 20], 13)
+        self.assertEqual(changed[5, 19], 12)
+        self.assertEqual(before[5, 19], 13)
+        self.assertEqual(changed[5, 21], 12)
+        self.assertEqual(changed[8, 9], 11)
+        np.testing.assert_array_equal(changed, self.build("one-fresh"))
+
+    def test_mixed_marine_recipient(self):
+        self.geo["rule_targets"][1]["entity_id"] = 11
+        self.geo["entities"] = [e for e in self.geo["entities"] if e["id"] != 12]
+        self.geo["category_bindings"] = [
+            b for b in self.geo["category_bindings"] if b["entity_id"] != 12
+        ]
+        result = self.build()
+        self.assertEqual(result[5, 11], 11)
+        self.assertEqual(result[5, 12], 13)
+
+    def test_overlapping_water_searches_must_agree(self):
+        self.build()
+        with np.load(next(self.root.rglob("water-gaps.npz"))) as data:
+            choice = shore_selection(self.grid, data["spans"], 1)
+        self.geo["rules"].append(
+            dict(self.geo["rules"][-1], id="other", shore_overrides=[choice])
+        )
+        with self.assertRaisesRegex(ValueError, "ownership conflict"):
+            self.build("conflict", reuse=self.root / "base")
+
+    def test_missing_shore_is_not_an_excuse_to_claim_inland_water(self):
+        self.geo["entities"][-3]["physical_class"] = "land"
+        self.geo["category_bindings"].pop(0)
+        with self.assertRaisesRegex(ValueError, "no eligible reference shores"):
+            self.build()

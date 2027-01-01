@@ -58,6 +58,14 @@ class MapCodeBinding(TypedDict):
     physical_class: PhysicalClass
 
 
+class ShoreOverride(TypedDict):
+    """Identify a gap by a generated WGS84 cell centre and its complete footprint."""
+
+    longitude: Annotated[float, Field(ge=-180, lt=180)]
+    latitude: Annotated[float, Field(gt=-90, lt=90)]
+    footprint: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 class RuleSettings(TypedDict):
     """Identify a rule and specify how it assigns cells or components."""
 
@@ -66,6 +74,8 @@ class RuleSettings(TypedDict):
     physical_class: EligibleClass
     unit: RuleUnit
     unassigned_only: bool
+    marine_only: NotRequired[bool]
+    shore_overrides: NotRequired[list[ShoreOverride]]
     coastal_band_metres: NotRequired[Annotated[float, Field(ge=0, allow_inf_nan=False)]]
 
 
