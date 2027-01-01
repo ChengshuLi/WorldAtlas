@@ -9,6 +9,7 @@ from psycopg import Connection
 from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import covers_grid
 from worldatlas.map_build.display.colors import RGB, assign_land_colors
 from worldatlas.map_build.display.neighbors import (
     NEIGHBOR_DISTANCE_DEGREES,
@@ -208,12 +209,12 @@ def write_map_modes(
     # a global build, even when both used the same parent results.
     ownership = (
         summarize_ownership_levels(geography, division)
-        if sum(counts.values()) == grid.width * grid.height
+        if covers_grid(grid, counts)
         else {}
     )
     saved_colors = (
         {}
-        if reuse_from is None
+        if reuse_from is None or not ownership
         else read_reusable_map_colors(reuse_from, ownership, policy, files)
     )
     bindings = sorted(geography["category_bindings"], key=lambda item: item["code"])

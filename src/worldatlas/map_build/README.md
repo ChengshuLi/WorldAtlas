@@ -17,11 +17,11 @@ Keep each run directory separate from the [input cache shared across builds](../
 
 | Option | When to use it |
 | --- | --- |
-| `--divide PARENT_ID` | Map only the requested parents. Repeat to include several. Ancestors determine membership. Outside the requested parents, cells read as unassigned. Include World (`--divide 0`) for worldwide coverage or omit the option to build all saved divisions. |
+| `--divide PARENT_ID` | Repeat to map several parents. A local build uses ancestors to determine membership and leaves cells outside the requested parents unassigned. Include World (`--divide 0`) to map the requested divisions and their ancestors worldwide. Omit the option to build all saved divisions. |
 | `--reuse-from PREVIOUS_RUN` | Pass the root of an earlier run or a [standalone physical build](physical/README.md#use). Reuse requires the same grid, coastline and inland-water settings. The builder can also [reuse divisions, groups and individual rules](division/README.md#reuse-a-division). |
 | `--recompute-division` | Off by default. Use with `--reuse-from` to reuse only the physical grid and recalculate the requested land and water assignments. |
 | `--resume` | [Continue an interrupted build](execution/README.md#use) with its saved selection and options. Omit `--selection`, `--divide`, `--reuse-from`, and `--recompute-division`. |
-| `--selection INPUT_SELECTION.json` | Start a fresh build with a saved geographic selection. This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
+| `--selection FILE` | Start a fresh build with a [saved selection](inputs/README.md#how-it-works). This keeps the build independent of Neon. For a release, follow the [restore instructions](../map_releases/README.md#restore-inputs). |
 
 ### Reuse and cleanup
 

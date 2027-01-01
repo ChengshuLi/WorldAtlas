@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport
+from worldatlas.map_build.core.layers import LayerReport, covers_grid
 from worldatlas.map_build.display.modes import MapMode
 from worldatlas.map_build.execution.code_archive import SourceArchive, read_source
 from worldatlas.map_build.execution.runtime import BuildProducer
@@ -41,7 +41,6 @@ from worldatlas.map_releases.inputs import (
 )
 from worldatlas.shared.files import (
     JSONValue,
-    compact_json_bytes,
     json_bytes,
     read_json,
     sha256_file,
@@ -119,12 +118,7 @@ def _read_build(
         ),
     )
 
-    selection = read_run_selection(run)
-    if (
-        hashlib.sha256(compact_json_bytes(selection)).hexdigest()
-        != identity["input_selection_sha256"]
-    ):
-        raise ValueError("the saved geographic selection changed after the build")
+    selection = read_run_selection(run, identity["input_selection_sha256"])
     validate_replay_sources(configuration, selection)
     return report, identity, configuration, selection
 
@@ -145,11 +139,6 @@ def _read_final_grid(
     Raises:
         ValueError: A path, checksum, or count differs from the saved build.
     """
-    for key, filename in {**STREAM_FILES, "report": "report.json"}.items():
-        if Path(pins[key]["path"]).resolve() != final / filename:
-            raise ValueError(
-                "expected final outputs together inside the build directory"
-            )
     summary: LayerReport = _read_pinned_json(
         final / "report.json",
         pins["report"]["sha256"],
@@ -157,8 +146,13 @@ def _read_final_grid(
     )
     grid = Grid(**summary["grid"])
     counts = summary["counts"]
-    if sum(counts.values()) != grid.width * grid.height:
-        raise ValueError("the output counts must cover the entire grid")
+    if not covers_grid(grid, counts):
+        raise ValueError("publication requires a full map")
+    for key, filename in {**STREAM_FILES, "report": "report.json"}.items():
+        if Path(pins[key]["path"]).resolve() != final / filename:
+            raise ValueError(
+                "expected final outputs together inside the build directory"
+            )
     validate_map_code_bindings(geography)
     known_codes = {str(binding["code"]) for binding in geography["category_bindings"]}
     if any(count and code not in known_codes for code, count in counts.items()):

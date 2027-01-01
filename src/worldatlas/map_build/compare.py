@@ -1,7 +1,6 @@
 """Compare a completed map build with a release on the same grid."""
 
 import argparse
-import hashlib
 import json
 from contextlib import closing
 from pathlib import Path
@@ -9,13 +8,12 @@ from tempfile import TemporaryDirectory
 
 from worldatlas.map_build.core.comparison import ComparisonReport, compare
 from worldatlas.map_build.core.grid import Grid
-from worldatlas.map_build.core.layers import LayerReport
+from worldatlas.map_build.core.layers import LayerReport, covers_grid
 from worldatlas.map_build.inputs.releases import cache_release_reference
 from worldatlas.map_build.inputs.selection import read_run_selection
 from worldatlas.map_build.inputs.selection_types import MapCodeBinding
 from worldatlas.map_build.reports import BuildReport, RunIdentity
 from worldatlas.shared.files import (
-    compact_json_bytes,
     read_json,
     sha256_file,
     verify_pins,
@@ -61,15 +59,10 @@ def compare_release(
     )
     summary: LayerReport = read_json(summary_path)
     grid = Grid(**summary["grid"])
-    if sum(summary["counts"].values()) != grid.width * grid.height:
+    if not covers_grid(grid, summary["counts"]):
         raise ValueError("release comparison requires a full map")
-    selection = read_run_selection(run)
     identity: RunIdentity = read_json(identity_path)
-    if (
-        hashlib.sha256(compact_json_bytes(selection)).hexdigest()
-        != identity["input_selection_sha256"]
-    ):
-        raise ValueError("the saved geographic selection changed after the build")
+    selection = read_run_selection(run, identity["input_selection_sha256"])
     candidate_hashes = {
         f"{name}.u32le": build["final"][name]["sha256"] for name in ("rows", "runs")
     }

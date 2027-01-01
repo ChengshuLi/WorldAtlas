@@ -23,12 +23,11 @@ from worldatlas.source_assets.test_support import insert_source
 from worldatlas.source_imports.run_import import run_import
 from worldatlas.map_build import compare as comparison_command
 from worldatlas.map_build.division.hierarchy import read_parent_receipts
-from worldatlas.map_build.inputs.selection import read_run_selection
 from worldatlas.map_build.build import Pipeline, physical_reference
 from worldatlas.map_build.display import modes as display_modes
 from worldatlas.map_build.division import engine
 from worldatlas.map_build.inputs import selection as selection_inputs
-from worldatlas.map_build.inputs.selection import read_selection
+from worldatlas.map_build.inputs.selection import read_run_selection, read_selection
 from worldatlas.map_build.physical import water as physical_water
 from worldatlas.map_build.physical.build import run as build_physical
 from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin
@@ -522,8 +521,13 @@ class EndToEndTests(unittest.TestCase):
                     divide=[101], reuse_from=region_run,
                 ).run()
                 snapshot = local / "input-selection.json.gz"
-                self.assertEqual(json.loads(gzip.decompress(snapshot.read_bytes())), region_selection)
-                self.assertEqual(read_run_selection(local), region_selection)
+                self.assertEqual(
+                    gzip.decompress(snapshot.read_bytes()), compact_json_bytes(region_selection)
+                )
+                identity = read_json(local / "run-identity.json")
+                self.assertEqual(
+                    read_run_selection(local, identity["input_selection_sha256"]), region_selection
+                )
                 self.assertEqual(report_local["color_ownership_sha256"], {})
                 self.assertFalse((local / "division/ownership").exists())
                 self.assertEqual(

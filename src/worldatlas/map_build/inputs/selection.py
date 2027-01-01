@@ -1,6 +1,7 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
 import gzip
+import hashlib
 import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -19,7 +20,7 @@ from worldatlas.map_build.inputs.selection_types import (
     GeographicSelection,
     SourceAsset,
 )
-from worldatlas.shared.files import read_json
+from worldatlas.shared.files import compact_json_bytes, read_json
 
 HERE = Path(__file__).resolve().parent
 
@@ -243,16 +244,23 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     return saved_selection
 
 
-def read_run_selection(run: Path) -> BuildSelection:
-    """Read the frozen selection from a build directory.
+def read_run_selection(run: Path, expected_sha256: str) -> BuildSelection:
+    """Read and verify the frozen selection of a completed build.
 
     Args:
         run: Directory containing a local or worldwide build.
+        expected_sha256: Digest of the compact JSON recorded in the run identity.
 
     Returns:
         The complete selection used by the build.
+
+    Raises:
+        ValueError: The saved selection differs from the original input.
     """
     compressed = run / "input-selection.json.gz"
-    return read_saved_build_selection(
+    selection = read_saved_build_selection(
         compressed if compressed.is_file() else run / "input-selection.json"
     )
+    if hashlib.sha256(compact_json_bytes(selection)).hexdigest() != expected_sha256:
+        raise ValueError("the saved geographic selection changed after the build")
+    return selection
