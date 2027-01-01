@@ -24,6 +24,7 @@ from worldatlas.shared.files import read_json, sha256_json
 HERE = Path(__file__).resolve().parent
 
 QUERY = HERE / "geography.sql"
+SELECTION_FILENAME = "input-selection.json.gz"
 
 
 def validate_map_code_bindings(geography: GeographicSelection) -> None:
@@ -256,9 +257,9 @@ def read_run_selection(run: Path, expected_sha256: str) -> BuildSelection:
     Raises:
         ValueError: The saved selection differs from the original input.
     """
-    compressed = run / "input-selection.json.gz"
+    compressed = run / SELECTION_FILENAME
     selection = read_saved_build_selection(
-        compressed if compressed.is_file() else run / "input-selection.json"
+        compressed if compressed.is_file() else compressed.with_suffix("")
     )
     if sha256_json(selection) != expected_sha256:
         raise ValueError("the saved geographic selection changed after the build")

@@ -40,6 +40,7 @@ from worldatlas.map_build.inputs.configuration import (
     physical_configuration,
 )
 from worldatlas.map_build.inputs.selection import (
+    SELECTION_FILENAME,
     prepare_geography,
     read_saved_build_selection,
     read_selection,
@@ -298,9 +299,7 @@ class Pipeline:
         # World includes every ancestor result. A local build uses ancestors
         # to determine membership without packaging their other children.
         self.output_parents = set(divide) if divide and 0 not in divide else None
-        self.saved_selection = self.out / (
-            "input-selection.json.gz" if self.output_parents else "input-selection.json"
-        )
+        self.saved_selection = self.out / SELECTION_FILENAME
 
     def _load_selection(
         self, source_ids: set[str], selection: Path | str | None
@@ -367,11 +366,10 @@ class Pipeline:
             if self.saved_config.read_bytes() != config_bytes:
                 raise ValueError("saved build configuration changed")
         else:
-            if self.output_parents:
-                selection_bytes = gzip.compress(
-                    selection_bytes, compresslevel=1, mtime=0
-                )
-            write_bytes_atomic(self.saved_selection, selection_bytes)
+            write_bytes_atomic(
+                self.saved_selection,
+                gzip.compress(selection_bytes, compresslevel=1, mtime=0),
+            )
             write_bytes_atomic(self.saved_config, config_bytes)
             write_json(self.out / "run-identity.json", self.identity)
 

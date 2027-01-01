@@ -1,5 +1,6 @@
 """Runner contracts, measured parallelism, and actual raw-to-component chaining."""
 
+import gzip
 import json
 import os
 import signal
@@ -441,9 +442,11 @@ class Fixture(unittest.TestCase):
             )
             with open_prepared_pipeline(runner):
                 original = runner.identity["input_selection_sha256"]
-                snapshot = runner.out / "input-selection.json"
-                self.assertEqual(read_json(snapshot), selected)
-                self.assertEqual(sha256_file(snapshot), original)
+                snapshot = runner.out / "input-selection.json.gz"
+                data = gzip.decompress(snapshot.read_bytes())
+                self.assertEqual(json.loads(data), selected)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), original)
+                self.assertFalse((runner.out / "input-selection.json").exists())
             resumed = pipeline.Pipeline(
                 config,
                 runner.out,
@@ -457,7 +460,7 @@ class Fixture(unittest.TestCase):
         runner = self.new_runner()
         with open_prepared_pipeline(runner):
             pass
-        saved = runner.out / "input-selection.json"
+        saved = runner.out / "input-selection.json.gz"
         with patch.object(
             pipeline,
             "read_selection",
