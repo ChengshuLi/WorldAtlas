@@ -2,7 +2,7 @@
 
 from typing import TYPE_CHECKING, Annotated, Literal, NotRequired
 
-from pydantic import Field, JsonValue, with_config
+from pydantic import Field, JsonValue
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
@@ -59,8 +59,7 @@ class MapCodeBinding(TypedDict):
     physical_class: PhysicalClass
 
 
-@with_config(extra="forbid")
-class LandShoreOverride(TypedDict):
+class LandShoreOverride(TypedDict, closed=True):
     """Identify a gap by a WGS84 cell centre and a checksum of its map cells."""
 
     longitude: Annotated[float, Field(ge=-180, lt=180)]
