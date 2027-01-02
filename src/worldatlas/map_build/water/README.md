@@ -24,17 +24,17 @@ On a water rule, `marine_only=true` limits the scope to water outside the origin
 
 All `nearest_water` rules use the same starting map. A gap is a group of unassigned marine cells connected by shared edges inside the parent, including across 180°. Each rule assigns only eligible cells in its scope.
 
-- **Marine references.** If a gap shares an edge with water assigned by `assign_area` or `divide_area` with `marine_only=true`, each eligible cell goes to the owner of the nearest such bordering cell anywhere along the gap. Corner contacts, cells outside the parent and water assigned by coastal or basin searches supply no references.
-- **Land references.** All other water and any gap selected by `land_shore_overrides` use the nearest eligible land shore. If there is no eligible shore, assign that water in an earlier rule.
+- **Marine references.** A reference cell must share an edge with the gap inside the parent and come from `assign_area` or `divide_area` with `marine_only=true`. Each eligible cell goes to the owner of its nearest reference cell. A gap can therefore split among several children.
+- **Land references.** Use the nearest eligible land shore for water without marine references and for gaps listed in `land_shore_overrides`. If there is no eligible shore, assign that water in an earlier rule.
 
-After [reviewing the result](../../../../docs/geography.md#subdivision-recipe), prepare the next recipe using the completed parent folder, rule ID and gap numbers from the same pass. In this example, `run` is the `Path` to the completed build. The function adds gaps 12, 37 and 89 to the rule’s existing choices.
+After [reviewing the result](../../../../docs/geography.md#subdivision-recipe), use the parent folder, `nearest_water` rule ID and gap numbers from the same pass. The rule must have eligible land shores and a saved `water-gaps.npz` in its claim folder.
+
+In this example, `parent` is the path to the completed parent folder, such as `run / "division/parent-54"`. The call adds gaps 1 and 2 to the existing choices for `rule_id`.
 
 ```python
 from worldatlas.map_build.division.water_gaps import build_land_shore_overrides
 
-overrides = build_land_shore_overrides(
-    run / "division/parent-54", "atlas-mountains-water-shores", [12, 37, 89]
-)
+overrides = build_land_shore_overrides(parent, rule_id, [1, 2])
 ```
 
 Save the returned list as `land_shore_overrides` on that same `nearest_water` rule. Each override must cover a whole gap within that rule’s scope. To remove a choice, remove its entry, omitting the field when none remain.
