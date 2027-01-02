@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator, Iterable, Sequence
+from collections.abc import Generator, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from itertools import accumulate
@@ -94,6 +94,22 @@ def nonzero_row_spans(run_ends: np.ndarray, run_values: np.ndarray) -> np.ndarra
             index += 1
         start = end
     return spans
+
+
+def rows_from_spans(spans: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
+    """Group ordered spans without copying their cell data.
+
+    Args:
+        spans: An N-by-4 array of (row, start, exclusive end, code) in map order.
+
+    Yields:
+        Each occupied row number and its (start, exclusive end, code) spans.
+    """
+    if not len(spans):
+        return
+    rows = spans[:, 0]
+    for group in np.split(spans, np.flatnonzero(rows[1:] != rows[:-1]) + 1):
+        yield int(group[0, 0]), group[:, 1:]
 
 
 def row_intervals(rows: Iterable[tuple[int, np.ndarray]]) -> np.ndarray:

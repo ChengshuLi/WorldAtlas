@@ -27,6 +27,7 @@ from worldatlas.map_build.core.rle import (
     nonzero_row_spans,
     overlay,
     row_intervals,
+    rows_from_spans,
 )
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
@@ -35,7 +36,11 @@ from worldatlas.map_build.core.tiles import (
 from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import task_scratch
-from worldatlas.map_build.physical.components import write_component_grid
+from worldatlas.map_build.physical.components import (
+    join_tile_rows,
+    read_tile_runs,
+    write_component_grid,
+)
 from worldatlas.map_build.physical.land_tiles import (
     DRY_LAND_ARCHIVE,
     LANDMASS_ARCHIVE,
@@ -73,21 +78,21 @@ def marine_cell_rows(
             bands[windows[key].top // TILE_SIDE].append(key)
         for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
             check_cancelled()
-            land = defaultdict(list)
-            for key in bands[band]:
-                tile = windows[key]
-                with np.load(BytesIO(archive.read(f"{key}.npz"))) as saved:
-                    runs = saved["runs"].T
-                runs[:, 1:3] += tile.left
-                runs[:, 3] = 1
-                for local_y, indices in group_tile_indices(runs[:, 0]):
-                    land[tile.top + local_y].append(runs[indices, 1:])
+            runs = join_tile_rows(
+                [
+                    read_tile_runs(BytesIO(archive.read(f"{key}.npz")), windows[key])
+                    for key in bands[band]
+                ]
+            )
+            # The marine mask needs land coverage, regardless of component ID.
+            runs[:, 3] = 1
+            land = dict(rows_from_spans(runs))
             for y in rows:
                 ends, inside = parent.row(y)
                 if y in land:
                     _, ends, (inside, on_land) = overlay(
                         (ends, inside),
-                        complete_row(grid.width, np.concatenate(land[y])),
+                        complete_row(grid.width, land[y]),
                     )
                     inside = (inside != 0) & (on_land == 0)
                 yield (

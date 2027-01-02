@@ -9,7 +9,7 @@ from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 
-from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.grid import Grid, GridWindow
 from worldatlas.map_build.core.rle import RowRunIndex, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
@@ -40,6 +40,38 @@ def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
                 path = scratch / f'{Path(name).stem}-{key}.npz'
                 archive.writestr(ZipInfo(f'{key}.npz'), path.read_bytes())
                 path.unlink()
+
+
+def read_tile_runs(source: Path | BytesIO, tile: GridWindow) -> np.ndarray:
+    """Read one tile's runs in global map coordinates.
+
+    Args:
+        source: Local tile file or its bytes from the shared archive.
+        tile: Position of this tile in the map grid.
+
+    Returns:
+        Rows of (row, start column, exclusive end column, tile component ID).
+    """
+    with np.load(source) as saved:
+        runs = saved["runs"]
+    runs[0] += tile.top
+    runs[1:3] += tile.left
+    return runs.T
+
+
+def join_tile_rows(parts: list[np.ndarray]) -> np.ndarray:
+    """Put the runs from one band of tiles in map order.
+
+    Args:
+        parts: Global runs from tiles ordered west to east.
+
+    Returns:
+        Runs sorted by row, preserving column order within each row.
+    """
+    if not parts:
+        return np.empty((0, 4), dtype=np.uint32)
+    runs = np.concatenate(parts)
+    return runs[runs[:, 0].argsort(kind="stable")]
 
 
 def _strips(
@@ -85,17 +117,13 @@ def _strips(
         check_cancelled()
         arrays = []
         for k in row:
-            with np.load(tile_file(k)) as saved:
-                tile = tiles[k]
-                runs = saved['runs']
-                runs[0] += tile.top
-                runs[1:3] += tile.left
-                runs[3] = groups[graph.offsets[tile] + runs[3]]
-                arrays.append(runs.T)
-        runs = np.concatenate(arrays)
+            tile = tiles[k]
+            runs = read_tile_runs(tile_file(k), tile)
+            runs[:, 3] = groups[graph.offsets[tile] + runs[:, 3]]
+            arrays.append(runs)
+        runs = join_tile_rows(arrays)
         if not len(runs):
             continue
-        runs = runs[runs[:, 0].argsort(kind='stable')]
         left, right = runs[:-1], runs[1:]
         merge = (
             (left[:, 0] == right[:, 0])

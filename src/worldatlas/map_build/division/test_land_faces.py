@@ -313,15 +313,16 @@ class LandFacesTests(TestCase):
             self.assertIsNone(tiles[key])
 
     def test_marine_mask_uses_only_original_land_cells_inside_parent(self):
-        grid = Grid(8, 4, 45)
-        member = np.zeros((4, 8), np.uint32)
+        grid = Grid(12, 6, 30)
+        member = np.zeros((6, 12), np.uint32)
         member[0, 1:7] = 1
-        member[2:, [0, 7]] = 1
+        # The middle band has no land tiles, including at the date line.
+        member[2:, [0, 11]] = 1
         directory = self.root / "marine-parent"
         write_layer(directory, grid, patch_rows(member, grid.bounds, grid))
         archive = self.root / LANDMASS_ARCHIVE
         with ZipFile(archive, "w") as saved:
-            for key in (0, 1, 3, 4):
+            for key in (0, 1, 3, 12):
                 path = self.root / f"{key}.npz"
                 save_tile(path, np.array([[1, 0], [0, 0]], np.uint32),
                           1, Borders([], [], [], []))
@@ -334,7 +335,7 @@ class LandFacesTests(TestCase):
             for y, ends, codes in marine_cell_rows(parent, archive):
                 actual[y] = np.repeat(codes, np.diff(np.r_[0, ends]))
         member[0, [2, 6]] = 0
-        member[2, 0] = 0
+        member[4, 0] = 0
         np.testing.assert_array_equal(actual, member)
 
     def test_parent_rectangles_never_fill_a_gap_or_join_separate_spans(self):

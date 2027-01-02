@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Sequence
 from hashlib import sha256
-from itertools import groupby
-from operator import itemgetter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,7 +12,13 @@ import numpy as np
 from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import merge_rows
-from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, complete_row, overlay
+from worldatlas.map_build.core.rle import (
+    RowRunGrid,
+    RowRunIndex,
+    complete_row,
+    overlay,
+    rows_from_spans,
+)
 from worldatlas.map_build.division.contracts import CompiledRule
 from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
 from worldatlas.map_build.division.shores import OwnedShoreRuns
@@ -115,19 +119,6 @@ def _contacts(
     return np.concatenate(parts, dtype="<u4", casting="unsafe")
 
 
-def gap_rows(spans: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
-    """Group sorted numbered spans into row records.
-
-    Args:
-        spans: Row, first column, exclusive end and label.
-
-    Yields:
-        Global row index and labelled spans.
-    """
-    for y, group in groupby(spans, key=itemgetter(0)):
-        yield int(y), np.asarray(list(group))[:, 1:]
-
-
 def marine_rows(
     grid: Grid, spans: np.ndarray, contacts: np.ndarray
 ) -> Iterator[tuple[int, np.ndarray]]:
@@ -151,14 +142,14 @@ def marine_rows(
     competing = np.isin(spans[:, 3], multiple)
     simple = spans[~competing]
     simple[:, 3] = owners[simple[:, 3]]
-    streams: list[Iterable[tuple[int, np.ndarray]]] = [gap_rows(simple)]
+    streams: list[Iterable[tuple[int, np.ndarray]]] = [rows_from_spans(simple)]
     for number in np.unique(spans[competing, 3]):
         _, owner, y, first, end = contacts[contacts[:, 0] == number].T
         offsets = np.bincount(y - y[0]).cumsum()
         references = OwnedShoreRuns(
             grid, RowRunIndex(int(y[0]), np.r_[0, offsets]), first, end, owner
         )
-        rows = gap_rows(spans[spans[:, 3] == number])
+        rows = rows_from_spans(spans[spans[:, 3] == number])
         streams.append(
             nearest_water_rows(
                 grid, rows, references, column_windows=((0, grid.width),)
