@@ -14,12 +14,15 @@ CREATE FUNCTION atlas.valid_land_shore_overrides(items jsonb)
 RETURNS boolean LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
   SELECT CASE WHEN jsonb_typeof(items) = 'array' THEN NOT EXISTS (
     SELECT FROM jsonb_array_elements(items) AS a(item)
-    WHERE (jsonb_typeof(item->'longitude') = 'number'
+    WHERE CASE WHEN jsonb_typeof(item) = 'object' THEN
+      item - ARRAY['longitude','latitude','footprint_sha256'] = '{}'::jsonb
+      AND jsonb_typeof(item->'longitude') = 'number'
       AND jsonb_typeof(item->'latitude') = 'number'
       AND item->'longitude' >= '-180'::jsonb AND item->'longitude' < '180'::jsonb
       AND item->'latitude' > '-90'::jsonb AND item->'latitude' < '90'::jsonb
       AND jsonb_typeof(item->'footprint_sha256') = 'string'
-      AND item->>'footprint_sha256' ~ '^[0-9a-f]{64}$') IS NOT TRUE
+      AND item->>'footprint_sha256' ~ '^[0-9a-f]{64}$'
+    END IS NOT TRUE
   ) ELSE false END;
 $$;
 

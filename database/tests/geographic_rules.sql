@@ -61,6 +61,13 @@ BEGIN
   RAISE EXCEPTION 'accepted an invalid gap selection';
  END IF;
  BEGIN
+  UPDATE atlas.geographic_rules
+  SET land_shore_overrides=jsonb_set(land_shore_overrides,'{0,extra}','true')
+  WHERE id='water';
+  RAISE EXCEPTION 'accepted an unexpected shore override field';
+ EXCEPTION WHEN check_violation THEN NULL;
+ END;
+ BEGIN
   UPDATE atlas.geographic_rules SET marine_only=true WHERE id='group';
   RAISE EXCEPTION 'accepted marine eligibility on land';
  EXCEPTION WHEN check_violation THEN NULL;
