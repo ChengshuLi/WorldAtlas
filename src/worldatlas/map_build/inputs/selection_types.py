@@ -6,6 +6,7 @@ from pydantic import Field, JsonValue
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
+from worldatlas.shared.files import Sha256Digest
 
 if TYPE_CHECKING:
     from worldatlas.source_imports.boundaries.sections import SectionBreaks
@@ -63,7 +64,7 @@ class ShoreOverride(TypedDict):
 
     longitude: Annotated[float, Field(ge=-180, lt=180)]
     latitude: Annotated[float, Field(gt=-90, lt=90)]
-    footprint: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    footprint: Sha256Digest
 
 
 class RuleSettings(TypedDict):

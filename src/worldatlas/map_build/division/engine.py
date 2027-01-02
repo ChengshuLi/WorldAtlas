@@ -44,7 +44,7 @@ from worldatlas.map_build.division.shores import (
     OwnedShoreRuns,
     ShoreGeometry,
 )
-from worldatlas.map_build.division.water_gaps import WaterGaps
+from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE, WaterGaps
 from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import Checkpoints
 from worldatlas.map_build.execution.timing import TaskTiming
@@ -902,10 +902,15 @@ class ParentDivision:
                 inputs=checkpoint_inputs,
             )
             claim_directory = Path(result["directory"])
+            # Merge checkpoints depend on the order of the three layer pins.
+            outputs = self.file_checksums.layer(claim_directory)
+            evidence = claim_directory / GAP_ARCHIVE
+            if rule["operation"] == "nearest_water" and evidence.is_file():
+                outputs.append(self.file_checksums.pin(evidence))
             return rule_id, OwnershipReceipt(
                 directory=str(claim_directory),
                 definition_sha256=rule_definition_sha256,
-                outputs=self.file_checksums.inventory([claim_directory]),
+                outputs=outputs,
                 reused=False,
             )
 

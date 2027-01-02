@@ -17,6 +17,7 @@ from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.hierarchy import HierarchyDivision
 from worldatlas.map_build.division.shore_overrides import selections
 from worldatlas.map_build.division.water_gaps import shore_selection
+from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.test_support import selection
 from worldatlas.shared.files import read_json
 
@@ -208,6 +209,17 @@ class MarineTests(unittest.TestCase):
         self.build()
         with self.assertRaisesRegex(ValueError, "no eligible reference shores"):
             selections(self.root / "base/parent-0", "remaining", [1])
+
+    def test_water_evidence_preserves_checkpoint_input_order(self):
+        self.build()
+        groups = read_json(self.root / "base/parent-0/result.json")["groups"]
+        for group, rule in (("explicit", "12"), ("nearest-water", "remaining")):
+            claim = groups[group]["claims"][rule]
+            files = RunFilePins()
+            expected = files.layer(claim["directory"])
+            if group == "nearest-water":
+                expected.append(files.pin(Path(claim["directory"]) / "water-gaps.npz"))
+            self.assertEqual(claim["outputs"], expected)
 
     def test_reuse_checks_water_evidence(self):
         self.build()
