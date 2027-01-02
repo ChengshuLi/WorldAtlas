@@ -73,7 +73,7 @@ Strictly smaller computed distances win, including tiny differences. In an exact
 
 ### Reuse a division
 
-With `--reuse-from`, the builder can reuse a whole group when its rules, settings, and starting ownership grid match. Each group also records the input checksum and output files for each rule. If one rule changes, the builder can use the unchanged rules’ saved claims, run the changed rule, and merge all claims again. The merge verifies those files and checks that claims agree. A later group can still be reused if the changed group produces the same ownership grid.
+With `--reuse-from`, the builder can reuse a whole group when its rules, settings, and starting ownership grid match. Each group also records the input checksum and output files for each rule. If one rule changes, the builder can use the unchanged rules’ saved claims, run the changed rule, and merge all claims again. The merge verifies those files and checks that claims agree. For `nearest_water`, the earlier explicit marine claims must also match. Two rules can produce identical ownership while supplying different marine references.
 
 Every division, including a water-only division, uses the same physical checksums for reuse. These cover the map grid, all three [connectivity files](../physical/README.md#physical-connectivity) and the coastline and inland-water settings. A parent can reuse its result when these checksums, its rules and the cells it inherits from its immediate ancestor still match. A rule change outside the parent can leave its result reusable.
 

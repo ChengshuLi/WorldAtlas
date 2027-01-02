@@ -1,5 +1,6 @@
 """Cut continuous landmasses before assigning dry map cells."""
 
+from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from io import BytesIO
 from itertools import groupby
@@ -20,7 +21,13 @@ from worldatlas.map_build.core.partition import (
     insert_segment_centres,
     split_grid_line,
 )
-from worldatlas.map_build.core.rle import RowRunGrid, nonzero_row_spans, row_intervals
+from worldatlas.map_build.core.rle import (
+    RowRunGrid,
+    complete_row,
+    nonzero_row_spans,
+    overlay,
+    row_intervals,
+)
 from worldatlas.map_build.core.tiles import (
     group_tile_indices,
     split_runs_into_tile_columns,
@@ -43,6 +50,51 @@ from worldatlas.map_build.physical.land_topology import (
     polygon_contacts,
     restore_whole_windows,
 )
+
+
+def marine_cell_rows(
+    parent: RowRunGrid, source: Path
+) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+    """Subtract original landmass cells without recomputing polygon connectivity.
+
+    Args:
+        parent: Parent membership, including its inland and marine water.
+        source: Physical landmass tile archive.
+
+    Yields:
+        Row number, run ends and marine membership inside the parent.
+    """
+    grid = parent.grid
+    windows = list(grid.bounds.tiles(TILE_SIDE))
+    with ZipFile(source) as archive:
+        keys = {int(Path(name).stem) for name in archive.namelist()}
+        bands: dict[int, list[int]] = defaultdict(list)
+        for key, _ in _parent_tiles(parent, keys, windows):
+            bands[windows[key].top // TILE_SIDE].append(key)
+        for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
+            check_cancelled()
+            land = defaultdict(list)
+            for key in bands[band]:
+                tile = windows[key]
+                with np.load(BytesIO(archive.read(f"{key}.npz"))) as saved:
+                    runs = saved["runs"].T
+                runs[:, 1:3] += tile.left
+                runs[:, 3] = 1
+                for local_y, indices in group_tile_indices(runs[:, 0]):
+                    land[tile.top + local_y].append(runs[indices, 1:])
+            for y in rows:
+                ends, inside = parent.row(y)
+                if y in land:
+                    _, ends, (inside, on_land) = overlay(
+                        (ends, inside),
+                        complete_row(grid.width, np.concatenate(land[y])),
+                    )
+                    inside = (inside != 0) & (on_land == 0)
+                yield (
+                    y,
+                    ends.astype(np.uint32, copy=False),
+                    inside.astype(np.uint32, copy=False),
+                )
 
 
 def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:

@@ -165,7 +165,7 @@ class MarineTests(unittest.TestCase):
         parent = self.root / "both" / "parent-0"
         self.assertEqual(selections(parent, "remaining", [1]), choices)
         self.geo["rules"][-1]["shore_overrides"] = [choices[0], choices[0]]
-        with self.assertRaisesRegex(ValueError, "duplicate"):
+        with self.assertRaisesRegex(ValueError, "remaining.*duplicate.*2"):
             self.build("duplicate", reuse=self.root / "base")
         self.geo["rules"][-1]["shore_overrides"] = [dict(choices[0], latitude=75)]
         with self.assertRaisesRegex(ValueError, "stale"):
@@ -174,6 +174,47 @@ class MarineTests(unittest.TestCase):
             r.pop("marine_only", None)
         with self.assertRaisesRegex(ValueError, "earlier marine claim"):
             self.build("ordinary", reuse=self.root / "base")
+
+    def test_no_shore_or_marine_claim_to_override(self):
+        for rule in self.geo["rules"]:
+            rule.pop("marine_only", None)
+        self.build()
+        parent = self.root / "base/parent-0"
+        with self.assertRaisesRegex(ValueError, "not a nearest_water"):
+            selections(parent, "unknown", [1])
+        with self.assertRaisesRegex(ValueError, "no marine gaps"):
+            selections(parent, "remaining", [1])
+
+    def test_marine_search_without_eligible_shores(self):
+        land = next(e for e in self.geo["entities"] if e["id"] == 11)
+        land["physical_class"] = "land"
+        self.geo["category_bindings"].pop(0)
+        # Claim the isolated pool and the inland cell without making either
+        # one a marine reference. Both open-water gaps still have sea donors.
+        for n, (x, y) in enumerate(((2, 7), (9, 8))):
+            name = f"lake-{n}"
+            self.geo["rules"].insert(-1, dict(self.geo["rules"][1], id=name))
+            self.geo["rules"][-2].pop("marine_only")
+            self.geo["rule_targets"].append(
+                dict(rule_id=name, entity_id=12, label_point_id=None)
+            )
+            self.geo["features"].append(
+                dict(id=name,geometry=dict(type="Point",
+                    coordinates=[self.grid.longitude(x), self.grid.latitude(y)]))
+            )
+            self.geo["rule_features"].append(
+                dict(rule_id=name, feature_id=name, role="scope_component")
+            )
+        self.build()
+        with self.assertRaisesRegex(ValueError, "no eligible reference shores"):
+            selections(self.root / "base/parent-0", "remaining", [1])
+
+    def test_reuse_checks_water_evidence(self):
+        self.build()
+        evidence = next(self.root.rglob("water-gaps.npz"))
+        evidence.write_bytes(b"damaged")
+        with self.assertRaisesRegex(ValueError, "water-gaps.npz"):
+            self.build("reused", reuse=self.root / "base")
 
     def test_contracts(self):
         self.geo["rules"][0]["marine_only"] = True

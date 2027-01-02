@@ -8,7 +8,7 @@ import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import open_grid
-from worldatlas.map_build.division.water_gaps import shore_selection
+from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE, shore_selection
 from worldatlas.map_build.inputs.selection_types import ShoreOverride
 from worldatlas.shared.files import read_json, verify_pins
 
@@ -28,10 +28,18 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[ShoreOverrid
         ValueError: The rule cannot choose shores for a requested gap.
     """
     receipt = read_json(parent / "result.json")
-    claim = receipt["groups"]["nearest-water"]["claims"][rule]
+    group = receipt["groups"].get("nearest-water")
+    if not group or rule not in group["claims"]:
+        raise ValueError(f"{rule} is not a nearest_water rule in this pass")
+    claim = group["claims"][rule]
     verify_pins(claim["outputs"])
     directory = Path(claim["directory"])
-    with np.load(directory / "water-gaps.npz") as data:
+    evidence = directory / GAP_ARCHIVE
+    if not any(Path(pin["path"]) == evidence for pin in claim["outputs"]):
+        raise ValueError(f"{rule} has no marine gaps to override")
+    with np.load(evidence) as data:
+        if not data["has_shores"]:
+            raise ValueError(f"{rule} has no eligible reference shores")
         width = int(data["width"])
         grid = Grid(width, int(data["height"]), 360 / width)
         spans = data["spans"]

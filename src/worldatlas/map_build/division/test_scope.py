@@ -19,12 +19,12 @@ from worldatlas.map_build.core.rle import (
 from worldatlas.map_build.division.areas import assign_area, divide_area
 from worldatlas.map_build.division.connectivity import build_eligible_components
 from worldatlas.map_build.division.nearest_shore_claims import (
-    write_nearest_water_cell_claims,
     iter_shore_search_masks,
 )
 from worldatlas.map_build.division.nearest_rules import (
     nearest_basin_water,
     nearest_land,
+    nearest_water,
 )
 from worldatlas.map_build.division.scope import Scope, selected
 from worldatlas.map_build.division.shores import ShoreGeometry, _label_shore_spans
@@ -336,13 +336,7 @@ class ScopeRows(unittest.TestCase):
                     parent_physical_grid=data[0],
                     shore_references_for_water=lambda _: references,
                 )
-                first = write_nearest_water_cell_claims(
-                    scope.grid,
-                    scope.iter_eligible_cell_rows(),
-                    references,
-                    column_windows=scope.assignment_column_windows,
-                    directory=root / "raw",
-                )
+                first = nearest_water(context, scope, root / "raw")
                 second = nearest_basin_water(context, scope, root / "basin")
                 self.assertEqual(sum(first["counts"].values()), 2)
                 self.assertEqual(first["counts"], second["counts"])

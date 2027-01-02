@@ -12,9 +12,12 @@ from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import merge_rows
 from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, complete_row, overlay
+from worldatlas.map_build.division.contracts import CompiledRule
 from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.inputs.selection_types import ShoreOverride
+
+GAP_ARCHIVE = "water-gaps.npz"
 
 
 def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> ShoreOverride:
@@ -171,13 +174,13 @@ class WaterGaps:
     def partition(
         self,
         eligible: Iterator[tuple[int, np.ndarray]],
-        overrides: Sequence[ShoreOverride],
+        rule: CompiledRule,
     ) -> tuple[list[tuple[int, np.ndarray]], np.ndarray, np.ndarray]:
         """Split one rule's eligible runs between the shore and marine searches.
 
         Args:
             eligible: Sorted rows of eligible spans.
-            overrides: Persisted shore choices for this rule.
+            rule: Final water rule with any saved shore choices.
 
         Returns:
             Shore rows, in-scope marine runs and the selected gap numbers.
@@ -186,7 +189,7 @@ class WaterGaps:
             ValueError: A choice no longer identifies a distinct eligible gap.
         """
         selected: dict[int, int] = {}
-        for choice in overrides:
+        for index, choice in enumerate(rule.get("shore_overrides", []), 1):
             key = self.components.component_id_at_point(
                 choice["longitude"], choice["latitude"]
             )
@@ -198,7 +201,7 @@ class WaterGaps:
                 or shore_selection(self.components.grid, self.spans, number) != choice
             ):
                 raise ValueError(
-                    "review stale or duplicate nearest_water shore override"
+                    f"{rule['id']}: stale or duplicate shore override {index}"
                 )
             selected[number] = self.components.cell_counts_by_component[key]
         chosen = np.array(sorted(selected), dtype="<u4")
@@ -240,25 +243,31 @@ class WaterGaps:
                         ),
                     )
                 )
-        if any(covered[n] != size for n, size in selected.items()):
-            raise ValueError(
-                "whole gap required: shore override extends outside nearest_water scope"
-            )
+        for index, (number, size) in enumerate(selected.items(), 1):
+            if covered[number] != size:
+                raise ValueError(
+                    f"{rule['id']}: shore override {index} for gap {number} "
+                    "extends outside nearest_water scope"
+                )
         return shore, np.concatenate(marine, dtype="<u4", casting="unsafe"), chosen
 
-    def save(self, directory: Path | str, chosen: np.ndarray) -> None:
+    def save(
+        self, directory: Path | str, chosen: np.ndarray, *, has_shores: bool
+    ) -> None:
         """Save compact evidence for review and generating future selections.
 
         Args:
             directory: Finished rule layer.
             chosen: Numbers of gaps assigned by explicit shore choice.
+            has_shores: Whether the rule can assign any water by shore distance.
         """
         grid = self.components.grid
         np.savez_compressed(
-            Path(directory) / "water-gaps.npz",
+            Path(directory) / GAP_ARCHIVE,
             width=grid.width,
             height=grid.height,
             spans=self.spans,
             contacts=self.contacts,
             overrides=chosen,
+            has_shores=has_shores,
         )

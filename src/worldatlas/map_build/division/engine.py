@@ -19,7 +19,7 @@ from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import LayerReport, write_layer, write_run_rows
 from worldatlas.map_build.core.physical_codes import PHYSICAL_CODE_BY_CLASS
-from worldatlas.map_build.core.rle import RowRunGrid, complete_row, open_grid, overlay
+from worldatlas.map_build.core.rle import RowRunGrid, open_grid, overlay
 from worldatlas.map_build.division.areas import assign_area, divide_area
 from worldatlas.map_build.division.claim_merge import (
     ChildOwnershipEligibility,
@@ -32,7 +32,7 @@ from worldatlas.map_build.division.contracts import (
     DivisionReuseInputs,
     uses_landmass_cut,
 )
-from worldatlas.map_build.division.land_faces import scoped_components
+from worldatlas.map_build.division.land_faces import marine_cell_rows, scoped_components
 from worldatlas.map_build.division.nearest_rules import (
     BasinClaimReport,
     nearest_basin_water,
@@ -604,40 +604,24 @@ class ParentDivision:
         with self._cache_lock:
             if self._marine_grid is None:
                 directory = self.temporary_directory / "marine"
-                land = self.physical_component_grid("landmass")
-
-                def marine_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-                    """Exclude original landmass cells.
-
-                    Yields:
-                        Row number, run ends and marine membership.
-                    """
-                    for y in self.membership_grid.stored_rows:
-                        runs = land.row(y).copy()
-                        runs[:, 2] = 1
-                        _, ends, (inside, on_land) = overlay(
-                            self.membership_grid.row(y),
-                            complete_row(self.grid.width, runs),
-                        )
-                        yield (
-                            y,
-                            ends.astype(np.uint32),
-                            ((inside != 0) & (on_land == 0)).astype(np.uint32),
-                        )
-
+                archive = (
+                    self.full_physical_grid_directory.parent
+                    / "components"
+                    / LANDMASS_ARCHIVE
+                )
                 self.run_checkpointed_task(
                     "marine",
                     partial(
                         write_run_rows,
                         directory,
                         self.grid,
-                        marine_rows(),
+                        marine_cell_rows(self.membership_grid, archive),
                         trim_empty_rows=True,
                     ),
                     [directory],
                     inputs=self.input_pins
                     + self.file_checksums.row_streams(self.membership_directory)
-                    + self.file_checksums.row_streams(land.directory),
+                    + [self.file_checksums.pin(archive)],
                     temporary=True,
                 )
                 self._marine_grid = self._open_grid_resources.enter_context(

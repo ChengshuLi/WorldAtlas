@@ -177,47 +177,6 @@ def _single_owner_rows(
         yield y, claims
 
 
-def write_nearest_water_cell_claims(
-    grid: Grid,
-    eligible_rows: Iterator[tuple[int, np.ndarray]],
-    reference_cells: OwnedShoreRuns,
-    distance_limit: float | None = None,
-    *,
-    column_windows: tuple[tuple[int, int], ...],
-    directory: Path | str,
-    eligible_shore_owner_entity_ids: Collection[int] | None = None,
-) -> LayerReport:
-    """Write claims for eligible water cells using the nearest eligible shore.
-
-    Args:
-        grid: Full map dimensions.
-        eligible_rows: Nonempty stream of sorted (row, spans) records of cells
-            the rule can claim.
-        reference_cells: Labelled shore runs and spatial indexes.
-        distance_limit: Optional cutoff in metres for cell assignments.
-        column_windows: Disjoint column ranges containing the eligible cells.
-        directory: New directory for the output layer.
-        eligible_shore_owner_entity_ids: Distinct owner IDs whose shores the rule
-            may use. None uses every owner in reference_cells. An empty collection
-            means there are no eligible owners.
-
-    Returns:
-        Layer report with assigned bounds and counts by owner.
-
-    Raises:
-        ValueError: The prepared cells cannot be assigned.
-    """
-    rows = nearest_water_rows(
-        grid,
-        eligible_rows,
-        reference_cells,
-        distance_limit,
-        column_windows=column_windows,
-        eligible_shore_owner_entity_ids=eligible_shore_owner_entity_ids,
-    )
-    return write_layer(directory, grid, rows)
-
-
 def nearest_water_rows(
     grid: Grid,
     eligible_rows: Iterator[tuple[int, np.ndarray]],

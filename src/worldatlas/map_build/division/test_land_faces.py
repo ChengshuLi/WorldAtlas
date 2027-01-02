@@ -24,6 +24,7 @@ from worldatlas.map_build.division.land_faces import (
     _parent_tiles,
     cut_landmasses,
     label_faces,
+    marine_cell_rows,
     scoped_components,
 )
 from worldatlas.map_build.division.scope import Scope
@@ -310,6 +311,31 @@ class LandFacesTests(TestCase):
         np.testing.assert_array_equal(tiles[0], [[0, 1], [1, 1], [2, 2]])
         for key in (1, 3, 14):
             self.assertIsNone(tiles[key])
+
+    def test_marine_mask_uses_only_original_land_cells_inside_parent(self):
+        grid = Grid(8, 4, 45)
+        member = np.zeros((4, 8), np.uint32)
+        member[0, 1:7] = 1
+        member[2:, [0, 7]] = 1
+        directory = self.root / "marine-parent"
+        write_layer(directory, grid, patch_rows(member, grid.bounds, grid))
+        archive = self.root / LANDMASS_ARCHIVE
+        with ZipFile(archive, "w") as saved:
+            for key in (0, 1, 3, 4):
+                path = self.root / f"{key}.npz"
+                save_tile(path, np.array([[1, 0], [0, 0]], np.uint32),
+                          1, Borders([], [], [], []))
+                saved.write(path, path.name)
+        with (
+            open_grid(directory, grid) as parent,
+            patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
+        ):
+            actual = np.zeros_like(member)
+            for y, ends, codes in marine_cell_rows(parent, archive):
+                actual[y] = np.repeat(codes, np.diff(np.r_[0, ends]))
+        member[0, [2, 6]] = 0
+        member[2, 0] = 0
+        np.testing.assert_array_equal(actual, member)
 
     def test_parent_rectangles_never_fill_a_gap_or_join_separate_spans(self):
         spans = np.array([[86, 87, 89, 89], [120, 120, 120, 124], [123, 123, 123, 126]])

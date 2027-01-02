@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from functools import partial
 from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,7 +11,6 @@ from worldatlas.map_build.division.nearest_shore_claims import (
     eligible_land_component_ids,
     nearest_water_rows,
     write_nearest_land_component_claims,
-    write_nearest_water_cell_claims,
 )
 from worldatlas.map_build.division.scope import Scope
 from worldatlas.map_build.division.water_gaps import WaterGaps, marine_rows
@@ -101,16 +99,15 @@ def nearest_basin_water(
         shores,
     )
     shore_edges_by_entity_id = basin_shore_counts["shore_edge_counts_by_entity_id"]
-    claim_layer_report = write_nearest_water_cell_claims(
+    claims = nearest_water_rows(
         scope.grid,
         chain((first_eligible_row,), eligible_rows),
         shores,
         column_windows=scope.assignment_column_windows,
-        directory=directory,
         eligible_shore_owner_entity_ids=shore_edges_by_entity_id.keys(),
     )
     return {
-        **claim_layer_report,
+        **write_layer(directory, scope.grid, claims),
         "participant_shore_edges": shore_edges_by_entity_id,
         "physical_water_cells": basin_shore_counts["water_cell_count"],
     }
@@ -138,28 +135,29 @@ def nearest_water(
         limit stays available to later rules.
     """
     eligible_rows = scope.iter_eligible_cell_rows()
-    overrides = scope.rule.get("shore_overrides", [])
-    save_evidence = None
+    chosen = None
     streams = []
     if gaps is not None:
-        shore, marine, chosen = gaps.partition(eligible_rows, overrides)
+        shore, marine, chosen = gaps.partition(eligible_rows, scope.rule)
         streams.append(marine_rows(scope.grid, marine, gaps.contacts))
-        save_evidence = partial(gaps.save, directory, chosen)
         eligible_rows = iter(shore)
-    elif overrides:
+    elif scope.rule.get("shore_overrides"):
         raise ValueError("shore overrides require an earlier marine claim")
     first = next(eligible_rows, None)
+    if first is None and gaps is None:
+        return write_layer(directory, scope.grid, ())
+    shores = context.shore_references_for_water(scope.starting_ownership)
     if first is not None:
         streams.append(
             nearest_water_rows(
                 scope.grid,
                 chain((first,), eligible_rows),
-                context.shore_references_for_water(scope.starting_ownership),
+                shores,
                 distance_limit,
                 column_windows=scope.assignment_column_windows,
             )
         )
     report = write_layer(directory, scope.grid, merge_rows(streams))
-    if save_evidence is not None:
-        save_evidence()
+    if gaps is not None and chosen is not None:
+        gaps.save(directory, chosen, has_shores=bool(shores.shore_owner_entity_ids))
     return report
