@@ -44,6 +44,19 @@ class LayerReport(TypedDict):
     run_count: int
 
 
+def covers_grid(grid: Grid, counts: dict[str, int]) -> bool:
+    """Check whether every cell in the grid has an assignment.
+
+    Args:
+        grid: Full grid dimensions.
+        counts: Cell counts by nonzero code from the layer report.
+
+    Returns:
+        True when the assigned cells cover the whole grid.
+    """
+    return sum(counts.values()) == grid.width * grid.height
+
+
 def merge_spans(parts: list[np.ndarray]) -> np.ndarray:
     """Combine disjoint contributions to a single map row.
 

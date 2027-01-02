@@ -1,5 +1,6 @@
 """Small raw-source → imported records → physical grid → final map fixture."""
 
+import gzip
 import io
 import json
 import os
@@ -26,7 +27,7 @@ from worldatlas.map_build.build import Pipeline, physical_reference
 from worldatlas.map_build.display import modes as display_modes
 from worldatlas.map_build.division import engine
 from worldatlas.map_build.inputs import selection as selection_inputs
-from worldatlas.map_build.inputs.selection import read_selection
+from worldatlas.map_build.inputs.selection import read_run_selection, read_selection
 from worldatlas.map_build.physical import water as physical_water
 from worldatlas.map_build.physical.build import run as build_physical
 from worldatlas.map_build.test_support import cache_fixture_file, open_prepared_pipeline, r2_file_pin
@@ -510,6 +511,36 @@ class EndToEndTests(unittest.TestCase):
                 self.assertEqual(
                     [row["id"] for row in read_json(region_run / "map-modes.json")[2]["legend"]],
                     [102],
+                )
+
+                # A worker needs the ancestor divisions for membership, but
+                # only its own cells should appear in the packaged map.
+                local = root / "local"
+                report_local = Pipeline(
+                    cfg, local, cache_dir=inputs, selection=region_file,
+                    divide=[101], reuse_from=region_run,
+                ).run()
+                snapshot = local / "input-selection.json.gz"
+                self.assertEqual(
+                    gzip.decompress(snapshot.read_bytes()), compact_json_bytes(region_selection)
+                )
+                identity = read_json(local / "run-identity.json")
+                self.assertEqual(
+                    read_run_selection(local, identity["input_selection_sha256"]), region_selection
+                )
+                self.assertEqual(report_local["color_ownership_sha256"], {})
+                self.assertFalse((local / "division/ownership").exists())
+                self.assertEqual(
+                    read_json(local / "division/report.json")["directory"],
+                    region_parents["101"]["directory"],
+                )
+                expected = read_json(region_run / "final/report.json")["counts"]
+                self.assertEqual(
+                    read_json(local / "final/report.json")["counts"],
+                    {code: expected[code] for code in ("70003", "70004") if code in expected},
+                )
+                self.assertEqual(
+                    Pipeline(cfg, local, cache_dir=inputs, resume=True).run(), report_local
                 )
 
                 # Change a World rule without changing which cells First owns.

@@ -1,6 +1,6 @@
 # Frozen build inputs
 
-The builder saves `input-selection.json` before calculating the map. It records the geography and file identities used by that run. [Execution records](../execution/README.md#code-snapshots) capture the code and runtime separately.
+Before calculating the map, the builder saves the geography and source file identities used by that run. [Execution records](../execution/README.md#code-snapshots) capture the code and runtime separately.
 
 ## Use
 
@@ -9,6 +9,8 @@ When reading from Neon, the builder freezes the requested parent divisions and t
 ## How it works
 
 [`selection.py`](selection.py) reads the inputs in one read-only, repeatable-read transaction. [`geography.sql`](geography.sql) selects the hierarchy, rules and links. The builder streams feature geometry separately in the same transaction and closes it before downloads or calculation. The current selection format is v4 with geography v2.
+
+Every map build saves the complete selection in `input-selection.json.gz`, including the coordinates used by ancestor rules. For replay, copy this file and pass it to `--selection`. The reader also accepts plain JSON from earlier builds and restored releases. The [build configuration and raw inputs](../README.md#use) remain separate. A run that reuses calculated grids still needs the referenced builds for resume.
 
 | Neon records | What the builder reads |
 | --- | --- |

@@ -1,5 +1,7 @@
 """Freeze working geographic decisions in one short, read-only transaction."""
 
+import gzip
+import json
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,11 +19,12 @@ from worldatlas.map_build.inputs.selection_types import (
     GeographicSelection,
     SourceAsset,
 )
-from worldatlas.shared.files import read_json
+from worldatlas.shared.files import read_json, sha256_json
 
 HERE = Path(__file__).resolve().parent
 
 QUERY = HERE / "geography.sql"
+SELECTION_FILENAME = "input-selection.json.gz"
 
 
 def validate_map_code_bindings(geography: GeographicSelection) -> None:
@@ -220,7 +223,7 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     """Read a frozen map build selection from disk.
 
     Args:
-        selection_path: Path to the selection JSON file.
+        selection_path: Path to the plain or gzip-compressed JSON file.
 
     Returns:
         Saved geography, construction records, and raw source catalog entries.
@@ -228,9 +231,36 @@ def read_saved_build_selection(selection_path: Path | str) -> BuildSelection:
     Raises:
         ValueError: The file has an incompatible schema.
     """
-    saved_selection: BuildSelection = read_json(selection_path)
+    path = Path(selection_path)
+    if path.suffix == ".gz":
+        with gzip.open(path, "rb") as stream:
+            saved_selection: BuildSelection = json.load(stream)
+    else:
+        saved_selection = read_json(path)
     if saved_selection.get("schema") != "worldatlas-input-selection-v4":
         raise ValueError(
             "this selection requires its release archive's captured implementation"
         )
     return saved_selection
+
+
+def read_run_selection(run: Path, expected_sha256: str) -> BuildSelection:
+    """Read and verify the frozen selection of a completed build.
+
+    Args:
+        run: Directory containing a local or worldwide build.
+        expected_sha256: Digest of the compact JSON recorded in the run identity.
+
+    Returns:
+        The complete selection used by the build.
+
+    Raises:
+        ValueError: The saved selection differs from the original input.
+    """
+    compressed = run / SELECTION_FILENAME
+    selection = read_saved_build_selection(
+        compressed if compressed.is_file() else compressed.with_suffix("")
+    )
+    if sha256_json(selection) != expected_sha256:
+        raise ValueError("the saved geographic selection changed after the build")
+    return selection

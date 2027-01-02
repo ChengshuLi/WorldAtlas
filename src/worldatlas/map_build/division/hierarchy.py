@@ -50,6 +50,7 @@ from worldatlas.shared.files import (
     JSONValue,
     json_bytes,
     read_json,
+    sha256_json,
     write_bytes_atomic,
     write_json,
 )
@@ -114,7 +115,7 @@ def parent_division_reuse_inputs(
 
     Returns:
         Two dictionaries. The first has the inputs shared by every rule group.
-        The second adds the compiled rules for whole-division reuse.
+        The second adds their compiled rule checksum for whole-division reuse.
     """
     children = [
         DivisionChild(id=child_id, physical_class=child["physical_class"])
@@ -139,7 +140,7 @@ def parent_division_reuse_inputs(
     )
     parent_definition = ParentDivisionDefinition(
         **shared_reuse_inputs,
-        rules=compiled.rules,
+        rules_sha256=sha256_json(compiled.rules),
     )
     return shared_reuse_inputs, parent_definition
 
@@ -210,14 +211,14 @@ def assigned_rows(report: Path, entity_id: int | None = None) -> range:
 
 def assemble_ownership(
     grid: Grid,
-    world: Path,
+    base: Path,
     local_results: dict[int, Path],
     depths: dict[int, int],
     directory: Path,
 ) -> LayerReport:
     """Write one ownership grid with the deepest assigned owner of each cell.
 
-    Start from World's result, which gives every cell a continent or ocean.
+    Start from the shallowest selected result. It may cover only one parent.
     Each local result has already been checked to cover exactly its parent's
     cells. Work on 256 rows at a time and read only local results that overlap
     the current block.
@@ -230,7 +231,7 @@ def assemble_ownership(
 
     Args:
         grid: Dimensions shared by all layer files.
-        world: World division output, covering every grid cell.
+        base: First selected grid in hierarchy order, often World.
         local_results: Verified local grid directories keyed by parent ID.
         depths: Scheduling depth of each parent, with World at zero.
         directory: New directory for ``rows.u32le``, ``runs.u32le``, and
@@ -255,7 +256,7 @@ def assemble_ownership(
             One (row index, exclusive end columns, owner IDs) tuple per row.
             The last two items are matching one-dimensional uint32 arrays.
         """
-        with open_grid(world, grid) as root:
+        with open_grid(base, grid) as root:
             active: list[tuple[int, int, int]] = []
             next_result = 0
             for first in range(0, grid.height, 256):
@@ -302,13 +303,14 @@ def assemble_ownership(
                         _, ends, (owners, *shallower_owners) = overlay(
                             *local_rows, (ends, owners)
                         )
-                        # Start with the deepest row. Look toward World only
+                        # Start with the deepest row. Look toward the base only
                         # where the aligned stretches still have code zero.
                         for fallback in shallower_owners:
                             np.copyto(owners, fallback, where=owners == 0)
-                    yield y, ends.astype(np.uint32, copy=False), owners
+                    if owners.any():
+                        yield y, ends.astype(np.uint32, copy=False), owners
 
-    return write_run_rows(directory, grid, combined_rows())
+    return write_run_rows(directory, grid, combined_rows(), trim_empty_rows=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -677,12 +679,14 @@ class HierarchyDivision:
         self,
         parent_receipts: dict[str, ParentDivisionReceipt],
         depths: dict[int, int],
+        output_parents: set[int] | None,
     ) -> DivisionReport:
         """Combine the finished parent results and report the ownership grid.
 
         Args:
             parent_receipts: Completed division receipts keyed by parent ID.
             depths: Scheduling depth of each parent, with World at zero.
+            output_parents: Parents to include, or None for the full hierarchy.
 
         Returns:
             The finished ownership directory and each parent's receipt.
@@ -690,25 +694,25 @@ class HierarchyDivision:
         Raises:
             ValueError: No geographic division was selected.
         """
-        if not parent_receipts:
+        # A single parent already has the grid needed for packaging.
+        selected = {
+            parent: Path(parent_receipts[str(parent)]["directory"])
+            for parent in depths
+            if output_parents is None or parent in output_parents
+        }
+        if not selected:
             raise ValueError("no geographic division selected")
-
-        world_ownership_directory = Path(parent_receipts["0"]["directory"])
-        assembled_ownership_directory = world_ownership_directory
-        if len(parent_receipts) > 1:
-            local_ownership_directories = {
-                int(parent_id): Path(receipt["directory"])
-                for parent_id, receipt in parent_receipts.items()
-                if parent_id != "0"
-            }
+        base = selected.pop(min(selected, key=depths.__getitem__))
+        assembled_ownership_directory = base
+        if selected:
             assembled_ownership_directory = self.division_directory / "ownership"
             self.run_checkpointed_task(
                 "combine-ownership",
                 partial(
                     assemble_ownership,
                     self.grid,
-                    world_ownership_directory,
-                    local_ownership_directories,
+                    base,
+                    selected,
                     depths,
                     assembled_ownership_directory,
                 ),
@@ -724,8 +728,11 @@ class HierarchyDivision:
             parents=parent_receipts,
         )
 
-    def run(self) -> DivisionReport:
+    def run(self, output_parents: set[int] | None = None) -> DivisionReport:
         """Complete each hierarchy level before running its descendants.
+
+        Args:
+            output_parents: Parents to package, or None for the full hierarchy.
 
         Returns:
             Division report with the final layer directory and each parent's
@@ -807,7 +814,9 @@ class HierarchyDivision:
                 for job, receipt in zip(jobs, receipts, strict=True)
             )
 
-        division_report = self.assemble_parent_results(parent_receipts, depths)
+        division_report = self.assemble_parent_results(
+            parent_receipts, depths, output_parents
+        )
         division_report_path = self.division_directory / "report.json"
         if not division_report_path.exists():
             write_json(

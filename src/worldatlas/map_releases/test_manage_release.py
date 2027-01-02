@@ -15,9 +15,13 @@ import tempfile
 import unittest
 from unittest.mock import ANY, Mock, patch
 
+import numpy as np
 import psycopg
 from botocore.exceptions import ClientError
 
+from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import write_layer
+from worldatlas.map_build.core.rle import row_index_path
 from worldatlas.map_build.execution.code_archive import SCHEMA as SOURCE_SCHEMA
 from worldatlas.map_build.execution.code_archive import capture_source, write_source
 from worldatlas.map_build.inputs.selection import read_selection
@@ -350,11 +354,23 @@ class BundleTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outputs together inside the build directory"):
             build_bundle("v9.0-rc.1", self.run, self.viewer, self.output)
 
+    def test_bundle_rejects_a_local_preview_with_a_windowed_index(self):
+        report = json.loads(self.report.read_bytes())
+        final = self.run / "final"
+        shutil.rmtree(final)
+        write_layer(final, Grid(4, 2, 90), [(1, np.array([(0, 2, 1)]))])
+        report["final"]["rows"] = pin_file(row_index_path(final))
+        report["final"]["runs"] = pin_file(final / "runs.u32le")
+        report["final"]["report"] = pin_file(final / "report.json")
+        self.report.write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "publication requires a full map"):
+            build_bundle("v9.0-rc.1", self.run, self.viewer, self.output)
+
     def test_bundle_checks_map_count_coverage_and_category_ids(self):
         report = json.loads(self.report.read_bytes())
         path = self.run / "final/report.json"
         summary = json.loads(path.read_bytes())
-        for counts, error in (({"1": 1}, "counts must cover"), ({"99": 2}, "missing categories")):
+        for counts, error in (({"1": 1}, "requires a full map"), ({"99": 2}, "missing categories")):
             with self.subTest(counts=counts), self.assertRaisesRegex(ValueError, error):
                 path.write_text(json.dumps(dict(summary, counts=counts)))
                 report["final"]["report"] = pin_file(path)

@@ -1,12 +1,11 @@
 """Define and fingerprint imported boundary sections for review."""
 
-import hashlib
 from collections.abc import Mapping
 
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONLineString
-from worldatlas.shared.files import JSONValue, Sha256Digest, compact_json_bytes
+from worldatlas.shared.files import JSONValue, Sha256Digest, sha256_json
 
 
 class SectionBreaks(TypedDict):
@@ -47,7 +46,7 @@ def make_section_breaks(
         if x == 0 or y == 0:
             points[i] = [abs(x) if x == 0 else x, abs(y) if y == 0 else y]
     line = {**geometry, "coordinates": points}
-    data = compact_json_bytes([inputs, checksums, line, after_edges])
     return SectionBreaks(
-        after_edges=after_edges, sha256=hashlib.sha256(data).hexdigest()
+        after_edges=after_edges,
+        sha256=sha256_json([inputs, checksums, line, after_edges]),
     )

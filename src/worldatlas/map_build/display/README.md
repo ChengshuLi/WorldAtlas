@@ -33,7 +33,9 @@ Adding locations below unchanged provinces lets the Province view keep its color
 
 The builder copies RGBs by entity ID from the earlier build's `map-modes.json` and saves the reused and new values together. Release packaging reads the colors from the build it is packaging.
 
-During verification, a build started from Neon writes both generated and reused land colors to `geographic_entities.color_rgb`. For example, reusing an older view can restore its colors in Neon. A build started with `--selection` saves its colors locally. Resume preserves the original choice, so use the same Neon branch when resuming a database-backed build. Water-only entities have no land RGB.
+Local parent previews omit neighbors outside their scope. Their palettes stay local and are excluded from color reuse.
+
+During verification, a worldwide build started from Neon writes both generated and reused land colors to `geographic_entities.color_rgb`. For example, reusing an older view can restore its colors in Neon. A build started with `--selection` saves its colors locally. Resume preserves the original choice, so use the same Neon branch when resuming a database-backed build. Water-only entities have no land RGB.
 
 ## Code and tests
 

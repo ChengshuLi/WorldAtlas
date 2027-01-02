@@ -42,7 +42,7 @@ from worldatlas.map_build.execution.runtime import (
 )
 from worldatlas.map_build.inputs.selection_types import EligibleClass, RuleUnit
 from worldatlas.map_build.test_support import selection, write_test_coastline
-from worldatlas.shared.files import sha256_file
+from worldatlas.shared.files import read_json, sha256_file
 
 
 def write_test_land(root: Path, physical: np.ndarray) -> None:
@@ -564,6 +564,16 @@ class HierarchyTests(unittest.TestCase):
                 **serial_args,
             ).run()
 
+            # The parent and its descendant overlap. The deeper assignment
+            # wins, and the unrequested ocean stays outside both results.
+            local = HierarchyDivision(
+                geography, grid, physical, root / "local",
+                division_workers=1, compiled_divisions=compiled,
+                reuse=root / "serial", **self.hierarchy_arguments(root / "local"),
+            ).run({201, 101})
+            with open_grid(local["directory"], grid) as result:
+                self.assertEqual(result.row(0)[1].tolist(), [301, 0])
+
             changed = self.hierarchy_arguments(root / "changed")
             changed["physical_inputs"]["landmass.zip"] = "b" * 64
             rebuilt = HierarchyDivision(
@@ -1035,6 +1045,9 @@ class HierarchyTests(unittest.TestCase):
             second = build(root / "second", reuse=root / "first")
             self.assertTrue(second["parents"]["0"]["reused"])
             self.assertEqual(second["directory"], first["directory"])
+            definition = read_json(root / "first/parent-0/definition.json")
+            self.assertNotIn("rules", definition)
+            self.assertEqual(len(definition["rules_sha256"]), 64)
 
     def test_assembly_keeps_siblings_and_applies_three_levels(self):
         grid = Grid(720, 360, 0.5)

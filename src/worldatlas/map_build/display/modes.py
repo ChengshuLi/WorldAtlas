@@ -1,6 +1,5 @@
 """Build per-level legends and color lookups over a single encoded map grid."""
 
-import hashlib
 from collections import Counter, defaultdict
 from graphlib import TopologicalSorter
 from pathlib import Path
@@ -9,6 +8,7 @@ from psycopg import Connection
 from typing_extensions import TypedDict
 
 from worldatlas.map_build.core.grid import Grid
+from worldatlas.map_build.core.layers import covers_grid
 from worldatlas.map_build.display.colors import RGB, assign_land_colors
 from worldatlas.map_build.display.neighbors import (
     NEIGHBOR_DISTANCE_DEGREES,
@@ -22,7 +22,7 @@ from worldatlas.map_build.inputs.selection_types import (
     MapCodeBinding,
 )
 from worldatlas.map_build.reports import BuildReport, ColoringPolicy
-from worldatlas.shared.files import compact_json_bytes, read_json, write_json
+from worldatlas.shared.files import read_json, sha256_json, write_json
 
 # Bump when the palette generator, neighbor search, or color selection changes.
 COLORING_POLICY_VERSION = 1
@@ -105,9 +105,7 @@ def summarize_ownership_levels(
             # Reused layers retain their original output paths and checksums.
             receipt_inputs.append((parent_id, sorted(child_ids), receipt["outputs"]))
             all_reused = all_reused and receipt["reused"]
-        checksum = hashlib.sha256(
-            compact_json_bytes((level, parent_checksum, receipt_inputs))
-        ).hexdigest()
+        checksum = sha256_json((level, parent_checksum, receipt_inputs))
         summaries[level] = checksum, all_reused
 
     return {level: summaries[level] for level in children_by_level}
@@ -203,10 +201,17 @@ def write_map_modes(
         water_rgb=list(water),
         unbuilt_land_rgb=list(unbuilt_land),
     )
-    ownership = summarize_ownership_levels(geography, division)
+    counts = read_json(encoded_grid_directory / "report.json")["counts"]
+    # Local previews omit neighbors. Never exchange their palettes with
+    # a global build, even when both used the same parent results.
+    ownership = (
+        summarize_ownership_levels(geography, division)
+        if covers_grid(grid, counts)
+        else {}
+    )
     saved_colors = (
         {}
-        if reuse_from is None
+        if reuse_from is None or not ownership
         else read_reusable_map_colors(reuse_from, ownership, policy, files)
     )
     bindings = sorted(geography["category_bindings"], key=lambda item: item["code"])
@@ -215,7 +220,7 @@ def write_map_modes(
         grid,
         geography,
         bindings,
-        read_json(encoded_grid_directory / "report.json")["counts"],
+        counts,
         (water, unbuilt_land),
         saved_colors=saved_colors,
     )

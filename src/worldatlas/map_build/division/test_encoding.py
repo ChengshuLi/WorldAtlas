@@ -40,5 +40,6 @@ class MapEncodingTests(unittest.TestCase):
                 {"80": 2, "320": 2},
             )
             with open_grid(output, grid) as encoded:
+                self.assertEqual(encoded.stored_rows, range(1))
                 np.testing.assert_array_equal(encoded.row(0)[1], [80, 320])
                 np.testing.assert_array_equal(encoded.row(1)[1], [0])

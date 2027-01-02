@@ -60,7 +60,7 @@ from worldatlas.map_build.physical.land_tiles import (
     SOURCE_INDEX,
     LandSources,
 )
-from worldatlas.shared.files import FilePin, JSONValue, compact_json_bytes
+from worldatlas.shared.files import FilePin, JSONValue, sha256_json
 
 AREA_OPERATIONS = ("assign_area", "divide_area")
 LAND_COMPONENT_ARCHIVES = {"land": DRY_LAND_ARCHIVE, "landmass": LANDMASS_ARCHIVE}
@@ -860,9 +860,7 @@ class ParentDivision:
         """
         # Resume verifies the files at their saved paths. Reuse across builds
         # compares their contents, which can match at different paths.
-        starting_inputs_sha256 = hashlib.sha256(
-            compact_json_bytes(starting_inputs)
-        ).hexdigest()
+        starting_inputs_sha256 = sha256_json(starting_inputs)
 
         def run(rule: CompiledRule) -> tuple[str, OwnershipReceipt]:
             """Reuse or compute one rule's claims.
@@ -878,9 +876,7 @@ class ParentDivision:
                 "starting_inputs_sha256": starting_inputs_sha256,
                 "rules": [rule],
             }
-            rule_definition_sha256 = hashlib.sha256(
-                compact_json_bytes(rule_inputs)
-            ).hexdigest()
+            rule_definition_sha256 = sha256_json(rule_inputs)
             saved_claim = saved_claims.get(rule_id)
             # Even if the group needs a new merge, reuse this rule's claims
             # when its own definition and the group's starting state match.
@@ -986,9 +982,7 @@ class ParentDivision:
             **starting_inputs,
             "rules": list(rules),
         }
-        group_definition_sha256 = hashlib.sha256(
-            compact_json_bytes(group_reuse_inputs)
-        ).hexdigest()
+        group_definition_sha256 = sha256_json(group_reuse_inputs)
         saved_group = self.saved_rule_group_receipts.get(name)
         # Reuse the whole group's merged grid when all its rules, the shared
         # parent inputs, and the starting ownership grid match.

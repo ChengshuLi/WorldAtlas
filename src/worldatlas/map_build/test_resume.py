@@ -1,6 +1,7 @@
 """Resume validates selected data and outputs while trusting code changes."""
 
 from base64 import b64encode
+import gzip
 import json
 from pathlib import Path
 import tempfile
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 from worldatlas.map_build import build as pipeline
 from worldatlas.map_build.execution import runtime
+from worldatlas.map_build.inputs.selection import read_saved_build_selection
 from worldatlas.map_build.test_support import open_prepared_pipeline, r2_file_pin, selection
 from worldatlas.shared.files import json_bytes, pin_file, read_json, write_json
 from worldatlas.shared.runtime import runtime_identity
@@ -190,10 +192,10 @@ class ExecutorResumeTests(unittest.TestCase):
 
     def test_saved_geographic_selection_must_match_on_resume(self):
         first = self.finish_setup()
-        selection_path = self.out / "input-selection.json"
-        saved_selection = read_json(selection_path)
+        selection_path = self.out / "input-selection.json.gz"
+        saved_selection = read_saved_build_selection(selection_path)
         saved_selection["geography"]["entities"][0]["name"] = "Renamed World"
-        selection_path.write_bytes(json_bytes(saved_selection))
+        selection_path.write_bytes(gzip.compress(json_bytes(saved_selection)))
 
         with self.assertRaisesRegex(ValueError, "input selection or output identity changed"):
             self.runner(resume=True).run()
