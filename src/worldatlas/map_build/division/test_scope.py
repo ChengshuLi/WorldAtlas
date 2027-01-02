@@ -359,7 +359,7 @@ class ScopeRows(unittest.TestCase):
                 )
                 self.assertEqual(sum(no_gaps.eligible_cell_runs_for_row(8)[1]), 2)
 
-                build_eligible_components(*data, "water", True, root / "eligible")
+                build_eligible_components(*data, "water", root / "eligible")
                 with ComponentGrid(
                     root / "eligible" / "components", grid
                 ) as components:

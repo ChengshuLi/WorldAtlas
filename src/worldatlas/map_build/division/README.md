@@ -67,7 +67,7 @@ When there is land to assign, each `nearest_land` rule builds a [search index](.
 
 The builder works with stretches of consecutive cells and skips rows outside the rule's scope. When an area selects a whole component, it keeps the full extent of that component.
 
-Optional `connected_to` links retain cells connected to any of the linked points. The builder finds [connected components](../core/README.md#connected-components) across the eligible cells of the parent before applying area selectors. Rules can share a component index if they start from the same ownership grid and use the same values for `physical_class`, `unassigned_only` and `marine_only`. Invalid references stop the calculation. An empty eligible query needs no reference.
+Optional `connected_to` links retain cells connected to any of the linked points. The builder finds [connected components](../core/README.md#connected-components) across the eligible cells of the parent before applying area selectors. Rules share a component index when they use the same physical class, marine filter and ownership filter. Only `unassigned_only=true` makes the index depend on the starting ownership grid. Invalid references stop the calculation. An empty eligible query needs no reference.
 
 Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. Conservative search margins never change those decisions.
 
@@ -79,11 +79,11 @@ Every division, including a water-only division, uses the same physical checksum
 
 The parent’s receipt records `reused: true` when the build took the whole division from `--reuse-from`. Resuming a build keeps the value it originally saved. When the build borrows a whole division, the group and rule receipts inside it still describe how that division was produced in the earlier build.
 
-Ownership reports record the first and last occupied rows for each child. When preparing a province’s membership mask, the builder reads only its row range and writes the exact cells it owns. When the ancestor’s saved grid has the same checksums, the builder reuses the saved membership mask. The clipped physical grid is created only if a rule asks for it.
+Ownership reports record the first and last occupied rows for each child. When preparing a province’s membership mask, the builder reads only its row range and writes the exact cells it owns. When the ancestor’s saved grid has the same checksums, the builder reuses the saved membership mask. Water connectivity applies the parent mask directly while reading rows.
 
 ### Parent layers
 
-Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The final map uses the same row format. Worldwide maps retain their full coverage.
+Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, marine masks, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The final map uses the same row format. Worldwide maps retain their full coverage.
 
 The parent's `temporary/` directory holds shared grids and their checkpoints. When clipping to the parent, the builder checks the original land polygons. It reuses a physical tile if only open water lies outside the parent, but clips even a narrow land bridge that crosses the parent edge. Each rule reads the clipped tiles where available and the original tiles elsewhere. It recomputes only tiles touched by its own boundary lines or scope polygons. See [worker settings](../README.md#physical-grid) for tile parallelism.
 
@@ -101,7 +101,7 @@ Each division checks that only its direct children claim cells and that they cov
 | [`database_contracts.py`](database_contracts.py) | Generate [database checks](../../../../database/README.md#editing-and-replay) from the same rule requirements. |
 | [`scope.py`](scope.py) | Use the parent, rule selectors and starting assignments to find eligible cells or components. |
 | [`claim_merge.py`](claim_merge.py) | Merge claims from a rule group and reject conflicting or ineligible owners. |
-| [`connectivity.py`](connectivity.py) | Build shared connected-component domains for reference-point scopes. |
+| [`connectivity.py`](connectivity.py) | Find connected cells for water components, marine gaps and `connected_to` scopes. |
 | [`areas.py`](areas.py) | Uniform assignment and labelled geometric division. |
 | [`land_faces.py`](land_faces.py) | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | [`shores.py`](shores.py) | Shared physical shore extraction, owner attachment and indexes. |

@@ -14,9 +14,8 @@ from worldatlas.map_build.inputs.selection_types import EligibleClass
 def build_eligible_components(
     physical_grid: RowRunGrid,
     parent_membership_grid: RowRunGrid,
-    starting_ownership_grid: RowRunGrid,
+    starting_ownership_grid: RowRunGrid | None,
     physical_class: EligibleClass,
-    unassigned_only: bool,
     output_directory: Path | str,
 ) -> None:
     """Write connected components of the cells a rule may claim.
@@ -28,9 +27,9 @@ def build_eligible_components(
         physical_grid: Physical land and water streams.
         parent_membership_grid: Row-run mask of the parent's cells, with the
             shared grid dimensions.
-        starting_ownership_grid: Row-run owner IDs before the rule group.
+        starting_ownership_grid: Owners to exclude, or None to include
+            previously assigned cells.
         physical_class: Eligible class, or "mixed" for both.
-        unassigned_only: Whether to exclude cells that already have an owner.
         output_directory: New directory that will contain the ``components/`` folder.
     """
     requested_physical_code = PHYSICAL_CODE_BY_CLASS.get(physical_class)
@@ -46,16 +45,15 @@ def build_eligible_components(
         """
         for row_index in parent_membership_grid.stored_rows:
             # Build components across the parent. A rule applies its scope later.
-            _, run_ends, (physical_codes, in_parent, starting_owners) = overlay(
-                physical_grid.row(row_index),
-                parent_membership_grid.row(row_index),
-                starting_ownership_grid.row(row_index),
-            )
-            eligible_cells = in_parent != 0
+            rows = [physical_grid.row(row_index), parent_membership_grid.row(row_index)]
+            if starting_ownership_grid is not None:
+                rows.append(starting_ownership_grid.row(row_index))
+            _, run_ends, (codes, inside, *owners) = overlay(*rows)
+            eligible_cells = inside != 0
             if requested_physical_code is not None:
-                eligible_cells &= physical_codes == requested_physical_code
-            if unassigned_only:
-                eligible_cells &= starting_owners == 0
+                eligible_cells &= codes == requested_physical_code
+            if owners:
+                eligible_cells &= owners[0] == 0
             yield merge_adjacent_runs(
                 run_ends.astype(np.uint32, copy=False), eligible_cells.astype(np.uint32)
             )
