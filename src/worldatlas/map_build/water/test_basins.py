@@ -82,7 +82,6 @@ class BasinTests(unittest.TestCase):
             grid=self.grid,
             full_physical_grid=p,
             membership_grid=parent,
-            parent_physical_grid=p,
             physical_component_grid=self.fail,
             shore_references_for_water=lambda ownership: geometry.label_by_land_owner(
                 ownership,

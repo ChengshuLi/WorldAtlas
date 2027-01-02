@@ -253,7 +253,7 @@ class ScopeRows(unittest.TestCase):
                 self.assertEqual(
                     divide_area(scope, (), (), root / "divide")["counts"], {}
                 )
-                context = SimpleNamespace(parent_physical_grid=data[0])
+                context = SimpleNamespace()
                 basin = nearest_basin_water(context, scope, root / "basin")
                 self.assertEqual(basin["counts"], {})
                 components = Scope(
@@ -333,7 +333,6 @@ class ScopeRows(unittest.TestCase):
                     )
                 references = shores.label_by_land_owner(data[2])
                 context = SimpleNamespace(
-                    parent_physical_grid=data[0],
                     shore_references_for_water=lambda _: references,
                 )
                 first = nearest_water(context, scope, root / "raw")
@@ -393,7 +392,6 @@ class ScopeRows(unittest.TestCase):
                     rule, grid, data[0], data[1], data[1], lambda _: None
                 )
                 no_shores = SimpleNamespace(
-                    parent_physical_grid=data[0],
                     shore_references_for_water=lambda _: self.fail(
                         "no claims to assign"
                     ),

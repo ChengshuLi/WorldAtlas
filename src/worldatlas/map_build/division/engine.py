@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack
 from functools import cached_property, partial
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import numpy as np
 from typing_extensions import TypedDict
@@ -359,8 +359,7 @@ class ParentDivision:
         self.temporary_directory = temporary_directory
         self._marine_grid: RowRunGrid | None = None
         self._water_gaps: WaterGaps | None = None
-        self._parent_physical_grid = None
-        self._parent_physical_grid_directory = None
+        self._water_grid_directories: dict[str, Path] = {}
         self.input_pins = list(input_pins)
 
         # Keep opened grids available to the rule workers until the division closes.
@@ -406,7 +405,9 @@ class ParentDivision:
                 open_grid(self.membership_directory, grid)
             )
             if self.membership_grid.is_full_mask:
-                self._parent_physical_grid_directory = self.full_physical_grid_directory
+                self._water_grid_directories["water"] = (
+                    self.full_physical_grid_directory
+                )
             self.current_ownership_directory = empty_ownership_directory
         except BaseException:
             # Release grids that opened before setup failed.
@@ -484,77 +485,62 @@ class ParentDivision:
             outputs=outputs,
         )
 
-    def get_parent_physical_grid_directory(self) -> Path:
-        """Prepare the physical grid only if a rule needs it.
+    def _parent_physical_rows(self) -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
+        """Clip the physical grid to the parent's map cells.
 
-        Returns:
-            Original physical grid for a full mask, otherwise the clipped grid.
+        Yields:
+            Row number, run ends and physical codes, with zero outside the parent.
         """
-        with self._cache_lock:
-            if self._parent_physical_grid_directory is None:
-                directory = self.temporary_directory / "parent-physical"
-                # For Asia, keep land and water inside Asia and use 0 outside.
-                self.run_checkpointed_task(
-                    "parent-physical",
-                    partial(self._prepare_physical, directory),
-                    [directory],
-                    inputs=self.input_pins
-                    + self.file_checksums.row_streams(self.membership_directory),
-                    temporary=True,
-                )
-                self._parent_physical_grid_directory = directory
-            return self._parent_physical_grid_directory
+        for y in self.membership_grid.stored_rows:
+            _, ends, (codes, inside) = overlay(
+                self.full_physical_grid.row(y), self.membership_grid.row(y)
+            )
+            clipped = np.where(inside != 0, codes, 0)
+            if clipped.any():
+                yield y, ends.astype(np.uint32, copy=False), clipped
 
-    @property
-    def parent_physical_grid(self) -> RowRunGrid:
-        """Open the physical grid restricted to the current parent.
-
-        Returns:
-            Grid kept open until this parent finishes.
-        """
-        directory = self.get_parent_physical_grid_directory()
-        if directory == self.full_physical_grid_directory:
-            return self.full_physical_grid
-        with self._cache_lock:
-            if self._parent_physical_grid is None:
-                self._parent_physical_grid = self._open_grid_resources.enter_context(
-                    open_grid(directory, self.grid)
-                )
-            return self._parent_physical_grid
-
-    def _prepare_physical(self, directory: Path) -> LayerReport:
-        """Write land and water runs limited to the parent's cells.
+    def water_grid_directory(self, physical_class: Literal["water", "marine"]) -> Path:
+        """Prepare the grid used to connect water cells inside this parent.
 
         Args:
-            directory: Destination for the clipped row-run grid.
+            physical_class: "water" includes inland water. "marine" excludes
+                cells inside the original coastline.
 
         Returns:
-            Layer report for the clipped physical grid.
+            The grid directory. For all water in a full parent mask, reuse
+            the existing physical grid.
         """
+        with self._cache_lock:
+            if physical_class in self._water_grid_directories:
+                return self._water_grid_directories[physical_class]
 
-        def parent_physical_rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-            """Find the physical runs inside the parent for each row.
-
-            Yields:
-                (row_index, run_ends, physical_codes) covering the whole row.
-                Value 0 marks cells outside the parent.
-            """
-            for row_index in self.membership_grid.stored_rows:
-                _, run_ends, (physical_codes, in_parent) = overlay(
-                    self.full_physical_grid.row(row_index),
-                    self.membership_grid.row(row_index),
+            inputs = self.input_pins + self.file_checksums.row_streams(
+                self.membership_directory
+            )
+            if physical_class == "marine":
+                directory = self.temporary_directory / "marine"
+                archive = (
+                    self.full_physical_grid_directory.parent
+                    / "components"
+                    / LANDMASS_ARCHIVE
                 )
-                parent_physical_codes = np.where(in_parent != 0, physical_codes, 0)
-                if parent_physical_codes.any():
-                    yield (
-                        row_index,
-                        run_ends.astype(np.uint32, copy=False),
-                        parent_physical_codes,
-                    )
+                inputs.append(self.file_checksums.pin(archive))
+                rows = marine_cell_rows(self.membership_grid, archive)
+            else:
+                directory = self.temporary_directory / "parent-physical"
+                rows = self._parent_physical_rows()
 
-        return write_run_rows(
-            directory, self.grid, parent_physical_rows(), trim_empty_rows=True
-        )
+            self.run_checkpointed_task(
+                directory.name,
+                partial(
+                    write_run_rows, directory, self.grid, rows, trim_empty_rows=True
+                ),
+                [directory],
+                inputs=inputs,
+                temporary=True,
+            )
+            self._water_grid_directories[physical_class] = directory
+            return directory
 
     def marine_grid(self) -> RowRunGrid:
         """Open the parent's water outside the original coastline.
@@ -564,27 +550,7 @@ class ParentDivision:
         """
         with self._cache_lock:
             if self._marine_grid is None:
-                directory = self.temporary_directory / "marine"
-                archive = (
-                    self.full_physical_grid_directory.parent
-                    / "components"
-                    / LANDMASS_ARCHIVE
-                )
-                self.run_checkpointed_task(
-                    "marine",
-                    partial(
-                        write_run_rows,
-                        directory,
-                        self.grid,
-                        marine_cell_rows(self.membership_grid, archive),
-                        trim_empty_rows=True,
-                    ),
-                    [directory],
-                    inputs=self.input_pins
-                    + self.file_checksums.row_streams(self.membership_directory)
-                    + [self.file_checksums.pin(archive)],
-                    temporary=True,
-                )
+                directory = self.water_grid_directory("marine")
                 self._marine_grid = self._open_grid_resources.enter_context(
                     open_grid(directory, self.grid)
                 )
@@ -599,7 +565,7 @@ class ParentDivision:
 
         Args:
             physical_class: "land" for dry land, "landmass" before subtracting
-                inland water, or "water".
+                inland water, "water" for all water, or "marine" for sea water.
 
         Returns:
             Open component grid owned by this division.
@@ -628,11 +594,7 @@ class ParentDivision:
         """
         if physical_class in ("water", "marine"):
             directory = self.temporary_directory / f"{physical_class}-components"
-            if physical_class == "marine":
-                self.marine_grid()
-                physical = self.temporary_directory / "marine"
-            else:
-                physical = self.get_parent_physical_grid_directory()
+            physical = self.water_grid_directory(physical_class)
             operation = partial(
                 build_components,
                 self.grid,
@@ -861,9 +823,9 @@ class ParentDivision:
             claim_directory = Path(result["directory"])
             # Merge checkpoints depend on the order of the three layer pins.
             outputs = self.file_checksums.layer(claim_directory)
-            evidence = claim_directory / GAP_ARCHIVE
-            if rule["operation"] == "nearest_water" and evidence.is_file():
-                outputs.append(self.file_checksums.pin(evidence))
+            gap_archive = claim_directory / GAP_ARCHIVE
+            if rule["operation"] == "nearest_water" and gap_archive.is_file():
+                outputs.append(self.file_checksums.pin(gap_archive))
             return rule_id, OwnershipReceipt(
                 directory=str(claim_directory),
                 definition_sha256=rule_definition_sha256,
@@ -929,14 +891,14 @@ class ParentDivision:
             "starting_ownership": [pin["sha256"] for pin in snapshot_pins],
         }
         # Marine intent can change while every starting owner stays the same.
-        donors = self.marine_claims() if name == "nearest-water" else []
-        donor_pins = [pin for claim in donors for pin in claim["outputs"]]
-        if donors:
-            self.file_checksums.verify(donor_pins)
-            # Reports include absolute paths. Only the donor grids affect the search.
+        marine_claims = self.marine_claims() if name == "nearest-water" else []
+        marine_pins = [pin for claim in marine_claims for pin in claim["outputs"]]
+        if marine_claims:
+            self.file_checksums.verify(marine_pins)
+            # Hash the claim grids only. Reports contain absolute paths.
             starting_inputs["marine_claims"] = [
                 pin["sha256"]
-                for claim in donors
+                for claim in marine_claims
                 for pin in self.file_checksums.row_streams(claim["directory"])
             ]
         group_reuse_inputs = {
@@ -960,7 +922,7 @@ class ParentDivision:
             checkpoint_inputs = [
                 *self.input_pins,
                 *snapshot_pins,
-                *donor_pins,
+                *marine_pins,
                 *self.file_checksums.row_streams(self.membership_directory),
             ]
             saved_claims = {} if saved_group is None else saved_group["claims"]

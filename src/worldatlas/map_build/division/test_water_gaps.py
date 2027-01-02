@@ -250,7 +250,7 @@ class MarineTests(unittest.TestCase):
         land["physical_class"] = "land"
         self.geo["category_bindings"].pop(0)
         # Claim the isolated pool and the inland cell without making either
-        # one a marine reference. Both open-water gaps still have sea donors.
+        # one a marine reference. Both gaps still border marine claims.
         for n, (x, y) in enumerate(((2, 7), (9, 8))):
             name = f"lake-{n}"
             self.geo["rules"].insert(-1, dict(self.geo["rules"][1], id=name))
@@ -379,7 +379,7 @@ class MarineTests(unittest.TestCase):
 
     def test_identical_marine_cells_reuse_final_water(self):
         before = self.build()
-        # Move an edge without crossing a cell centre. The new donor report
+        # Move an edge without crossing a cell centre. The new claim report
         # records a different directory, but the actual row streams match.
         self.geo["features"][1]["geometry"]["coordinates"][0][1:3] = [
             [136, -30],

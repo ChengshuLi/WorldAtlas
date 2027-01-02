@@ -34,10 +34,10 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[LandShoreOve
     claim = group["claims"][rule]
     verify_pins(claim["outputs"])
     directory = Path(claim["directory"])
-    evidence = directory / GAP_ARCHIVE
-    if not any(Path(pin["path"]) == evidence for pin in claim["outputs"]):
+    gap_archive = directory / GAP_ARCHIVE
+    if not any(Path(pin["path"]) == gap_archive for pin in claim["outputs"]):
         raise ValueError(f"{rule} has no marine gaps to override")
-    with np.load(evidence) as data:
+    with np.load(gap_archive) as data:
         if not data["has_shores"]:
             raise ValueError(f"{rule} has no eligible reference shores")
         width = int(data["width"])

@@ -65,12 +65,12 @@ def _contacts(
         if not active:
             continue
         _, ends, labels = overlay(*active)
-        donors = (ends, np.maximum.reduce(labels))
+        claim_row = (ends, np.maximum.reduce(labels))
         for row in (y - 1, y, y + 1):
             runs = spans[components.row_index.run_slice(row), 1:]
             if not len(runs):
                 continue
-            first, end, (owner, gap) = overlay(donors, complete_row(width, runs))
+            first, end, (owner, gap) = overlay(claim_row, complete_row(width, runs))
             # Only east and west wrap. On this row the touching cells are
             # the first and last cells of the assigned run.
             edges = (
@@ -115,7 +115,8 @@ def marine_rows(
 
     Args:
         grid: Native grid.
-        spans: In-scope (row, first, exclusive end, gap) runs with donors.
+        spans: In-scope (row, first, exclusive end, gap) runs in gaps that
+            border marine claims.
         contacts: Border runs (gap, owner, row, first, exclusive end).
 
     Yields:
@@ -168,8 +169,8 @@ class WaterGaps:
             (rows, runs[:, :2], order.argsort()[inverse] + 1)
         ).astype("<u4")
         self.contacts = _contacts(components, self.spans, claims)
-        self.has_donor = np.zeros(len(ids) + 1, bool)
-        self.has_donor[self.contacts[:, 0]] = True
+        self.has_bordering_claim = np.zeros(len(ids) + 1, bool)
+        self.has_bordering_claim[self.contacts[:, 0]] = True
 
     def partition(
         self,
@@ -196,7 +197,7 @@ class WaterGaps:
             number = self.numbers[key] if key is not None else 0
             if (
                 key is None
-                or not self.has_donor[number]
+                or not self.has_bordering_claim[number]
                 or number in selected
                 or shore_selection(self.components.grid, self.spans, number) != choice
             ):
@@ -205,7 +206,7 @@ class WaterGaps:
                 )
             selected[number] = self.components.cell_counts_by_component[key]
         chosen = np.array(sorted(selected), dtype="<u4")
-        use_water = self.has_donor.copy()
+        use_water = self.has_bordering_claim.copy()
         use_water[chosen] = False
         shore = []
         marine = [np.empty((0, 4), dtype="<u4")]
@@ -254,7 +255,7 @@ class WaterGaps:
     def save(
         self, directory: Path | str, chosen: np.ndarray, *, has_shores: bool
     ) -> None:
-        """Save compact evidence for review and generating future selections.
+        """Save gap spans, bordering claims and shore choices for review.
 
         Args:
             directory: Finished rule layer.

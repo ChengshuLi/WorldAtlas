@@ -178,17 +178,18 @@ class ConnectedScopes(unittest.TestCase):
             root = Path(temp)
             with self.open_scope(root, parent=parent) as context:
                 self.assertFalse((root / "temporary").exists())
-                clipped = context.parent_physical_grid
-                self.assertIs(context.parent_physical_grid, clipped)
-                self.assertEqual(clipped.stored_rows, range(3, 6))
-                self.assertEqual(clipped.row(4)[1].tolist(), [0])
-                self.assertEqual(clipped.crop(5, 0, 6).tolist(), [0, 1, 1, 1, 1, 0])
+                directory = context.water_grid_directory("water")
+                self.assertEqual(context.water_grid_directory("water"), directory)
+                with open_grid(directory, self.grid) as clipped:
+                    self.assertEqual(clipped.stored_rows, range(3, 6))
+                    self.assertEqual(clipped.row(4)[1].tolist(), [0])
+                    self.assertEqual(clipped.crop(5, 0, 6).tolist(), [0, 1, 1, 1, 1, 0])
 
     def test_reference_excludes_pocket_and_shares_snapshot_components(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             with self.open_scope(root) as context:
-                self.assertIs(context.parent_physical_grid, context.full_physical_grid)
+                self.assertEqual(context.water_grid_directory("water"), root / "physical")
                 results = [
                     execute_rule(context, rule, root / "snapshot", root / rule["id"])
                     for rule in context.rules
