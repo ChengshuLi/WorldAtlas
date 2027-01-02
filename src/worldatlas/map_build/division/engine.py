@@ -531,28 +531,21 @@ class ParentDivision:
         Returns:
             Open component grid owned by this division.
         """
+        if physical_class == "water":
+            # Reuse the water grid from connected_to when the scope matches.
+            # None keeps already assigned water cells in the search.
+            return self.eligible_component_grid("water", None, marine=marine)
+
         with self._cache_lock:
-            if physical_class == "water":
-                # Reuse the water grid from connected_to when the scope matches.
-                # None keeps already assigned water cells in the search.
-                components = self.eligible_component_grid("water", None, marine=marine)
-            elif physical_class in self._land_components:
-                # Dry land and landmasses each have a fixed grid for this parent.
-                components = self._land_components[physical_class]
-            else:
-                # Open the polygon-derived grid on first use and keep it open
-                # until all rules for this parent have finished.
+            # Dry land and landmasses each have a fixed grid for this parent.
+            if physical_class not in self._land_components:
+                # Keep the grid open until all rules for this parent have finished.
                 directory = self._land_component_directory(physical_class)
-                components = self._open_grid_resources.enter_context(
-                    ComponentGrid(directory, self.grid)
+                components = ComponentGrid(directory, self.grid)
+                self._land_components[physical_class] = (
+                    self._open_grid_resources.enter_context(components)
                 )
-                self._land_components[physical_class] = components
-            # Only dry land and water use cell totals for majority decisions.
-            if physical_class != "landmass":
-                # Read the cached property under the lock so concurrent rules
-                # compute the totals only once.
-                components.cell_counts_by_component
-            return components
+            return self._land_components[physical_class]
 
     def _land_component_directory(self, physical_class: str) -> Path:
         """Prepare the parent's dry-land or landmass components under the cache lock.

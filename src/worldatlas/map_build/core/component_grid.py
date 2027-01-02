@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
+import threading
 from contextlib import ExitStack
-from functools import cached_property
 from pathlib import Path
 from types import TracebackType
 from typing import Self
@@ -65,6 +65,8 @@ class ComponentGrid:
         """
         self.grid = grid
         self.directory = Path(component_directory)
+        self._counts: dict[int, int] | None = None
+        self._counts_lock = threading.Lock()
         self.resources = ExitStack()
         try:
             self.row_index = self.resources.enter_context(
@@ -124,9 +126,20 @@ class ComponentGrid:
             raise ValueError("component row outside grid")
         return np.asarray(self.runs[self.row_index.run_slice(row_index)])
 
-    @cached_property
+    @property
     def cell_counts_by_component(self) -> dict[int, int]:
         """Count all cells in each component once and cache the counts.
+
+        Returns:
+            Component IDs mapped to total cell counts.
+        """
+        with self._counts_lock:
+            if self._counts is None:
+                self._counts = self._count_cells()
+            return self._counts
+
+    def _count_cells(self) -> dict[int, int]:
+        """Sum the lengths of the runs in each component.
 
         Returns:
             Component IDs mapped to total cell counts.

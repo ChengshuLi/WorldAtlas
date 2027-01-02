@@ -179,7 +179,6 @@ class ConnectedScopes(unittest.TestCase):
             with self.open_scope(root, parent=parent) as context:
                 self.assertFalse((root / "temporary").exists())
                 water = context.eligible_component_grid("water", None)
-                self.assertNotIn("cell_counts_by_component", vars(water))
                 self.assertIs(water, context.physical_component_grid("water"))
                 self.assertEqual(sorted(water.cell_counts_by_component.values()), [4, 4])
                 self.assertEqual(water.row(3)[:, :2].tolist(), [[1, 5]])
