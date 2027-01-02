@@ -99,7 +99,7 @@ def nearest_basin_water(
         shores,
     )
     shore_edges_by_entity_id = basin_shore_counts["shore_edge_counts_by_entity_id"]
-    claims = nearest_water_rows(
+    basin_claim_rows = nearest_water_rows(
         scope.grid,
         chain((first_eligible_row,), eligible_rows),
         shores,
@@ -107,7 +107,7 @@ def nearest_basin_water(
         eligible_shore_owner_entity_ids=shore_edges_by_entity_id.keys(),
     )
     return {
-        **write_layer(directory, scope.grid, claims),
+        **write_layer(directory, scope.grid, basin_claim_rows),
         "participant_shore_edges": shore_edges_by_entity_id,
         "physical_water_cells": basin_shore_counts["water_cell_count"],
     }
@@ -135,29 +135,38 @@ def nearest_water(
         limit stays available to later rules.
     """
     eligible_rows = scope.iter_eligible_cell_rows()
-    chosen = None
-    streams = []
+    overridden_gap_numbers = None
+    claim_streams = []
     if gaps is not None:
-        shore, marine, chosen = gaps.partition(eligible_rows, scope.rule)
-        streams.append(marine_rows(scope.grid, marine, gaps.contacts))
-        eligible_rows = iter(shore)
+        shore_spans_by_row, marine_gap_spans, overridden_gap_numbers = gaps.partition(
+            eligible_rows, scope.rule
+        )
+        claim_streams.append(marine_rows(scope.grid, marine_gap_spans, gaps.contacts))
+        shore_search_rows = iter(shore_spans_by_row)
     elif scope.rule.get("land_shore_overrides"):
         raise ValueError("shore overrides require an earlier marine claim")
-    first = next(eligible_rows, None)
-    if first is None and gaps is None:
+    else:
+        shore_search_rows = eligible_rows
+
+    first_shore_search_row = next(shore_search_rows, None)
+    if first_shore_search_row is None and gaps is None:
         return write_layer(directory, scope.grid, ())
-    shores = context.shore_references_for_water(scope.starting_ownership)
-    if first is not None:
-        streams.append(
+    reference_shores = context.shore_references_for_water(scope.starting_ownership)
+    if first_shore_search_row is not None:
+        claim_streams.append(
             nearest_water_rows(
                 scope.grid,
-                chain((first,), eligible_rows),
-                shores,
+                chain((first_shore_search_row,), shore_search_rows),
+                reference_shores,
                 distance_limit,
                 column_windows=scope.assignment_column_windows,
             )
         )
-    report = write_layer(directory, scope.grid, merge_rows(streams))
-    if gaps is not None and chosen is not None:
-        gaps.save(directory, chosen, has_shores=bool(shores.shore_owner_entity_ids))
+    report = write_layer(directory, scope.grid, merge_rows(claim_streams))
+    if gaps is not None and overridden_gap_numbers is not None:
+        gaps.save(
+            directory,
+            overridden_gap_numbers,
+            has_shores=bool(reference_shores.shore_owner_entity_ids),
+        )
     return report
