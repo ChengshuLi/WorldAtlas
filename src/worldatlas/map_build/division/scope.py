@@ -280,9 +280,9 @@ class Scope:
             and eligibility flags (0 or 1).
         """
         for y in self.assignment_row_range:
-            runs = self.eligible_cell_runs_for_row(y)
-            if runs[1].any():
-                yield y, runs
+            ends, eligible = self.eligible_cell_runs_for_row(y)
+            if eligible.any():
+                yield y, (ends, eligible)
 
     def iter_eligible_spans(self) -> Iterator[tuple[int, np.ndarray]]:
         """Read eligible cells as sparse spans for the shore search.
