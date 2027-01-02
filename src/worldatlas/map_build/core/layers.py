@@ -58,14 +58,16 @@ def covers_grid(grid: Grid, counts: dict[str, int]) -> bool:
 
 
 def merge_spans(parts: list[np.ndarray]) -> np.ndarray:
-    """Combine disjoint contributions to a single map row.
+    """Merge disjoint spans in map order.
 
     Args:
-        parts: One or more arrays of (start, exclusive end, code) spans,
-            each already in column order.
+        parts: One or more ordered arrays of (start, exclusive end, code)
+            for a single row, or (row, start, exclusive end, code) for
+            tiles supplied from west to east.
 
     Returns:
-        All spans in column order. The row writer checks for overlaps.
+        Spans sorted by the first column of the array. A stable sort keeps
+        spans on the same row in west-to-east order across tiles.
     """
     if len(parts) == 1:
         return parts[0]

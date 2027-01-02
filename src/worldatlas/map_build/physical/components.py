@@ -10,6 +10,7 @@ from zipfile import ZipFile, ZipInfo
 import numpy as np
 
 from worldatlas.map_build.core.grid import Grid, GridWindow
+from worldatlas.map_build.core.layers import merge_spans
 from worldatlas.map_build.core.rle import RowRunIndex, write_row_index
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
@@ -88,8 +89,7 @@ def read_tile_band(
         parts.append(runs.T)
     if not parts:
         return np.empty((0, 4), dtype=np.uint32)
-    runs = np.concatenate(parts)
-    return runs[runs[:, 0].argsort(kind="stable")]
+    return merge_spans(parts)
 
 
 def _strips(
