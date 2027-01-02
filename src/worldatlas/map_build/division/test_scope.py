@@ -178,7 +178,7 @@ class ScopeRows(unittest.TestCase):
         self.assertEqual(
             list(
                 iter_shore_search_masks(
-                    scope.iter_eligible_cell_rows(), scope.assignment_column_windows
+                    scope.iter_eligible_spans(), scope.assignment_column_windows
                 )
             ),
             [],
@@ -303,7 +303,7 @@ class ScopeRows(unittest.TestCase):
                 scope = Scope(rule, grid, *data, lambda physical_class: None)
                 batches = list(
                     iter_shore_search_masks(
-                        scope.iter_eligible_cell_rows(), scope.assignment_column_windows
+                        scope.iter_eligible_spans(), scope.assignment_column_windows
                     )
                 )
                 self.assertEqual(
@@ -459,7 +459,7 @@ class ScopeRows(unittest.TestCase):
                 )
                 expected_rows = [(row, [[18, 19, 1]]) for row in (8, 9, 10)]
                 self.assertEqual(
-                    [(y, spans.tolist()) for y, spans in scope.iter_eligible_cell_rows()],
+                    [(y, spans.tolist()) for y, spans in scope.iter_eligible_spans()],
                     expected_rows,
                 )
                 component_scope = Scope(
@@ -468,7 +468,7 @@ class ScopeRows(unittest.TestCase):
                 self.assertEqual(
                     [
                         (y, spans.tolist())
-                        for y, spans in component_scope.iter_eligible_cell_rows()
+                        for y, spans in component_scope.iter_eligible_spans()
                     ],
                     expected_rows,
                 )

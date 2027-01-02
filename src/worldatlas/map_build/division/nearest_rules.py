@@ -134,12 +134,11 @@ def nearest_water(
         Claim layer report with counts by owner. Water past the distance
         limit stays available to later rules.
     """
-    eligible_rows = scope.iter_eligible_cell_rows()
     overridden_gap_numbers = None
     claim_streams = []
     if gaps is not None:
         shore_spans_by_row, marine_gap_spans, overridden_gap_numbers = gaps.partition(
-            eligible_rows, scope.rule
+            scope
         )
         if len(marine_gap_spans):
             claim_streams.append(
@@ -149,7 +148,7 @@ def nearest_water(
     elif scope.rule.get("land_shore_overrides"):
         raise ValueError("shore overrides require an earlier marine claim")
     else:
-        shore_search_rows = eligible_rows
+        shore_search_rows = scope.iter_eligible_spans()
 
     first_shore_search_row = next(shore_search_rows, None)
     if first_shore_search_row is None and gaps is None:

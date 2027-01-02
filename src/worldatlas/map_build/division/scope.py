@@ -272,21 +272,26 @@ class Scope:
                 rows[y] = runs
         return rows
 
-    def iter_eligible_cell_rows(
-        self,
-    ) -> Iterator[tuple[int, np.ndarray]]:
-        """Read the nonempty rows of cells the rule can claim.
+    def iter_eligible_runs(self) -> Iterator[tuple[int, tuple[np.ndarray, np.ndarray]]]:
+        """Read full-width runs for rows with at least one eligible cell.
 
         Yields:
-            (row_index, spans), where each span is a (first_column,
-            exclusive_end_column, 1) row of the array.
+            Global row and a pair of arrays containing exclusive run ends
+            and eligibility flags (0 or 1).
         """
-        for row_index in self.assignment_row_range:
-            eligible_spans = nonzero_row_spans(
-                *self.eligible_cell_runs_for_row(row_index)
-            )
-            if len(eligible_spans):
-                yield row_index, eligible_spans
+        for y in self.assignment_row_range:
+            runs = self.eligible_cell_runs_for_row(y)
+            if runs[1].any():
+                yield y, runs
+
+    def iter_eligible_spans(self) -> Iterator[tuple[int, np.ndarray]]:
+        """Read eligible cells as sparse spans for the shore search.
+
+        Yields:
+            Global row and (first column, exclusive end, 1) spans.
+        """
+        for y, runs in self.iter_eligible_runs():
+            yield y, nonzero_row_spans(*runs)
 
     def iter_physical_and_eligible_cell_rows(
         self,

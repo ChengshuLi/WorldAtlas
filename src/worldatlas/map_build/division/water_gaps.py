@@ -30,6 +30,7 @@ from worldatlas.shared.files import FilePin, read_json, verify_pins
 
 if TYPE_CHECKING:
     from worldatlas.map_build.division.engine import OwnershipReceipt
+    from worldatlas.map_build.division.scope import Scope
 
 GAP_ARCHIVE = "water-gaps.npz"
 
@@ -260,15 +261,12 @@ class WaterGaps:
         return sizes
 
     def partition(
-        self,
-        eligible: Iterator[tuple[int, np.ndarray]],
-        rule: CompiledRule,
+        self, scope: Scope
     ) -> tuple[list[tuple[int, np.ndarray]], np.ndarray, np.ndarray]:
         """Split one rule's eligible runs between the shore and marine searches.
 
         Args:
-            eligible: Sorted rows of eligible spans.
-            rule: Final water rule with any saved shore choices.
+            scope: Eligible cells and saved shore choices for the final water rule.
 
         Returns:
             Shore rows, in-scope marine runs and the selected gap numbers.
@@ -276,7 +274,7 @@ class WaterGaps:
         Raises:
             ValueError: A choice no longer identifies a distinct eligible gap.
         """
-        override_sizes = self._override_sizes(rule)
+        override_sizes = self._override_sizes(scope.rule)
         overridden_gaps = np.array(sorted(override_sizes), dtype="<u4")
         use_marine_claims = self.has_bordering_claim.copy()
         use_marine_claims[overridden_gaps] = False
@@ -284,10 +282,10 @@ class WaterGaps:
         marine_spans = [np.empty((0, 4), dtype="<u4")]
         covered_cells = np.zeros_like(use_marine_claims, dtype=np.uint64)
         width = self.components.grid.width
-        for y, scope in eligible:
+        for y, eligible_runs in scope.iter_eligible_runs():
             gap_runs = self.spans[self.components.row_index.run_slice(y), 1:]
             starts, ends, (inside, gap_numbers) = overlay(
-                complete_row(width, scope), complete_row(width, gap_runs)
+                eligible_runs, complete_row(width, gap_runs)
             )
             in_scope = inside != 0
             if override_sizes:
@@ -309,7 +307,7 @@ class WaterGaps:
         for index, (number, size) in enumerate(override_sizes.items(), 1):
             if covered_cells[number] != size:
                 raise ValueError(
-                    f"{rule['id']}: shore override {index} for gap {number} "
+                    f"{scope.rule['id']}: shore override {index} for gap {number} "
                     "extends outside nearest_water scope"
                 )
         return (

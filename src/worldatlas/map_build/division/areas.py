@@ -46,18 +46,11 @@ def assign_area(scope: Scope, target: int, directory: Path | str) -> LayerReport
         Layer report with bounds, run count, and cell count for the child.
     """
 
-    def rows() -> Iterator[tuple[int, np.ndarray, np.ndarray]]:
-        """Reuse the eligibility runs without converting them to spans.
-
-        Yields:
-            Row number, exclusive run ends and target IDs with zero in gaps.
-        """
-        for y in scope.assignment_row_range:
-            ends, eligible = scope.eligible_cell_runs_for_row(y)
-            if eligible.any():
-                yield y, ends, eligible * target
-
-    return write_run_rows(directory, scope.grid, rows(), trim_empty_rows=True)
+    rows = (
+        (y, ends, eligible * target)
+        for y, (ends, eligible) in scope.iter_eligible_runs()
+    )
+    return write_run_rows(directory, scope.grid, rows, trim_empty_rows=True)
 
 
 def owner_spans(runs: np.ndarray, ids: np.ndarray, owners: np.ndarray) -> np.ndarray:
@@ -297,8 +290,7 @@ def _claim_rows(
     owners_by_class = (
         component_owners(scope, faces) if scope.rule["unit"] == "component" else {}
     )
-    for row_index in scope.assignment_row_range:
-        eligible_cell_runs = scope.eligible_cell_runs_for_row(row_index)
+    for row_index, eligible_cell_runs in scope.iter_eligible_runs():
         if owners_by_class:
             owner_spans_by_class = []
             for physical_class, (component_ids, child_ids) in owners_by_class.items():
@@ -322,5 +314,4 @@ def _claim_rows(
                 f"{column_index},{row_index} has no face label"
             )
         owner_ids = np.where(eligible_codes != 0, proposed_owner_ids, 0)
-        if owner_ids.any():
-            yield row_index, ends.astype(np.uint32, copy=False), owner_ids
+        yield row_index, ends.astype(np.uint32, copy=False), owner_ids
