@@ -106,9 +106,11 @@ See [division rules](division/README.md#how-it-works) for scope selectors, compo
 | 1 | Explicit `assign_area` and `divide_area` | Apply area and boundary rules. Area rules name one child. Boundary rules cut the scope and use points to label the resulting faces. |
 | 2 | Land or mixed `assign_area` and `divide_area` with `unassigned_only` | Fill unassigned cells within each rule’s scope. |
 | 3 | `nearest_land` | Assign each remaining land component to the owner of the nearest reference shore. Reference points identify which components supply those shores. Check that every land cell has an owner. |
-| 4 | `nearest_coastal_water` and `nearest_basin_water` | Apply the [coastal and basin rules](water/README.md#which-cells-and-shores-each-rule-uses) to the same land assignments. See the [World water policy](../../../docs/data-strategy.md#water-rules) for the coastal limit. |
-| 5 | Water `assign_area` and `divide_area` with `unassigned_only` | Use polygons or boundary lines to assign remaining water. |
+| 4 | Water `assign_area` and `divide_area` with `unassigned_only` | Use polygons or boundary lines to assign remaining water. |
+| 5 | `nearest_coastal_water` and `nearest_basin_water` | Apply the [coastal and basin rules](water/README.md#which-cells-and-shores-each-rule-uses) to the same starting assignments. |
 | 6 | `nearest_water` | Assign [remaining water](water/README.md#remaining-water) within the rule’s scope. Check that every cell in the parent has an owner. |
+
+World alone reverses steps 4 and 5 so the [four ocean polygons](../../../docs/data-strategy.md#water-rules) fill open water after coastal and basin assignments.
 
 Rules within a step can run in parallel because they all read the same starting assignments. The builder merges their claims before the next step. If two rules claim the same cell, they must agree on its owner. The builder also checks that the owner can contain that cell’s physical class.
 

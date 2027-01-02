@@ -94,7 +94,7 @@ class HierarchyTests(unittest.TestCase):
             if requirements.required_physical_class in (None, physical_class)
             and requirements.required_unit in (None, unit)
         ]
-        groups = (*land_phase_rule_groups(rules), *water_phase_rule_groups(rules))
+        groups = (*land_phase_rule_groups(rules), *water_phase_rule_groups(0, rules))
         self.assertCountEqual(
             [rule["id"] for rule in rules],
             [rule["id"] for _, members in groups for rule in members],

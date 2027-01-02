@@ -3,7 +3,7 @@
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Literal, NamedTuple, cast
+from typing import Literal, NamedTuple, NotRequired, cast
 
 from pydantic import TypeAdapter, ValidationError
 from shapely.geometry import mapping
@@ -106,6 +106,7 @@ class ParentDivisionDefinition(DivisionReuseInputs):
     """Record all inputs needed to reuse a finished parent division."""
 
     rules_sha256: str
+    water_fill_before_shores: NotRequired[Literal[True]]
 
 
 @dataclass(frozen=True)

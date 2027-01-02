@@ -133,40 +133,44 @@ def land_phase_rule_groups(
 
 
 def water_phase_rule_groups(
+    parent_id: int,
     rules: Sequence[CompiledRule],
 ) -> tuple[tuple[str, list[CompiledRule]], ...]:
-    """Group shore assignments, geographic water fills, and nearest-water rules.
+    """Order water fills and shore searches before the final nearest-water rule.
 
     Args:
+        parent_id: ID of the entity being divided.
         rules: Compiled rules for the parent.
 
     Returns:
         Ordered (group_name, rule_list) pairs.
     """
-    return (
-        (
-            "shore-water",
-            [
-                rule
-                for rule in rules
-                if rule["operation"] in ("nearest_coastal_water", "nearest_basin_water")
-            ],
-        ),
-        (
-            "geographic-water-fill",
-            [
-                rule
-                for rule in rules
-                if rule["operation"] in AREA_OPERATIONS
-                and rule["unassigned_only"]
-                and rule["physical_class"] == "water"
-            ],
-        ),
-        (
-            "nearest-water",
-            [rule for rule in rules if rule["operation"] == "nearest_water"],
-        ),
+    fills = (
+        "geographic-water-fill",
+        [
+            rule
+            for rule in rules
+            if rule["operation"] in AREA_OPERATIONS
+            and rule["unassigned_only"]
+            and rule["physical_class"] == "water"
+        ],
     )
+    shores = (
+        "shore-water",
+        [
+            rule
+            for rule in rules
+            if rule["operation"] in ("nearest_coastal_water", "nearest_basin_water")
+        ],
+    )
+    nearest = (
+        "nearest-water",
+        [rule for rule in rules if rule["operation"] == "nearest_water"],
+    )
+    # World assigns the oceans only after reserving coastal and basin water.
+    if parent_id == 0:
+        return shores, fills, nearest
+    return fills, shores, nearest
 
 
 def merge_claims(
@@ -1059,7 +1063,7 @@ class ParentDivision:
         Raises:
             ValueError: A cell in the parent still lacks an owner.
         """
-        for name, rules in water_phase_rule_groups(self.rules):
+        for name, rules in water_phase_rule_groups(self.parent_id, self.rules):
             self.run_rule_group(name, rules)
         self.require_all_cells_assigned()
         return self.current_ownership_directory

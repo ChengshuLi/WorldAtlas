@@ -114,6 +114,40 @@ class MarineTests(unittest.TestCase):
         with open_grid(result["directory"], self.grid) as layer:
             return np.stack([layer.crop(y, 0, 24) for y in range(12)])
 
+    def test_only_world_reserves_basin_water_before_polygon_fills(self):
+        geo = self.geo
+        geo["rules"][1]["unassigned_only"] = True
+        geo["rules"].append(
+            dict(geo["rules"][-1], id="basin", operation="nearest_basin_water")
+        )
+        geo["rule_features"].append(
+            dict(rule_id="basin", feature_id="12", role="scope_area")
+        )
+        # At World, the shore owner gets the basin before the ocean fill.
+        self.assertEqual(self.build()[5, 2], 11)
+
+        # Run the same rules inside a parent that contains the whole fixture.
+        for record in geo["rules"] + geo["entities"][1:]:
+            record["parent_id"] = 1
+        geo["entities"].append(dict(id=1, parent_id=0, physical_class="mixed"))
+        geo["rules"].append(
+            dict(
+                id="parent", parent_id=0, operation="assign_area",
+                physical_class="mixed", unit="cell", unassigned_only=False,
+            )
+        )
+        geo["rule_targets"].append(
+            dict(rule_id="parent", entity_id=1, label_point_id=None)
+        )
+        result = self.build("local")
+        self.assertEqual(result[5, 2], 12)
+        self.assertEqual(result[7, 2], 11)
+        definition = read_json(self.root / "local/parent-1/definition.json")
+        self.assertTrue(definition["water_fill_before_shores"])
+        again = self.build("again", reuse=self.root / "local")
+        np.testing.assert_array_equal(result, again)
+        self.assertTrue(read_json(self.root / "again/parent-1/result.json")["reused"])
+
     def test_default_and_override(self):
         actual = self.build()
         self.assertEqual(actual[5].tolist(), [12] * 12 + [13] * 11 + [12])

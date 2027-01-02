@@ -37,6 +37,7 @@ from worldatlas.map_build.division.engine import (
     OwnershipReceipt,
     ParentDivision,
     RuleGroupReceipt,
+    water_phase_rule_groups,
 )
 from worldatlas.map_build.division.shores import ShoreGeometry
 from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE
@@ -142,6 +143,12 @@ def parent_division_reuse_inputs(
         **shared_reuse_inputs,
         rules_sha256=sha256_json(compiled.rules),
     )
+    # Earlier builds shared water first. Only parents with both groups can change.
+    water_order = [
+        name for name, rules in water_phase_rule_groups(parent, compiled.rules) if rules
+    ]
+    if water_order[:2] == ["geographic-water-fill", "shore-water"]:
+        parent_definition["water_fill_before_shores"] = True
     return shared_reuse_inputs, parent_definition
 
 
