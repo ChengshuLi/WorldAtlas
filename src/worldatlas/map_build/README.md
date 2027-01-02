@@ -103,8 +103,8 @@ See [division rules](division/README.md#how-it-works) for scope selectors, compo
 
 | Order | Rule operations | Calculation |
 | --- | --- | --- |
-| 1 | Explicit `assign_area` and `divide_area` | Apply area and boundary rules. Area rules name one child. Boundary rules cut the scope and use points to label the resulting faces. |
-| 2 | `assign_area` and `divide_area` with `unassigned_only` | Fill unassigned land and water within each rule’s scope. |
+| 1 | `assign_area` and `divide_area` with `unassigned_only=false` | Apply area and boundary rules. Area rules name one child. Boundary rules cut the scope and use points to label the resulting faces. |
+| 2 | `assign_area` and `divide_area` with `unassigned_only=true` | Fill unassigned land and water within each rule’s scope. |
 | 3 | `nearest_land` | Assign each remaining land component to the owner of the nearest reference shore. Reference points identify which components supply those shores. Check that every land cell has an owner. |
 | 4 | `nearest_coastal_water` and `nearest_basin_water` | Apply the [coastal and basin rules](water/README.md#which-cells-and-shores-each-rule-uses) to the same starting assignments. |
 | 5 | `nearest_water` | Assign [remaining water](water/README.md#remaining-water) within the rule’s scope. Check that every cell in the parent has an owner. |

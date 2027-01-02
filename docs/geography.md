@@ -73,7 +73,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 Follow the [Neon naming conventions](../database/README.md#naming-geography-records) when creating recipes, features, rules and targets.
 
-For a parent with land, use the four stages below to choose the rules. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier assignments. The builder groups the rules into [five execution steps](../src/worldatlas/map_build/README.md#inside-one-parent-division), with a different water assignment order for World.
+For a parent with land, use the four stages below to choose the rules. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier assignments. See the [execution order](../src/worldatlas/map_build/README.md#inside-one-parent-division) for how the builder groups these rules and when it applies the World ocean polygons.
 
 1. **Establish child boundaries, water extents and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
    - **Assigning water explicitly.** Use `assign_area` with a published `scope_area` to give a whole body of water to one child, whether mixed or water-only. To split a specific basin, use `divide_area` with its `scope_area`, a boundary and labels. Without a scope the rule covers all water in the parent. Use `physical_class=water` and `unit=cell` to leave island land untouched. Start with `unassigned_only=false`. For a sea, set `marine_only=true` to exclude inland water beneath the outline.
