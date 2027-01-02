@@ -106,7 +106,7 @@ class ParentDivisionDefinition(DivisionReuseInputs):
     """Record all inputs needed to reuse a finished parent division."""
 
     rules_sha256: str
-    water_fill_before_shores: NotRequired[Literal[True]]
+    water_fill_with_land: NotRequired[Literal[True]]
 
 
 @dataclass(frozen=True)

@@ -95,82 +95,39 @@ def rule_directory(calculation: Path | str, rule_id: str) -> Path:
     return Path(calculation) / ("rule-" + key)
 
 
-def land_phase_rule_groups(
-    rules: Sequence[CompiledRule],
-) -> tuple[tuple[str, list[CompiledRule]], ...]:
-    """Group explicit assignments, geographic land fills, and nearest-land rules.
-
-    Args:
-        rules: Compiled rules for the parent.
-
-    Returns:
-        Ordered (group_name, rule_list) pairs.
-    """
-    return (
-        (
-            "explicit",
-            [
-                rule
-                for rule in rules
-                if rule["operation"] in AREA_OPERATIONS and not rule["unassigned_only"]
-            ],
-        ),
-        (
-            "geographic-land-fill",
-            [
-                rule
-                for rule in rules
-                if rule["operation"] in AREA_OPERATIONS
-                and rule["unassigned_only"]
-                and rule["physical_class"] != "water"
-            ],
-        ),
-        (
-            "nearest-land",
-            [rule for rule in rules if rule["operation"] == "nearest_land"],
-        ),
-    )
-
-
-def water_phase_rule_groups(
-    parent_id: int,
-    rules: Sequence[CompiledRule],
-) -> tuple[tuple[str, list[CompiledRule]], ...]:
-    """Order water fills and shore searches before the final nearest-water rule.
+def rule_groups(
+    parent_id: int, rules: Sequence[CompiledRule]
+) -> dict[str, list[CompiledRule]]:
+    """Group rules by the starting assignments they share, in execution order.
 
     Args:
         parent_id: ID of the entity being divided.
         rules: Compiled rules for the parent.
 
     Returns:
-        Ordered (group_name, rule_list) pairs.
+        Ordered groups, including empty steps so land coverage is always checked.
     """
-    fills = (
-        "geographic-water-fill",
-        [
-            rule
-            for rule in rules
-            if rule["operation"] in AREA_OPERATIONS
-            and rule["unassigned_only"]
-            and rule["physical_class"] == "water"
-        ],
-    )
-    shores = (
-        "shore-water",
-        [
+    areas = [rule for rule in rules if rule["operation"] in AREA_OPERATIONS]
+    fills = [rule for rule in areas if rule["unassigned_only"]]
+    oceans = []
+    if parent_id == 0:
+        # World reserves coastal and basin water before filling the open oceans.
+        oceans = [rule for rule in fills if rule["physical_class"] == "water"]
+        fills = [rule for rule in fills if rule["physical_class"] != "water"]
+    return {
+        "explicit": [rule for rule in areas if not rule["unassigned_only"]],
+        "geographic-fill": fills,
+        "nearest-land": [rule for rule in rules if rule["operation"] == "nearest_land"],
+        "shore-water": [
             rule
             for rule in rules
             if rule["operation"] in ("nearest_coastal_water", "nearest_basin_water")
         ],
-    )
-    nearest = (
-        "nearest-water",
-        [rule for rule in rules if rule["operation"] == "nearest_water"],
-    )
-    # World assigns the oceans only after reserving coastal and basin water.
-    if parent_id == 0:
-        return shores, fills, nearest
-    return fills, shores, nearest
+        "geographic-water-fill": oceans,
+        "nearest-water": [
+            rule for rule in rules if rule["operation"] == "nearest_water"
+        ],
+    }
 
 
 def merge_claims(
@@ -1048,14 +1005,8 @@ class ParentDivision:
                         f"parent {self.parent_id}: unassigned {physical_class or 'geographic'} cell {x},{y}"
                     )
 
-    def run_land_phase(self) -> None:
-        """Run the land rule groups and check that all land cells have an owner."""
-        for name, rules in land_phase_rule_groups(self.rules):
-            self.run_rule_group(name, rules)
-        self.require_all_cells_assigned("land")
-
-    def run_water_phase(self) -> Path:
-        """Run water rules after the land phase and check the entire parent.
+    def run(self) -> Path:
+        """Merge each group and check land coverage before sharing water by shore.
 
         Returns:
             Directory containing the completed ownership grid.
@@ -1063,7 +1014,9 @@ class ParentDivision:
         Raises:
             ValueError: A cell in the parent still lacks an owner.
         """
-        for name, rules in water_phase_rule_groups(self.parent_id, self.rules):
+        for name, rules in rule_groups(self.parent_id, self.rules).items():
             self.run_rule_group(name, rules)
+            if name == "nearest-land":
+                self.require_all_cells_assigned("land")
         self.require_all_cells_assigned()
         return self.current_ownership_directory

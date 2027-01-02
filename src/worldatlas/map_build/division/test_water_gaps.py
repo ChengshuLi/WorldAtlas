@@ -116,6 +116,7 @@ class MarineTests(unittest.TestCase):
 
     def test_only_world_reserves_basin_water_before_polygon_fills(self):
         geo = self.geo
+        geo["rules"][0]["unassigned_only"] = True
         geo["rules"][1]["unassigned_only"] = True
         geo["rules"].append(
             dict(geo["rules"][-1], id="basin", operation="nearest_basin_water")
@@ -142,11 +143,18 @@ class MarineTests(unittest.TestCase):
         result = self.build("local")
         self.assertEqual(result[5, 2], 12)
         self.assertEqual(result[7, 2], 11)
-        definition = read_json(self.root / "local/parent-1/definition.json")
-        self.assertTrue(definition["water_fill_before_shores"])
+        local = self.root / "local/parent-1"
+        groups = read_json(local / "result.json")["groups"]
+        self.assertEqual(set(groups["geographic-fill"]["claims"]), {"11", "12"})
+        self.assertTrue(read_json(local / "definition.json")["water_fill_with_land"])
         again = self.build("again", reuse=self.root / "local")
         np.testing.assert_array_equal(result, again)
         self.assertTrue(read_json(self.root / "again/parent-1/result.json")["reused"])
+
+        # A mixed fill cannot silently take precedence over a competing water fill.
+        geo["rules"][0]["physical_class"] = "mixed"
+        with self.assertRaisesRegex(ValueError, "ownership conflict"):
+            self.build("conflict")
 
     def test_default_and_override(self):
         actual = self.build()
