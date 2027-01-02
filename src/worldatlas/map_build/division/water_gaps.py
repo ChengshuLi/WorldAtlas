@@ -16,6 +16,7 @@ from worldatlas.map_build.core.rle import (
     RowRunGrid,
     RowRunIndex,
     complete_row,
+    open_grid,
     overlay,
     rows_from_spans,
 )
@@ -23,7 +24,7 @@ from worldatlas.map_build.division.contracts import CompiledRule
 from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.inputs.selection_types import LandShoreOverride
-from worldatlas.shared.files import FilePin
+from worldatlas.shared.files import FilePin, read_json, verify_pins
 
 if TYPE_CHECKING:
     from worldatlas.map_build.division.engine import OwnershipReceipt
@@ -64,6 +65,51 @@ def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> LandShoreOver
         latitude=float(grid.latitude(int(y))),
         footprint_sha256=digest.hexdigest(),
     )
+
+
+def build_land_shore_overrides(
+    parent: Path, rule_id: str, gap_numbers: list[int]
+) -> list[LandShoreOverride]:
+    """Translate this pass's gap numbers to persistent shore choices.
+
+    Args:
+        parent: Completed division/parent-N folder.
+        rule_id: ID of the final nearest_water rule.
+        gap_numbers: Gap numbers to add, keeping existing choices.
+
+    Returns:
+        Complete land_shore_overrides field for the next pass.
+
+    Raises:
+        ValueError: The rule cannot choose shores for a requested gap.
+    """
+    receipt = read_json(parent / "result.json")
+    group = receipt["groups"].get("nearest-water")
+    if not group or rule_id not in group["claims"]:
+        raise ValueError(f"{rule_id} is not a nearest_water rule in this pass")
+    claim = group["claims"][rule_id]
+    verify_pins(claim["outputs"])
+    archive = gap_archive_pin(claim)
+    if archive is None:
+        raise ValueError(f"{rule_id} has no marine gaps to override")
+    with np.load(archive["path"]) as data:
+        if not data["has_shores"]:
+            raise ValueError(f"{rule_id} has no eligible reference shores")
+        width = int(data["width"])
+        grid = Grid(width, int(data["height"]), 360 / width)
+        spans = data["spans"]
+        available = set(data["contacts"][:, 0])
+        chosen = sorted(set(gap_numbers).union(map(int, data["overrides"])))
+    result = []
+    with open_grid(claim["directory"], grid) as layer:
+        for number in chosen:
+            if number not in available or not all(
+                layer.crop(int(y), int(first), int(end)).all()
+                for y, first, end, _ in spans[spans[:, 3] == number]
+            ):
+                raise ValueError(f"{rule_id} cannot override gap {number} in this pass")
+            result.append(shore_selection(grid, spans, number))
+    return result
 
 
 def _contacts(

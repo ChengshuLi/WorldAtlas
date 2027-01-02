@@ -107,8 +107,7 @@ Each division checks that only its direct children claim cells and that they cov
 | [`shores.py`](shores.py) | Shared physical shore extraction, owner attachment and indexes. |
 | [`nearest_rules.py`](nearest_rules.py) | Choose references and eligible cells for each of the four nearest operations. |
 | [`nearest_shore_claims.py`](nearest_shore_claims.py) | Write the cells or components claimed by each nearest-shore rule. |
-| [`water_gaps.py`](water_gaps.py) | Identify marine gaps and bordering claims, apply shore overrides and save the results for review. |
-| [`land_shore_overrides.py`](land_shore_overrides.py) | Convert reviewed gap numbers into shore overrides for the next pass. |
+| [`water_gaps.py`](water_gaps.py) | Identify marine gaps and bordering claims, record them for review and handle land-shore overrides. |
 | [`engine.py`](engine.py) | Parent execution, checkpoints, stage dependencies and coverage. |
 | [`hierarchy.py`](hierarchy.py) | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
 | [`encoding.py`](encoding.py) | Convert ownership and physical class to published map codes. |
