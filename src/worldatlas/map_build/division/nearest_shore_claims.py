@@ -1,4 +1,4 @@
-"""Write claims for land components and water cells using their nearest shores."""
+"""Calculate land and water assignments using nearest shores."""
 
 from collections.abc import Collection, Iterator, Set
 from itertools import accumulate, groupby
@@ -180,7 +180,7 @@ def _single_owner_rows(
 def nearest_water_rows(
     grid: Grid,
     eligible_rows: Iterator[tuple[int, np.ndarray]],
-    reference_cells: OwnedShoreRuns,
+    reference_shores: OwnedShoreRuns,
     distance_limit: float | None = None,
     *,
     column_windows: tuple[tuple[int, int], ...],
@@ -192,11 +192,11 @@ def nearest_water_rows(
         grid: Full map dimensions.
         eligible_rows: Nonempty stream of sorted (row, spans) records of cells
             the rule can claim.
-        reference_cells: Labelled shore runs and spatial indexes.
+        reference_shores: Labelled shore runs and spatial indexes.
         distance_limit: Optional cutoff in metres for cell assignments.
         column_windows: Disjoint column ranges containing the eligible cells.
         eligible_shore_owner_entity_ids: Distinct owner IDs whose shores the rule
-            may use. None uses every owner in reference_cells. An empty collection
+            may use. None uses every owner in reference_shores. An empty collection
             means there are no eligible owners.
 
     Returns:
@@ -205,7 +205,7 @@ def nearest_water_rows(
     Raises:
         ValueError: The prepared cells cannot be assigned.
     """
-    shore_owner_entity_ids = reference_cells.shore_owner_entity_ids
+    shore_owner_entity_ids = reference_shores.shore_owner_entity_ids
     if eligible_shore_owner_entity_ids is not None:
         requested = set(eligible_shore_owner_entity_ids)
         missing = requested.difference(shore_owner_entity_ids)
@@ -220,7 +220,7 @@ def nearest_water_rows(
     if len(shore_owner_entity_ids) == 1 and distance_limit is None:
         # Every eligible cell goes to the sole owner, so skip the distance search.
         return _single_owner_rows(eligible_rows, shore_owner_entity_ids[0])
-    reference_indexes = reference_cells.indexes
+    reference_indexes = reference_shores.indexes
     shore_indexes = {
         entity_id: reference_indexes[entity_id] for entity_id in shore_owner_entity_ids
     }
