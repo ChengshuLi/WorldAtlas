@@ -1,10 +1,13 @@
 """Continue explicit marine claims into gaps on the pre-fill ownership map."""
 
+from __future__ import annotations
+
 from collections.abc import Iterable, Iterator, Sequence
 from hashlib import sha256
 from itertools import groupby
 from operator import itemgetter
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
@@ -16,8 +19,25 @@ from worldatlas.map_build.division.contracts import CompiledRule
 from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
 from worldatlas.map_build.division.shores import OwnedShoreRuns
 from worldatlas.map_build.inputs.selection_types import LandShoreOverride
+from worldatlas.shared.files import FilePin
+
+if TYPE_CHECKING:
+    from worldatlas.map_build.division.engine import OwnershipReceipt
 
 GAP_ARCHIVE = "water-gaps.npz"
+
+
+def gap_archive_pin(claim: OwnershipReceipt) -> FilePin | None:
+    """Find the gap archive recorded for this claim.
+
+    Args:
+        claim: Saved outputs of a nearest_water rule.
+
+    Returns:
+        The archive path and checksum, or None if the rule recorded no archive.
+    """
+    archive = Path(claim["directory"]) / GAP_ARCHIVE
+    return next((pin for pin in claim["outputs"] if Path(pin["path"]) == archive), None)
 
 
 def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> LandShoreOverride:

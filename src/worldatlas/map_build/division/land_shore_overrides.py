@@ -8,7 +8,7 @@ import numpy as np
 
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import open_grid
-from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE, shore_selection
+from worldatlas.map_build.division.water_gaps import gap_archive_pin, shore_selection
 from worldatlas.map_build.inputs.selection_types import LandShoreOverride
 from worldatlas.shared.files import read_json, verify_pins
 
@@ -33,11 +33,10 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[LandShoreOve
         raise ValueError(f"{rule} is not a nearest_water rule in this pass")
     claim = group["claims"][rule]
     verify_pins(claim["outputs"])
-    directory = Path(claim["directory"])
-    gap_archive = directory / GAP_ARCHIVE
-    if not any(Path(pin["path"]) == gap_archive for pin in claim["outputs"]):
+    archive = gap_archive_pin(claim)
+    if archive is None:
         raise ValueError(f"{rule} has no marine gaps to override")
-    with np.load(gap_archive) as data:
+    with np.load(archive["path"]) as data:
         if not data["has_shores"]:
             raise ValueError(f"{rule} has no eligible reference shores")
         width = int(data["width"])
@@ -46,7 +45,7 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[LandShoreOve
         available = set(data["contacts"][:, 0])
         chosen = sorted(set(numbers).union(map(int, data["overrides"])))
     result = []
-    with open_grid(directory, grid) as layer:
+    with open_grid(claim["directory"], grid) as layer:
         for number in chosen:
             if number not in available or not all(
                 layer.crop(int(y), int(first), int(end)).all()

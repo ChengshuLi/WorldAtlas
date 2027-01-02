@@ -16,7 +16,7 @@ from worldatlas.map_build.division import test_hierarchy
 from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.hierarchy import HierarchyDivision
 from worldatlas.map_build.division.land_shore_overrides import selections
-from worldatlas.map_build.division.water_gaps import shore_selection
+from worldatlas.map_build.division.water_gaps import gap_archive_pin, shore_selection
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.test_support import selection
 from worldatlas.shared.files import read_json
@@ -284,6 +284,13 @@ class MarineTests(unittest.TestCase):
             if group == "nearest-water":
                 expected.append(files.pin(Path(claim["directory"]) / "water-gaps.npz"))
             self.assertEqual(claim["outputs"], expected)
+
+    def test_gap_archive_must_belong_to_the_claim_directory(self):
+        self.build()
+        groups = read_json(self.root / "base/parent-0/result.json")["groups"]
+        claim = groups["nearest-water"]["claims"]["remaining"]
+        other = dict(claim, directory=groups["explicit"]["claims"]["12"]["directory"])
+        self.assertIsNone(gap_archive_pin(other))
 
     def test_reuse_checks_water_evidence(self):
         self.build()

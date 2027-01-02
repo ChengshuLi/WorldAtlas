@@ -39,7 +39,7 @@ from worldatlas.map_build.division.engine import (
     RuleGroupReceipt,
 )
 from worldatlas.map_build.division.shores import ShoreGeometry
-from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE
+from worldatlas.map_build.division.water_gaps import gap_archive_pin
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
@@ -507,7 +507,7 @@ def divide_parent(
     water = parent_receipt["groups"].get("nearest-water")
     if water is not None:
         for claim in water["claims"].values():
-            if any(Path(pin["path"]).name == GAP_ARCHIVE for pin in claim["outputs"]):
+            if gap_archive_pin(claim) is not None:
                 files.verify(claim["outputs"])
     if current_receipt is None:
         parent_receipt["membership"] = membership
