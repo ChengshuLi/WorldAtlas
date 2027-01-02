@@ -141,7 +141,10 @@ def nearest_water(
         shore_spans_by_row, marine_gap_spans, overridden_gap_numbers = gaps.partition(
             eligible_rows, scope.rule
         )
-        claim_streams.append(marine_rows(scope.grid, marine_gap_spans, gaps.contacts))
+        if len(marine_gap_spans):
+            claim_streams.append(
+                marine_rows(scope.grid, marine_gap_spans, gaps.contacts)
+            )
         shore_search_rows = iter(shore_spans_by_row)
     elif scope.rule.get("land_shore_overrides"):
         raise ValueError("shore overrides require an earlier marine claim")
