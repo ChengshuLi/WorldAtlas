@@ -73,7 +73,7 @@ Apply these principles in priority order when proposing names. Revisit them when
 
 Follow the [Neon naming conventions](../database/README.md#naming-geography-records) when creating recipes, features, rules and targets.
 
-For a parent with land, use these four stages in order. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier stages. See the [build guide](../src/worldatlas/map_build/README.md#inside-one-parent-division) for execution order and the additional water rules used for World.
+For a parent with land, use the four stages below to choose the rules. Skip stages with no eligible cells. Set `unassigned_only=true` on `nearest_land` and `nearest_water` so they fill only gaps left by earlier assignments. The builder groups the rules into [six execution steps](../src/worldatlas/map_build/README.md#inside-one-parent-division), with a different water assignment order for World.
 
 1. **Establish child boundaries, water extents and anchor islands.** Keep an anchor only when it materially improves the assignment of the island itself or its satellites.
    - **Assigning water explicitly.** Use `assign_area` with a published `scope_area` to give a whole body of water to one child, whether mixed or water-only. To split a specific basin, use `divide_area` with its `scope_area`, a boundary and labels. Without a scope the rule covers all water in the parent. Use `physical_class=water` and `unit=cell` to leave island land untouched. Start with `unassigned_only=false`. For a sea, set `marine_only=true` to exclude inland water beneath the outline.
@@ -86,7 +86,7 @@ For a parent with land, use these four stages in order. Skip stages with no elig
 
 3. **Share unassigned water in named seas with `nearest_basin_water`.** For each World basin with unassigned water and eligible bordering shores in the parent, reuse its S-130 `scope_area` in a separate rule with `unassigned_only=true`. Only children bordering the basin compete. The search includes [all their eligible shores](../src/worldatlas/map_build/water/README.md#which-cells-and-shores-each-rule-uses), even those outside the basin.
 
-4. **Fill remaining water with `nearest_water`.** Build with the [default water search](../src/worldatlas/map_build/water/README.md#remaining-water) first. Review what it added to each child, including mixed children. Watch for sea water extending behind spits, into lagoons or up rivers. If the banks should decide a whole gap, select shore priority, rebuild and check the result. If the sea should stop partway through, establish the supported geographic limit earlier.
+4. **Fill remaining water with `nearest_water`.** Build the first pass without `land_shore_overrides`. Review the water added to each child, including mixed children. Look for sea claims extending behind spits, into lagoons or up rivers. If each cell in a gap should follow its nearest eligible land shore, [generate an override](../src/worldatlas/map_build/water/README.md#remaining-water) for the whole gap. If only part of the gap belongs with the shore, refine the earlier geographic boundary. Rebuild and verify the result.
 
 For a water-only parent, use published child extents with `assign_area` or a supported dividing line with `divide_area`. If both are needed, explain which waters the line alone cannot divide correctly. Check gaps, overlaps and connectivity across 180°.
 
