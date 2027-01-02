@@ -9,11 +9,11 @@ import numpy as np
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE, shore_selection
-from worldatlas.map_build.inputs.selection_types import ShoreOverride
+from worldatlas.map_build.inputs.selection_types import LandShoreOverride
 from worldatlas.shared.files import read_json, verify_pins
 
 
-def selections(parent: Path, rule: str, numbers: list[int]) -> list[ShoreOverride]:
+def selections(parent: Path, rule: str, numbers: list[int]) -> list[LandShoreOverride]:
     """Translate this pass's gap numbers to persistent shore choices.
 
     Args:
@@ -22,7 +22,7 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[ShoreOverrid
         numbers: Gap numbers to add, keeping existing choices.
 
     Returns:
-        Complete shore_overrides field for the next pass.
+        Complete land_shore_overrides field for the next pass.
 
     Raises:
         ValueError: The rule cannot choose shores for a requested gap.
@@ -66,7 +66,8 @@ def main() -> None:
     args = parser.parse_args()
     print(
         json.dumps(
-            {"shore_overrides": selections(args.parent, args.rule, args.gaps)}, indent=2
+            {"land_shore_overrides": selections(args.parent, args.rule, args.gaps)},
+            indent=2,
         )
     )
 

@@ -15,7 +15,7 @@ from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division import test_hierarchy
 from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.hierarchy import HierarchyDivision
-from worldatlas.map_build.division.shore_overrides import selections
+from worldatlas.map_build.division.land_shore_overrides import selections
 from worldatlas.map_build.division.water_gaps import shore_selection
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.test_support import selection
@@ -124,7 +124,7 @@ class MarineTests(unittest.TestCase):
         path = next(self.root.rglob("water-gaps.npz"))
         with np.load(path) as data:
             choice = shore_selection(self.grid, data["spans"], 1)
-        self.geo["rules"][-1]["shore_overrides"] = [choice]
+        self.geo["rules"][-1]["land_shore_overrides"] = [choice]
         after = self.build("override", reuse=self.root / "base")
         self.assertEqual(after[5, :3].tolist(), [11, 11, 12])
         self.assertEqual(after[5, -1:].tolist(), [11])
@@ -148,7 +148,7 @@ class MarineTests(unittest.TestCase):
             [
                 sys.executable,
                 "-m",
-                "worldatlas.map_build.division.shore_overrides",
+                "worldatlas.map_build.division.land_shore_overrides",
                 str(parent),
                 "remaining",
                 "1",
@@ -156,25 +156,43 @@ class MarineTests(unittest.TestCase):
                 "2",
             ]
         )
-        choices = json.loads(output)["shore_overrides"]
+        choices = json.loads(output)["land_shore_overrides"]
         self.assertEqual(len(choices), 2)
+        self.assertEqual(set(choices[0]), {"longitude", "latitude", "footprint_sha256"})
         self.assertEqual(choices[0]["longitude"], self.grid.longitude(1))
         self.assertEqual(choices[0]["latitude"], self.grid.latitude(4))
-        self.geo["rules"][-1]["shore_overrides"] = choices
+        self.geo["rules"][-1]["land_shore_overrides"] = choices
         after = self.build("both", reuse=self.root / "base")
         self.assertEqual(np.count_nonzero(after != 11), 2)
         parent = self.root / "both" / "parent-0"
         self.assertEqual(selections(parent, "remaining", [1]), choices)
-        self.geo["rules"][-1]["shore_overrides"] = [choices[0], choices[0]]
+        self.geo["rules"][-1]["land_shore_overrides"] = [choices[0], choices[0]]
         with self.assertRaisesRegex(ValueError, "remaining.*duplicate.*2"):
             self.build("duplicate", reuse=self.root / "base")
-        self.geo["rules"][-1]["shore_overrides"] = [dict(choices[0], latitude=75)]
+        self.geo["rules"][-1]["land_shore_overrides"] = [dict(choices[0], latitude=75)]
         with self.assertRaisesRegex(ValueError, "stale"):
             self.build("stale", reuse=self.root / "base")
         for r in self.geo["rules"]:
             r.pop("marine_only", None)
         with self.assertRaisesRegex(ValueError, "earlier marine claim"):
             self.build("ordinary", reuse=self.root / "base")
+
+    def test_override_follows_the_gap_when_an_earlier_gap_disappears(self):
+        self.build()
+        choice = selections(self.root / "base/parent-0", "remaining", [2])
+        # Extend the two claims to the date line, filling only gap 1.
+        for feature, west, east in zip(
+            self.geo["features"], [-180, 120], [-135, 180], strict=True
+        ):
+            feature["geometry"]["coordinates"] = [
+                [[west, -30], [east, -30], [east, 30], [west, 30], [west, -30]]
+            ]
+        self.geo["rules"][-1]["land_shore_overrides"] = choice
+        result = self.build("changed", reuse=self.root / "base")
+        self.assertTrue((result[5, 3:20] == 11).all())
+        self.assertEqual(
+            selections(self.root / "changed/parent-0", "remaining", [1]), choice
+        )
 
     def test_no_shore_or_marine_claim_to_override(self):
         for rule in self.geo["rules"]:
@@ -200,8 +218,13 @@ class MarineTests(unittest.TestCase):
                 dict(rule_id=name, entity_id=12, label_point_id=None)
             )
             self.geo["features"].append(
-                dict(id=name,geometry=dict(type="Point",
-                    coordinates=[self.grid.longitude(x), self.grid.latitude(y)]))
+                dict(
+                    id=name,
+                    geometry=dict(
+                        type="Point",
+                        coordinates=[self.grid.longitude(x), self.grid.latitude(y)],
+                    ),
+                )
             )
             self.geo["rule_features"].append(
                 dict(rule_id=name, feature_id=name, role="scope_component")
@@ -233,7 +256,7 @@ class MarineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires a water rule"):
             RuleIndex(self.geo).compile(0)
         self.geo["rules"][0].pop("marine_only")
-        self.geo["rules"][1]["shore_overrides"] = []
+        self.geo["rules"][1]["land_shore_overrides"] = []
         with self.assertRaisesRegex(ValueError, "only nearest_water"):
             RuleIndex(self.geo).compile(0)
 
@@ -277,7 +300,7 @@ class MarineTests(unittest.TestCase):
         )
         after = self.build("overlap")
         np.testing.assert_array_equal(after, original)
-        self.geo["rules"][-1]["shore_overrides"] = [choice]
+        self.geo["rules"][-1]["land_shore_overrides"] = [choice]
         with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
             self.build("outside", reuse=self.root / "base")
 
@@ -308,10 +331,10 @@ class MarineTests(unittest.TestCase):
             name = scoped["id"]
             with self.assertRaisesRegex(ValueError, "cannot override"):
                 selections(self.root / "split/parent-0", name, [2])
-            scoped["shore_overrides"] = choice
+            scoped["land_shore_overrides"] = choice
             with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
                 self.build(name)
-            del scoped["shore_overrides"]
+            del scoped["land_shore_overrides"]
 
     def test_identical_marine_cells_reuse_final_water(self):
         before = self.build()
@@ -355,7 +378,7 @@ class MarineTests(unittest.TestCase):
         with np.load(next(self.root.rglob("water-gaps.npz"))) as data:
             choice = shore_selection(self.grid, data["spans"], 1)
         self.geo["rules"].append(
-            dict(self.geo["rules"][-1], id="other", shore_overrides=[choice])
+            dict(self.geo["rules"][-1], id="other", land_shore_overrides=[choice])
         )
         with self.assertRaisesRegex(ValueError, "ownership conflict"):
             self.build("conflict", reuse=self.root / "base")

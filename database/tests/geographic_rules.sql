@@ -50,14 +50,14 @@ INSERT INTO atlas.geographic_rule_targets VALUES ('water-target','mixed-filter',
 SET CONSTRAINTS ALL IMMEDIATE;
 SET CONSTRAINTS ALL DEFERRED;
 UPDATE atlas.geographic_rules SET marine_only=true WHERE id='basin';
-UPDATE atlas.geographic_rules SET shore_overrides=jsonb_build_array(
-  jsonb_build_object('longitude',-179.5,'latitude',20,'footprint',repeat('a',64)))
+UPDATE atlas.geographic_rules SET land_shore_overrides=jsonb_build_array(
+  jsonb_build_object('longitude',-179.5,'latitude',20,'footprint_sha256',repeat('a',64)))
 WHERE id='water';
 DO $$
 BEGIN
- IF atlas.valid_shore_overrides('{}') OR atlas.valid_shore_overrides('[{}]')
-    OR atlas.valid_shore_overrides('[null]')
-    OR atlas.valid_shore_overrides('[{"latitude":12,"longitude":0,"footprint":"bad"}]') THEN
+ IF atlas.valid_land_shore_overrides('{}') OR atlas.valid_land_shore_overrides('[{}]')
+    OR atlas.valid_land_shore_overrides('[null]')
+    OR atlas.valid_land_shore_overrides('[{"latitude":12,"longitude":0,"footprint_sha256":"bad"}]') THEN
   RAISE EXCEPTION 'accepted an invalid gap selection';
  END IF;
  BEGIN
@@ -66,7 +66,7 @@ BEGIN
  EXCEPTION WHEN check_violation THEN NULL;
  END;
  BEGIN
-  UPDATE atlas.geographic_rules SET shore_overrides='[]' WHERE id='coastal';
+  UPDATE atlas.geographic_rules SET land_shore_overrides='[]' WHERE id='coastal';
   RAISE EXCEPTION 'accepted shore overrides before nearest water';
  EXCEPTION WHEN check_violation THEN NULL;
  END;

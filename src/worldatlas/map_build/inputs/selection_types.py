@@ -59,12 +59,12 @@ class MapCodeBinding(TypedDict):
     physical_class: PhysicalClass
 
 
-class ShoreOverride(TypedDict):
-    """Identify a gap by a generated WGS84 cell centre and its complete footprint."""
+class LandShoreOverride(TypedDict):
+    """Identify a gap by a WGS84 cell centre and a checksum of its map cells."""
 
     longitude: Annotated[float, Field(ge=-180, lt=180)]
     latitude: Annotated[float, Field(gt=-90, lt=90)]
-    footprint: Sha256Digest
+    footprint_sha256: Sha256Digest
 
 
 class RuleSettings(TypedDict):
@@ -76,7 +76,7 @@ class RuleSettings(TypedDict):
     unit: RuleUnit
     unassigned_only: bool
     marine_only: NotRequired[bool]
-    shore_overrides: NotRequired[list[ShoreOverride]]
+    land_shore_overrides: NotRequired[list[LandShoreOverride]]
     coastal_band_metres: NotRequired[Annotated[float, Field(ge=0, allow_inf_nan=False)]]
 
 

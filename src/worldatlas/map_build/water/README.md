@@ -24,16 +24,18 @@ Set `marine_only=true` on a water rule to limit it to water outside the original
 
 Before `nearest_water` runs, group unassigned marine cells connected by shared edges inside the parent, including across 180°. Use the same starting map for every rule. Where a gap touches cells assigned by a marine-only `assign_area` or `divide_area`, each cell goes to the nearest such bordering cell. A shore-based assignment inside a basin or coastal band supplies no references beyond its scope. A corner or a claim outside the parent supplies no reference. Keep the search within the rule's writable scope while using references from the entire gap.
 
-Use the ordinary eligible land shores for other water and for gaps selected by `shore_overrides`. Neither search changes an earlier assignment. If the selected search has no reference, establish the extent in an earlier rule.
+Use the ordinary eligible land shores for other water and for gaps selected by `land_shore_overrides`. Neither search changes an earlier assignment. If the selected search has no reference, establish the extent in an earlier rule.
 
 To choose shores after [reviewing the result](../../../../docs/geography.md), use the completed parent folder, rule ID and gap numbers from the same pass. For example, to add gaps 12, 37 and 89, run
 
 ```bash
-python -m worldatlas.map_build.division.shore_overrides \
+python -m worldatlas.map_build.division.land_shore_overrides \
   "$RUN/division/parent-54" atlas-mountains-water-shores 12 37 89
 ```
 
-Copy the printed field into the next recipe for that rule. The command keeps its previous choices. Each override must cover a whole gap within that rule’s scope. To change only part of a gap, refine the earlier boundary. To remove a choice, remove its entry, omitting the field when none remain. The saved centre identifies the first cell and the digest verifies the complete gap. Changed footprints require a fresh review. Gap numbers are temporary and never enter the recipe.
+Copy the printed field into the next recipe for that rule. The command keeps its previous choices. Each override must cover a whole gap within that rule’s scope. To change only part of a gap, refine the earlier boundary. To remove a choice, remove its entry, omitting the field when none remain.
+
+Gap numbers are temporary and never enter the recipe. The command saves the centre of the leftmost map cell in the gap’s northernmost row as `longitude` and `latitude`. The builder uses that point to find the gap, then checks `footprint_sha256` against the grid dimensions and all the map cells in the gap. A change in gap number alone is harmless. If the gap grows, shrinks, splits or merges, review it again.
 
 ### How one check can assign many cells
 

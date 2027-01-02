@@ -15,12 +15,12 @@ from worldatlas.map_build.core.rle import RowRunGrid, RowRunIndex, complete_row,
 from worldatlas.map_build.division.contracts import CompiledRule
 from worldatlas.map_build.division.nearest_shore_claims import nearest_water_rows
 from worldatlas.map_build.division.shores import OwnedShoreRuns
-from worldatlas.map_build.inputs.selection_types import ShoreOverride
+from worldatlas.map_build.inputs.selection_types import LandShoreOverride
 
 GAP_ARCHIVE = "water-gaps.npz"
 
 
-def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> ShoreOverride:
+def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> LandShoreOverride:
     """Identify a numbered gap independently of other gaps in this pass.
 
     Args:
@@ -29,16 +29,16 @@ def shore_selection(grid: Grid, spans: np.ndarray, number: int) -> ShoreOverride
         number: One-based gap number in this parent.
 
     Returns:
-        First cell centre in degrees and a digest of the complete gap.
+        First cell centre in row order and a checksum of the grid size and gap runs.
     """
     cells = spans[spans[:, 3] == number, :3]
     y, x, _ = cells[0]
     digest = sha256(np.asarray([grid.width, grid.height], "<u4").tobytes())
     digest.update(cells.astype("<u4", copy=False).tobytes())
-    return ShoreOverride(
+    return LandShoreOverride(
         longitude=float(grid.longitude(int(x))),
         latitude=float(grid.latitude(int(y))),
-        footprint=digest.hexdigest(),
+        footprint_sha256=digest.hexdigest(),
     )
 
 
@@ -189,7 +189,7 @@ class WaterGaps:
             ValueError: A choice no longer identifies a distinct eligible gap.
         """
         selected: dict[int, int] = {}
-        for index, choice in enumerate(rule.get("shore_overrides", []), 1):
+        for index, choice in enumerate(rule.get("land_shore_overrides", []), 1):
             key = self.components.component_id_at_point(
                 choice["longitude"], choice["latitude"]
             )
