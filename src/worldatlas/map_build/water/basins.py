@@ -11,7 +11,7 @@ from numba.core.types import int64, uint64
 from numba.typed.typeddict import Dict as NumbaDict
 from typing_extensions import TypedDict
 
-from worldatlas.map_build.core.rle import row_intervals
+from worldatlas.map_build.core.rle import edge_contacts, row_intervals
 
 if TYPE_CHECKING:
     from worldatlas.map_build.division.shores import OwnedShoreRuns
@@ -53,27 +53,11 @@ def _count_shore_edges(
     total = 0
     for row, first, stop in water:
         total += stop - first
-        # Only the two ends can touch land in the same row. Above and below,
-        # count the full overlap with each shore, even across owner changes.
-        west = (first - 1) % width
-        east = stop % width
-        for y, left, right in (
-            (row, west, west + 1),
-            (row, east, east + 1),
-            (row - 1, first, stop),
-            (row + 1, first, stop),
+        for run, left, right in edge_contacts(
+            row, first, stop, width, first_row, offsets, starts, ends
         ):
-            index = y - first_row
-            if index < 0 or index + 1 >= len(offsets):
-                continue
-            begin = np.int64(offsets[index])
-            limit = np.int64(offsets[index + 1])
-            run = begin + np.searchsorted(ends[begin:limit], left, side="right")
-            while run < limit and starts[run] < right:
-                overlap = min(right, ends[run]) - max(left, starts[run])
-                owner = int(owners[run])
-                counts[owner] = counts.get(owner, np.uint64(0)) + np.uint64(overlap)
-                run += 1
+            owner = int(owners[run])
+            counts[owner] = counts.get(owner, np.uint64(0)) + np.uint64(right - left)
     return total
 
 

@@ -16,6 +16,7 @@ from worldatlas.map_build.core.rle import (
     RowRunGrid,
     RowRunIndex,
     complete_row,
+    edge_contacts,
     nonzero_row_spans,
     open_grid,
     overlay,
@@ -112,9 +113,9 @@ def build_land_shore_overrides(
     return overrides
 
 
-def _contacts(
+def _iter_contacts(
     components: ComponentGrid, spans: np.ndarray, claims: Sequence[RowRunGrid]
-) -> np.ndarray:
+) -> Iterator[tuple[int, int, int, int, int]]:
     """Find the marine cells sharing an edge with each gap.
 
     Args:
@@ -122,11 +123,11 @@ def _contacts(
         spans: Component runs numbered in first-cell order.
         claims: Earlier marine claims checked for agreement at merge.
 
-    Returns:
+    Yields:
         Runs (gap, owner, row, first, exclusive end) in row order.
     """
     width = components.grid.width
-    contacts = [np.empty((0, 5), dtype="<u4")]
+    gap_starts, gap_ends, gap_numbers = spans[:, 1:].T
     index = components.row_index
     # A claim one row beyond the gap grid can still border a gap.
     for y in range(
@@ -140,35 +141,18 @@ def _contacts(
         if len(claim_rows) > 1:
             _, ends, owners = overlay(*claim_rows)
             claim_row = (ends, np.maximum.reduce(owners))
-        for gap_row in (y - 1, y, y + 1):
-            gap_runs = spans[index.run_slice(gap_row), 1:]
-            if not len(gap_runs):
-                continue
-            starts, ends, (owners, gaps) = overlay(
-                claim_row, complete_row(width, gap_runs)
-            )
-            # North and south share the full overlap. East and west touch
-            # only the end cells of each run, wrapping across the date line.
-            if gap_row == y:
-                edges = (
-                    (np.roll(gaps, 1), starts, starts + 1),
-                    (np.roll(gaps, -1), ends - 1, ends),
-                )
-            else:
-                edges = ((gaps, starts, ends),)
-            for neighbors, left, right in edges:
-                touching = (owners != 0) & (neighbors != 0)
-                if touching.any():
-                    rows = np.full(touching.sum(), y)
-                    contact_runs = (
-                        neighbors[touching],
-                        owners[touching],
-                        rows,
-                        left[touching],
-                        right[touching],
-                    )
-                    contacts.append(np.column_stack(contact_runs))
-    return np.concatenate(contacts, dtype="<u4", casting="unsafe")
+        for first, stop, owner in nonzero_row_spans(*claim_row):
+            for run, left, right in edge_contacts(
+                y,
+                int(first),
+                int(stop),
+                width,
+                index.first_row,
+                index.offsets,
+                gap_starts,
+                gap_ends,
+            ):
+                yield gap_numbers[run], owner, y, left, right
 
 
 def marine_rows(
@@ -185,16 +169,16 @@ def marine_rows(
     Yields:
         Global row and owner-labelled spans.
     """
-    # Pick one owner per gap. Any different owner marks the gap for a
-    # distance search, regardless of which owner was picked initially.
+    # Each supplied gap borders at least one claim. Keep its owner only if
+    # every contact agrees. Zero marks the gaps that need a distance search.
     gap_numbers, owner_ids = contacts[:, :2].T
-    owner_by_gap = np.zeros(int(gap_numbers.max(initial=0)) + 1, np.uint32)
-    owner_by_gap[gap_numbers] = owner_ids
-    different_owner = owner_by_gap[gap_numbers] != owner_ids
-    competing_gaps = np.unique(gap_numbers[different_owner])
-    needs_search = np.isin(spans[:, 3], competing_gaps)
+    sole_owner = np.zeros(int(gap_numbers.max(initial=0)) + 1, np.uint32)
+    sole_owner[gap_numbers] = owner_ids
+    different_owner = sole_owner[gap_numbers] != owner_ids
+    sole_owner[gap_numbers[different_owner]] = 0
+    needs_search = sole_owner[spans[:, 3]] == 0
     single_owner_spans = spans[~needs_search]
-    single_owner_spans[:, 3] = owner_by_gap[single_owner_spans[:, 3]]
+    single_owner_spans[:, 3] = sole_owner[single_owner_spans[:, 3]]
     claim_streams: list[Iterable[tuple[int, np.ndarray]]] = [
         rows_from_spans(single_owner_spans)
     ]
@@ -237,7 +221,9 @@ class WaterGaps:
         self.spans = np.column_stack(
             (rows, runs[:, :2], self._gap_by_component[runs[:, 2]])
         ).astype("<u4")
-        self.contacts = _contacts(components, self.spans, claims)
+        self.contacts = np.fromiter(
+            _iter_contacts(components, self.spans, claims), dtype=("<u4", 5)
+        )
         self.has_bordering_claim = np.zeros(len(component_ids) + 1, bool)
         self.has_bordering_claim[self.contacts[:, 0]] = True
 

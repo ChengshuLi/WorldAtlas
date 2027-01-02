@@ -14,6 +14,7 @@ from worldatlas.map_build.core.layers import (
 from worldatlas.map_build.core.rle import (
     ROW_WINDOW_INDEX,
     complete_row,
+    edge_contacts,
     empty_row,
     nonzero_row_spans,
     open_grid,
@@ -23,6 +24,17 @@ from worldatlas.map_build.core.rle import (
 
 
 class LayersTests(unittest.TestCase):
+    def test_edge_contacts_report_columns_on_the_input_side(self):
+        # A claim in row 7 covers [0, 4). Column 7 touches it across 180°.
+        # Two spans to the north touch it, but [4, 6) only meets a corner.
+        offsets = np.array([0, 3, 5, 6], dtype=np.uint32)
+        starts = np.array([0, 2, 4, 4, 7, 1], dtype=np.uint32)
+        ends = np.array([1, 3, 6, 5, 8, 6], dtype=np.uint32)
+        self.assertCountEqual(
+            edge_contacts(7, 0, 4, 8, 6, offsets, starts, ends),
+            [(4, 0, 1), (3, 3, 4), (0, 0, 1), (1, 2, 3), (5, 1, 4)],
+        )
+
     def test_overlay_requires_complete_rows_of_equal_width(self):
         empty = np.empty(0, dtype=np.uint32)
         zero_width_row = (empty, empty)

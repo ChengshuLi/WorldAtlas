@@ -13,6 +13,7 @@ from typing import Literal
 
 import numpy as np
 from numba import njit
+from numba.extending import register_jitable
 from numpy.typing import ArrayLike
 
 from worldatlas.map_build.core.grid import Grid
@@ -94,6 +95,57 @@ def nonzero_row_spans(run_ends: np.ndarray, run_values: np.ndarray) -> np.ndarra
             index += 1
         start = end
     return spans
+
+
+@register_jitable
+def edge_contacts(
+    row: int,
+    first: int,
+    stop: int,
+    width: int,
+    first_row: int,
+    offsets: np.ndarray,
+    starts: np.ndarray,
+    ends: np.ndarray,
+) -> Iterator[tuple[int, int, int]]:
+    """Find indexed runs that share an edge with one horizontal span.
+
+    Args:
+        row: Global row of the span.
+        first: First column of the span.
+        stop: Exclusive end column of the span.
+        width: Number of columns around the world.
+        first_row: First global row of the indexed runs.
+        offsets: Run offsets per indexed row, including the final stop.
+        starts: First columns of the indexed runs in map order.
+        ends: Exclusive end columns of those runs.
+
+    Yields:
+        Neighbour run index and the touching columns [start, end) on the
+        input span. Each shared edge counts once, including across 180°.
+    """
+    west = (first - 1) % width
+    east = stop % width
+    # Translate the neighbour's columns back to the input side of the edge.
+    for y, left, right, shift in (
+        (row, west, west + 1, first - west),
+        (row, east, east + 1, stop - 1 - east),
+        (row - 1, first, stop, 0),
+        (row + 1, first, stop, 0),
+    ):
+        index = y - first_row
+        if index < 0 or index + 1 >= len(offsets):
+            continue
+        begin = np.int64(offsets[index])
+        limit = np.int64(offsets[index + 1])
+        run = begin + np.searchsorted(ends[begin:limit], left, side="right")
+        while run < limit and starts[run] < right:
+            yield (
+                int(run),
+                max(left, starts[run]) + shift,
+                min(right, ends[run]) + shift,
+            )
+            run += 1
 
 
 def rows_from_spans(spans: np.ndarray) -> Iterator[tuple[int, np.ndarray]]:
