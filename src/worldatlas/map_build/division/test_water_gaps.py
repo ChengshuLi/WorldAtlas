@@ -146,7 +146,6 @@ class MarineTests(unittest.TestCase):
         local = self.root / "local/parent-1"
         groups = read_json(local / "result.json")["groups"]
         self.assertEqual(set(groups["geographic-fill"]["claims"]), {"11", "12"})
-        self.assertTrue(read_json(local / "definition.json")["water_fill_with_land"])
         again = self.build("again", reuse=self.root / "local")
         np.testing.assert_array_equal(result, again)
         self.assertTrue(read_json(self.root / "again/parent-1/result.json")["reused"])

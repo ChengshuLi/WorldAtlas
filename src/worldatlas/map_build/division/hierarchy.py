@@ -37,7 +37,6 @@ from worldatlas.map_build.division.engine import (
     OwnershipReceipt,
     ParentDivision,
     RuleGroupReceipt,
-    rule_groups,
 )
 from worldatlas.map_build.division.shores import ShoreGeometry
 from worldatlas.map_build.division.water_gaps import GAP_ARCHIVE
@@ -143,10 +142,6 @@ def parent_division_reuse_inputs(
         **shared_reuse_inputs,
         rules_sha256=sha256_json(compiled.rules),
     )
-    # Older builds ran water fills separately, after the land search.
-    fills = rule_groups(parent, compiled.rules)["geographic-fill"]
-    if any(rule["physical_class"] == "water" for rule in fills):
-        parent_definition["water_fill_with_land"] = True
     return shared_reuse_inputs, parent_definition
 
 
