@@ -7,6 +7,7 @@ from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
 from worldatlas.shared.files import Sha256Digest
+from worldatlas.source_assets.pins import R2ObjectIdentity, SourceMetadata
 
 if TYPE_CHECKING:
     from worldatlas.source_imports.boundaries.sections import SectionBreaks
@@ -138,19 +139,8 @@ class ConstructionSource(SourceReference):
     construction_id: str
 
 
-class SourceAsset(SourceReference):
+class SourceAsset(SourceReference, SourceMetadata, R2ObjectIdentity):
     """Record an archived raw file's location, metadata, and byte identity."""
-
-    title: str
-    provider: str
-    source_uri: str
-    license_name: str
-    license_uri: str
-    attribution: str
-    r2_bucket: str
-    r2_key: str
-    sha256: str
-    size_bytes: int
 
 
 class ConstructionRecord(TypedDict):

@@ -9,25 +9,19 @@ from typing import cast
 
 from psycopg import Connection
 from psycopg.rows import dict_row
-from typing_extensions import TypedDict
 
 from worldatlas.shared.database import connect_neon
 from worldatlas.shared.files import sha256_file
 from worldatlas.shared.r2 import make_r2_client
 from worldatlas.shared.text import NonEmptyText, is_nonblank
+from worldatlas.source_assets.pins import SourceMetadata
 
 
-class SourceRegistration(TypedDict):
+class SourceRegistration(SourceMetadata):
     """Describe one capture without specifying a storage location or checksum."""
 
     dataset_id: NonEmptyText
     id: NonEmptyText
-    title: NonEmptyText
-    provider: NonEmptyText
-    source_uri: NonEmptyText
-    license_name: NonEmptyText
-    license_uri: NonEmptyText
-    attribution: NonEmptyText
 
 
 def register_source(

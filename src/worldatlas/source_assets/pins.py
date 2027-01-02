@@ -1,4 +1,4 @@
-"""Describe the R2 objects and ZIP members accepted by the source cache."""
+"""Describe source metadata, R2 objects and ZIP members."""
 
 from typing import NotRequired
 
@@ -8,13 +8,29 @@ from worldatlas.shared.files import ByteCount, Sha256Digest
 from worldatlas.shared.text import NonEmptyText
 
 
-class R2ObjectPin(TypedDict, closed=True):
+class SourceMetadata(TypedDict):
+    """Describe the publisher, origin and licensing of a raw source."""
+
+    title: NonEmptyText
+    provider: NonEmptyText
+    source_uri: NonEmptyText
+    license_name: NonEmptyText
+    license_uri: NonEmptyText
+    attribution: NonEmptyText
+
+
+class R2ObjectIdentity(TypedDict):
     """Identify a complete R2 object by location, size, and checksum."""
 
     r2_bucket: NonEmptyText
     r2_key: NonEmptyText
     sha256: Sha256Digest
     size_bytes: ByteCount
+
+
+class R2ObjectPin(R2ObjectIdentity, closed=True):
+    """Pin an R2 object with an optional source catalog ID."""
+
     source_id: NotRequired[NonEmptyText]
 
 
