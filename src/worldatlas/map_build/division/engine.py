@@ -533,17 +533,24 @@ class ParentDivision:
         """
         with self._cache_lock:
             if physical_class == "water":
+                # Reuse the water grid from connected_to when the scope matches.
+                # None keeps already assigned water cells in the search.
                 components = self.eligible_component_grid("water", None, marine=marine)
             elif physical_class in self._land_components:
+                # Dry land and landmasses each have a fixed grid for this parent.
                 components = self._land_components[physical_class]
             else:
+                # Open the polygon-derived grid on first use and keep it open
+                # until all rules for this parent have finished.
                 directory = self._land_component_directory(physical_class)
                 components = self._open_grid_resources.enter_context(
                     ComponentGrid(directory, self.grid)
                 )
                 self._land_components[physical_class] = components
-            # Component rules share counts. A connected_to lookup needs only IDs.
+            # Only dry land and water use cell totals for majority decisions.
             if physical_class != "landmass":
+                # Read the cached property under the lock so concurrent rules
+                # compute the totals only once.
                 components.cell_counts_by_component
             return components
 
