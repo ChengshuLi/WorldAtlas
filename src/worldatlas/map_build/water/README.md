@@ -33,7 +33,7 @@ python -m worldatlas.map_build.division.shore_overrides \
   "$RUN/division/parent-54" atlas-mountains-water-shores 12 37 89
 ```
 
-Copy the printed field into the next recipe for that rule. The command keeps its previous choices. To remove a choice, remove its entry, omitting the field when none remain. The saved centre identifies the first cell and the digest verifies the complete gap. Changed footprints require a fresh review. Gap numbers are temporary and never enter the recipe.
+Copy the printed field into the next recipe for that rule. The command keeps its previous choices. Each override must cover a whole gap within that rule’s scope. To change only part of a gap, refine the earlier boundary. To remove a choice, remove its entry, omitting the field when none remain. The saved centre identifies the first cell and the digest verifies the complete gap. Changed footprints require a fresh review. Gap numbers are temporary and never enter the recipe.
 
 ### How one check can assign many cells
 

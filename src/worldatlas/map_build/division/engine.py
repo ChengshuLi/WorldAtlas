@@ -983,14 +983,16 @@ class ParentDivision:
             "starting_ownership": [pin["sha256"] for pin in snapshot_pins],
         }
         # Marine intent can change while every starting owner stays the same.
-        donor_pins = (
-            [pin for claim in self.marine_claims() for pin in claim["outputs"]]
-            if name == "nearest-water"
-            else []
-        )
-        if donor_pins:
+        donors = self.marine_claims() if name == "nearest-water" else []
+        donor_pins = [pin for claim in donors for pin in claim["outputs"]]
+        if donors:
             self.file_checksums.verify(donor_pins)
-            starting_inputs["marine_claims"] = [pin["sha256"] for pin in donor_pins]
+            # Reports include absolute paths. Only the donor grids affect the search.
+            starting_inputs["marine_claims"] = [
+                pin["sha256"]
+                for claim in donors
+                for pin in self.file_checksums.row_streams(claim["directory"])
+            ]
         group_reuse_inputs = {
             **starting_inputs,
             "rules": list(rules),

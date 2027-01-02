@@ -1,6 +1,9 @@
 """End-to-end coverage for marine claim scope, ownership and replay."""
 
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -12,8 +15,10 @@ from worldatlas.map_build.core.rle import open_grid
 from worldatlas.map_build.division import test_hierarchy
 from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.hierarchy import HierarchyDivision
+from worldatlas.map_build.division.shore_overrides import selections
 from worldatlas.map_build.division.water_gaps import shore_selection
 from worldatlas.map_build.test_support import selection
+from worldatlas.shared.files import read_json
 
 
 class MarineTests(unittest.TestCase):
@@ -133,9 +138,6 @@ class MarineTests(unittest.TestCase):
             self.build("changed", reuse=self.root / "override")
 
     def test_cli_and_stale_choices(self):
-        import json, sys, subprocess
-        from worldatlas.map_build.division.shore_overrides import selections
-
         self.build()
         parent = self.root / "base" / "parent-0"
 
@@ -225,6 +227,52 @@ class MarineTests(unittest.TestCase):
         self.geo["rules"][-1]["shore_overrides"] = [choice]
         with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
             self.build("outside", reuse=self.root / "base")
+
+    def test_one_scope_cannot_override_part_of_a_gap(self):
+        self.build()
+        choice = selections(self.root / "base/parent-0", "remaining", [2])
+        # Two rules cover opposite halves of one gap. Neither may choose
+        # shores for just its half, even when the seed is on that side.
+        for name, edge in (("east", 180), ("west", -180)):
+            self.geo["features"].append(
+                dict(
+                    id=name,
+                    geometry=dict(
+                        type="Polygon",
+                        coordinates=[
+                            [[0, -60], [edge, -60], [edge, 60], [0, 60], [0, -60]]
+                        ],
+                    ),
+                )
+            )
+            self.geo["rule_features"].append(
+                dict(rule_id=name, feature_id=name, role="scope_area")
+            )
+        rule = self.geo["rules"].pop()
+        self.geo["rules"].extend([dict(rule, id="west"), dict(rule, id="east")])
+        self.build("split")
+        for scoped in self.geo["rules"][-2:]:
+            name = scoped["id"]
+            with self.assertRaisesRegex(ValueError, "cannot override"):
+                selections(self.root / "split/parent-0", name, [2])
+            scoped["shore_overrides"] = choice
+            with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
+                self.build(name)
+            del scoped["shore_overrides"]
+
+    def test_identical_marine_cells_reuse_final_water(self):
+        before = self.build()
+        # Move an edge without crossing a cell centre. The new donor report
+        # records a different directory, but the actual row streams match.
+        self.geo["features"][1]["geometry"]["coordinates"][0][1:3] = [
+            [136, -30],
+            [136, 30],
+        ]
+        after = self.build("moved", reuse=self.root / "base")
+        np.testing.assert_array_equal(after, before)
+        groups = read_json(self.root / "moved/parent-0/result.json")["groups"]
+        self.assertFalse(groups["explicit"]["claims"]["13"]["reused"])
+        self.assertTrue(groups["nearest-water"]["reused"])
 
     def test_claim_intent_invalidates_reuse_with_identical_snapshot(self):
         before = self.build()

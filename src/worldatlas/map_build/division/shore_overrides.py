@@ -40,8 +40,8 @@ def selections(parent: Path, rule: str, numbers: list[int]) -> list[ShoreOverrid
     result = []
     with open_grid(directory, grid) as layer:
         for number in chosen:
-            if number not in available or not any(
-                layer.crop(int(y), int(first), int(end)).any()
+            if number not in available or not all(
+                layer.crop(int(y), int(first), int(end)).all()
                 for y, first, end, _ in spans[spans[:, 3] == number]
             ):
                 raise ValueError(f"{rule} cannot override gap {number} in this pass")

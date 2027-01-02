@@ -185,35 +185,40 @@ class WaterGaps:
         Raises:
             ValueError: A choice no longer identifies a distinct eligible gap.
         """
-        selected = set()
+        selected: dict[int, int] = {}
         for choice in overrides:
             key = self.components.component_id_at_point(
                 choice["longitude"], choice["latitude"]
             )
-            number = self.numbers.get(key, 0) if key is not None else 0
+            number = self.numbers[key] if key is not None else 0
             if (
-                not self.has_donor[number]
+                key is None
+                or not self.has_donor[number]
                 or number in selected
                 or shore_selection(self.components.grid, self.spans, number) != choice
             ):
                 raise ValueError(
                     "review stale or duplicate nearest_water shore override"
                 )
-            selected.add(number)
+            selected[number] = self.components.cell_counts_by_component[key]
         chosen = np.array(sorted(selected), dtype="<u4")
         use_water = self.has_donor.copy()
         use_water[chosen] = False
         shore = []
         marine = [np.empty((0, 4), dtype="<u4")]
-        covered = np.zeros_like(use_water)
+        covered = np.zeros_like(use_water, dtype=np.uint64)
         width = self.components.grid.width
         for y, scope in eligible:
             runs = self.spans[self.components.row_index.run_slice(y), 1:]
             first, end, (inside, numbers) = overlay(
                 complete_row(width, scope), complete_row(width, runs)
             )
-            covered[numbers[inside != 0]] = True
-            at_sea = (inside != 0) & use_water[numbers]
+            # Rows outside this scope never enter the loop. Compare cell
+            # counts with the complete component, including those rows.
+            hit = inside != 0
+            if selected:
+                np.add.at(covered, numbers[hit], end[hit] - first[hit])
+            at_sea = hit & use_water[numbers]
             if at_sea.any():
                 marine.append(
                     np.column_stack(
@@ -225,7 +230,7 @@ class WaterGaps:
                         )
                     )
                 )
-            land = (inside != 0) & ~use_water[numbers]
+            land = hit & ~at_sea
             if land.any():
                 shore.append(
                     (
@@ -235,8 +240,10 @@ class WaterGaps:
                         ),
                     )
                 )
-        if not covered[chosen].all():
-            raise ValueError("shore override outside nearest_water scope")
+        if any(covered[n] != size for n, size in selected.items()):
+            raise ValueError(
+                "whole gap required: shore override extends outside nearest_water scope"
+            )
         return shore, np.concatenate(marine, dtype="<u4", casting="unsafe"), chosen
 
     def save(self, directory: Path | str, chosen: np.ndarray) -> None:
