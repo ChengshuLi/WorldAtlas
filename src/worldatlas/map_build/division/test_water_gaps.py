@@ -6,6 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
+from worldatlas.map_build.core.component_builder import build_components_from_runs
+from worldatlas.map_build.core.component_grid import ComponentGrid
 from worldatlas.map_build.core.grid import Grid
 from worldatlas.map_build.core.layers import patch_rows, write_layer
 from worldatlas.map_build.core.rle import open_grid
@@ -13,12 +15,13 @@ from worldatlas.map_build.division import test_hierarchy
 from worldatlas.map_build.division.contracts import RuleIndex
 from worldatlas.map_build.division.hierarchy import HierarchyDivision
 from worldatlas.map_build.division.water_gaps import (
+    WaterGaps,
     build_land_shore_overrides,
     gap_archive_pin,
-    shore_selection,
 )
 from worldatlas.map_build.execution.runtime import RunFilePins
 from worldatlas.map_build.test_support import selection
+from worldatlas.map_build.water.test_helpers import rle
 from worldatlas.shared.files import read_json
 
 
@@ -159,6 +162,36 @@ class MarineTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ownership conflict"):
             self.build("conflict")
 
+    def test_gap_numbers_follow_first_cells_even_when_later_rows_join_runs(self):
+        # The bottom row joins the first and third runs around an isolated gap.
+        water = rle(
+            np.array(
+                [
+                    [1, 0, 1, 0, 0, 1, 0, 0],
+                    [1, 0, 0, 0, 1, 1, 1, 0],
+                    [1, 0, 0, 0, 1, 0, 1, 0],
+                    [1, 1, 1, 1, 1, 1, 1, 0],
+                ]
+            )
+        )
+        directory = self.root / "gap-components"
+        build_components_from_runs(
+            water.grid,
+            map(water.row, water.stored_rows),
+            directory,
+            first_row=0,
+            included_cell_code=1,
+        )
+        claims = np.zeros((4, 8), dtype=np.uint32)
+        claims[0, 7] = 12  # Across the date line from the first gap.
+        claims[1, 3] = 13  # Only diagonally adjacent to the second gap.
+        with ComponentGrid(directory, water.grid) as components:
+            gaps = WaterGaps(components, [rle(claims)])
+            self.assertEqual(gaps.spans[:, 3].tolist(), [1, 2, 1, 1, 1, 1, 1, 1, 1])
+            self.assertEqual(
+                gaps.contacts.tolist(), [[1, 12, 0, 7, 8], [1, 13, 1, 3, 4]]
+            )
+
     def test_default_and_override(self):
         actual = self.build()
         self.assertEqual(actual[5].tolist(), [12] * 12 + [13] * 11 + [12])
@@ -166,10 +199,10 @@ class MarineTests(unittest.TestCase):
         self.assertEqual(actual[8, 9], 11)
         self.assertEqual(actual[4, 1], 12)
         self.assertEqual(actual[6, 21], 13)
-        path = next(self.root.rglob("water-gaps.npz"))
-        with np.load(path) as data:
-            choice = shore_selection(self.grid, data["spans"], 1)
-        self.geo["rules"][-1]["land_shore_overrides"] = [choice]
+        choices = build_land_shore_overrides(
+            self.root / "base/parent-0", "remaining", [1]
+        )
+        self.geo["rules"][-1]["land_shore_overrides"] = choices
         after = self.build("override", reuse=self.root / "base")
         self.assertEqual(after[5, :3].tolist(), [11, 11, 12])
         self.assertEqual(after[5, -1:].tolist(), [11])
@@ -328,8 +361,9 @@ class MarineTests(unittest.TestCase):
 
     def test_scope_does_not_change_references(self):
         original = self.build()
-        with np.load(next(self.root.rglob("water-gaps.npz"))) as data:
-            choice = shore_selection(self.grid, data["spans"], 1)
+        choices = build_land_shore_overrides(
+            self.root / "base/parent-0", "remaining", [1]
+        )
         self.geo["features"].append(
             dict(
                 id="east",
@@ -345,7 +379,7 @@ class MarineTests(unittest.TestCase):
         )
         after = self.build("overlap")
         np.testing.assert_array_equal(after, original)
-        self.geo["rules"][-1]["land_shore_overrides"] = [choice]
+        self.geo["rules"][-1]["land_shore_overrides"] = choices
         with self.assertRaisesRegex(ValueError, "outside nearest_water scope"):
             self.build("outside", reuse=self.root / "base")
 
@@ -422,10 +456,11 @@ class MarineTests(unittest.TestCase):
 
     def test_overlapping_water_searches_must_agree(self):
         self.build()
-        with np.load(next(self.root.rglob("water-gaps.npz"))) as data:
-            choice = shore_selection(self.grid, data["spans"], 1)
+        choices = build_land_shore_overrides(
+            self.root / "base/parent-0", "remaining", [1]
+        )
         self.geo["rules"].append(
-            dict(self.geo["rules"][-1], id="other", land_shore_overrides=[choice])
+            dict(self.geo["rules"][-1], id="other", land_shore_overrides=choices)
         )
         with self.assertRaisesRegex(ValueError, "ownership conflict"):
             self.build("conflict", reuse=self.root / "base")
