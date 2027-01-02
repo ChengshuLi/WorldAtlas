@@ -447,9 +447,7 @@ class RuleIndex:
         parent_class = entities[parent_id]["physical_class"]
         for rule_id, saved_rule in sorted(parent_rules.items()):
             try:
-                rule = RULE_SETTINGS_ADAPTER.validate_python(
-                    saved_rule, strict=True, extra="ignore"
-                )
+                rule = RULE_SETTINGS_ADAPTER.validate_python(saved_rule, strict=True)
             except ValidationError as error:
                 raise ValueError(f"invalid operation settings for {rule_id}") from error
 

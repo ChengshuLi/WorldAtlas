@@ -227,6 +227,11 @@ class MarineTests(unittest.TestCase):
         self.assertEqual(set(choices[0]), {"longitude", "latitude", "footprint_sha256"})
         self.assertEqual(choices[0]["longitude"], self.grid.longitude(1))
         self.assertEqual(choices[0]["latitude"], self.grid.latitude(4))
+        self.geo["rules"][-1]["land_shore_overrides"] = [dict(choices[0], gap_number=1)]
+        with self.assertRaisesRegex(
+            ValueError, "invalid operation settings for remaining"
+        ):
+            RuleIndex(self.geo).compile(0)
         self.geo["rules"][-1]["land_shore_overrides"] = choices
         after = self.build("both", reuse=self.root / "base")
         self.assertEqual(np.count_nonzero(after != 11), 2)
