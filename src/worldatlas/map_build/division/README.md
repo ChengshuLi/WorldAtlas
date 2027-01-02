@@ -63,7 +63,7 @@ Label points identify the child that owns each piece. Labels on the same piece m
 
 For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules that search for the nearest land shore use only edges facing water cells.
 
-When there is land to assign, each `nearest_land` rule builds a [search index](../land/README.md#how-it-works) for its chosen references. The parent’s [water rules](../water/README.md#which-cells-and-shores-each-rule-uses) share indexes of land shores because land ownership stays fixed during the water phase. When explicit marine claims exist, [`nearest_water`](../water/README.md#remaining-water) separately tracks which claims border each gap.
+When there is land to assign, each `nearest_land` rule builds a [search index](../land/README.md#how-it-works) for its chosen references. [Water rules](../water/README.md#which-cells-and-shores-each-rule-uses) that search for land shores share the same indexes because land ownership is final by the time those searches begin. When explicit marine claims exist, [`nearest_water`](../water/README.md#remaining-water) separately tracks which claims border each gap.
 
 The builder works with stretches of consecutive cells and skips rows outside the rule's scope. When an area selects a whole component, it keeps the full extent of that component.
 
