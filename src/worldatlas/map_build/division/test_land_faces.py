@@ -21,7 +21,7 @@ from worldatlas.map_build.division.land_faces import (
     LandCut,
     _parent_area,
     _parent_land,
-    _parent_tiles,
+    _parent_tile_bands,
     cut_landmasses,
     label_faces,
     marine_cell_rows,
@@ -306,8 +306,10 @@ class LandFacesTests(TestCase):
             open_grid(directory, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
         ):
-            tiles = dict(_parent_tiles(parent, {0, 1, 3, 5, 14}, windows))
-        self.assertEqual(list(tiles), [0, 1, 3, 14])
+            bands = list(_parent_tile_bands(parent, {0, 1, 3, 5, 14}, windows))
+        self.assertEqual([rows for rows, _ in bands], [[0, 1], [2, 3], [4]])
+        self.assertEqual([list(tiles) for _, tiles in bands], [[0, 1, 3], [], [14]])
+        tiles = {key: spans for _, band in bands for key, spans in band.items()}
         np.testing.assert_array_equal(tiles[0], [[0, 1], [1, 1], [2, 2]])
         for key in (1, 3, 14):
             self.assertIsNone(tiles[key])
@@ -503,10 +505,8 @@ class LandFacesTests(TestCase):
             patch("worldatlas.map_build.physical.components.TILE_SIDE", 3),
         ):
             windows = list(grid.bounds.tiles(3))
-            self.assertEqual(
-                list(_parent_tiles(parent, {3, 0, 2}, windows)),
-                [(0, None), (2, None), (3, None)],
-            )
+            [(_, tiles)] = _parent_tile_bands(parent, {3, 0, 2}, windows)
+            self.assertEqual(list(tiles.items()), [(0, None), (2, None), (3, None)])
             for workers in (1, 2):
                 out = self.root / f"tiles-{workers}"
                 cut_landmasses(
@@ -555,9 +555,8 @@ class LandFacesTests(TestCase):
             root / 'parent', self.grid, patch_rows(mask, self.grid.bounds, self.grid)
         )
         with open_grid(root / 'parent', self.grid) as parent:
-            [(key, spans)] = _parent_tiles(parent, {0}, [self.tile])
-            self.assertEqual(key, 0)
-            clipped = land.intersection(_parent_area(self.grid, spans))
+            [(_, tiles)] = _parent_tile_bands(parent, {0}, [self.tile])
+            clipped = land.intersection(_parent_area(self.grid, tiles[0]))
             self.assertEqual(shp.get_num_geometries(land), 1)
             self.assertEqual(shp.get_num_geometries(clipped), 2)
             sources = self.context.land_sources(dry_land=False)

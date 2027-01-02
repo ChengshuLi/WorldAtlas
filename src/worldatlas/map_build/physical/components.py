@@ -1,6 +1,6 @@
 """Save physical dry-land and landmass IDs in the component grid format."""
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from functools import partial
 from io import BytesIO
 from itertools import groupby
@@ -42,32 +42,50 @@ def pack_tiles(scratch: Path, keys: list[int], destination: Path) -> None:
                 path.unlink()
 
 
-def read_tile_runs(source: Path | BytesIO, tile: GridWindow) -> np.ndarray:
-    """Read one tile's runs in global map coordinates.
+def tile_file(
+    archive: ZipFile, key: int, patches: dict[int, Path] | None = None
+) -> Path | BytesIO:
+    """Locate the same tile for land masks, edge connections and component runs.
 
     Args:
-        source: Local tile file or its bytes from the shared archive.
-        tile: Position of this tile in the map grid.
+        archive: Shared physical tiles.
+        key: Tile number in map order.
+        patches: Local replacements created by clipping or cutting land.
 
     Returns:
-        Rows of (row, start column, exclusive end column, tile component ID).
+        A local replacement when present, otherwise the archived tile in memory.
     """
-    with np.load(source) as saved:
-        runs = saved["runs"]
-    runs[0] += tile.top
-    runs[1:3] += tile.left
-    return runs.T
+    if patches is not None and key in patches:
+        return patches[key]
+    return BytesIO(archive.read(f"{key}.npz"))
 
 
-def join_tile_rows(parts: list[np.ndarray]) -> np.ndarray:
-    """Put the runs from one band of tiles in map order.
+def read_tile_band(
+    tiles: Iterable[tuple[GridWindow, Path | BytesIO]],
+    *,
+    joined: tuple[TileGraph, np.ndarray] | None = None,
+) -> np.ndarray:
+    """Read a west-to-east band of tiles into global map rows.
 
     Args:
-        parts: Global runs from tiles ordered west to east.
+        tiles: Each tile's window and file, ordered west to east.
+        joined: Tile graph and its resolved component IDs. Omit for a land mask.
 
     Returns:
-        Runs sorted by row, preserving column order within each row.
+        Ordered (row, start, exclusive end, component ID or 1 for land) runs.
     """
+    parts = []
+    for tile, source in tiles:
+        with np.load(source) as saved:
+            runs = saved["runs"]
+        runs[0] += tile.top
+        runs[1:3] += tile.left
+        if joined is None:
+            runs[3] = 1
+        else:
+            graph, groups = joined
+            runs[3] = groups[graph.offsets[tile] + runs[3]]
+        parts.append(runs.T)
     if not parts:
         return np.empty((0, 4), dtype=np.uint32)
     runs = np.concatenate(parts)
@@ -82,25 +100,13 @@ def _strips(
     Yields:
         A strip's runs in row-major order, with no breaks at tile borders.
     """
-
-    def tile_file(key: int) -> Path | BytesIO:
-        """Use the same tile for edge connections and cell runs.
-
-        Returns:
-            A local file path or an in-memory file that NumPy can read.
-        """
-        # The caller already saved clipped or newly cut tiles as separate files.
-        if key in patches:
-            return patches[key]
-        # Read unchanged tiles from the shared ZIP without extracting them to disk.
-        return BytesIO(archive.read(f'{key}.npz'))
-
+    source = partial(tile_file, archive, patches=patches)
     world = grid.bounds
     tiles = list(world.tiles(TILE_SIDE))
     graph = TileGraph(world, wrap=True)
     for k in keys:
         check_cancelled()
-        with np.load(tile_file(k)) as saved:
+        with np.load(source(k)) as saved:
             edges = Borders(
                 *[
                     [(a, b, int(i)) for a, b, i in saved[key].tolist()]
@@ -115,13 +121,9 @@ def _strips(
     count = 0
     for _, row in groupby(keys, key=lambda k: tiles[k].top):
         check_cancelled()
-        arrays = []
-        for k in row:
-            tile = tiles[k]
-            runs = read_tile_runs(tile_file(k), tile)
-            runs[:, 3] = groups[graph.offsets[tile] + runs[:, 3]]
-            arrays.append(runs)
-        runs = join_tile_rows(arrays)
+        runs = read_tile_band(
+            ((tiles[k], source(k)) for k in row), joined=(graph, groups)
+        )
         if not len(runs):
             continue
         left, right = runs[:-1], runs[1:]

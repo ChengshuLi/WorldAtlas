@@ -1,8 +1,6 @@
 """Cut continuous landmasses before assigning dry map cells."""
 
-from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from io import BytesIO
 from itertools import groupby
 from pathlib import Path
 from typing import cast
@@ -37,8 +35,8 @@ from worldatlas.map_build.division.contracts import CompiledFeature
 from worldatlas.map_build.execution.control import check_cancelled, run_threaded
 from worldatlas.map_build.execution.runtime import task_scratch
 from worldatlas.map_build.physical.components import (
-    join_tile_rows,
-    read_tile_runs,
+    read_tile_band,
+    tile_file,
     write_component_grid,
 )
 from worldatlas.map_build.physical.land_tiles import (
@@ -73,33 +71,19 @@ def marine_cell_rows(
     windows = list(grid.bounds.tiles(TILE_SIDE))
     with ZipFile(source) as archive:
         keys = {int(Path(name).stem) for name in archive.namelist()}
-        bands: dict[int, list[int]] = defaultdict(list)
-        for key, _ in _parent_tiles(parent, keys, windows):
-            bands[windows[key].top // TILE_SIDE].append(key)
-        for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
+        for rows, tiles in _parent_tile_bands(parent, keys, windows):
             check_cancelled()
-            runs = join_tile_rows(
-                [
-                    read_tile_runs(BytesIO(archive.read(f"{key}.npz")), windows[key])
-                    for key in bands[band]
-                ]
-            )
-            # The marine mask needs land coverage, regardless of component ID.
-            runs[:, 3] = 1
+            runs = read_tile_band((windows[k], tile_file(archive, k)) for k in tiles)
             land = dict(rows_from_spans(runs))
             for y in rows:
-                ends, inside = parent.row(y)
-                if y in land:
-                    _, ends, (inside, on_land) = overlay(
-                        (ends, inside),
-                        complete_row(grid.width, land[y]),
-                    )
-                    inside = (inside != 0) & (on_land == 0)
-                yield (
-                    y,
-                    ends.astype(np.uint32, copy=False),
-                    inside.astype(np.uint32, copy=False),
+                if y not in land:
+                    yield y, *parent.row(y)
+                    continue
+                _, ends, (inside, on_land) = overlay(
+                    parent.row(y), complete_row(grid.width, land[y])
                 )
+                marine = (inside != 0) & (on_land == 0)
+                yield y, ends.astype(np.uint32), marine.astype(np.uint32)
 
 
 def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:
@@ -124,39 +108,48 @@ def _parent_area(grid: Grid, spans: np.ndarray) -> BaseGeometry:
     )
 
 
-def _parent_tiles(
+def _parent_tile_bands(
     parent: RowRunGrid, keys: set[int], windows: list[GridWindow]
-) -> Iterator[tuple[int, np.ndarray | None]]:
-    """Split inherited rows once for both polygon clipping and cell masking.
+) -> Iterator[tuple[list[int], dict[int, np.ndarray | None]]]:
+    """Find the parent's tiles for polygon clipping and cell masking.
+
+    Args:
+        parent: Membership mask for the division.
+        keys: Available tile IDs.
+        windows: Global bounds indexed by tile ID.
 
     Yields:
-        Tile number and global (row, start, stop) arrays in map order.
-        A complete tile needs no clipping and yields None for its spans.
+        Global rows and the tiles they touch in west-to-east order. Each tile
+        maps to its (row, start, stop) spans or None for a complete tile.
+        Keep bands without land tiles so the marine mask includes open water.
     """
-    # With no parent edge to clip, skip splitting full rows into tile spans.
-    if parent.is_full_mask:
-        for key in sorted(keys):
-            yield key, None
-        return
+    full = parent.is_full_mask
     tiles_per_row = (parent.grid.width + TILE_SIDE - 1) // TILE_SIDE
-    for band, rows in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
-        spans = row_intervals((y, nonzero_row_spans(*parent.row(y))) for y in rows)
-        if not len(spans):
+    for band, group in groupby(parent.stored_rows, key=lambda y: y // TILE_SIDE):
+        rows = list(group)
+        first = band * tiles_per_row
+        if full:
+            band_keys = range(first, first + tiles_per_row)
+            yield rows, dict.fromkeys(k for k in band_keys if k in keys)
             continue
+        spans = row_intervals((y, nonzero_row_spans(*parent.row(y))) for y in rows)
         y, left, right = spans.T
         source, columns, starts, stops = split_runs_into_tile_columns(
             left, right, TILE_SIDE
         )
+        tiles: dict[int, np.ndarray | None] = {}
         for column, ids in group_tile_indices(columns):
-            key = band * tiles_per_row + column
+            key = first + column
             if key not in keys:
                 continue
             tile = windows[key]
             size = (tile.right - tile.left) * (tile.bottom - tile.top)
-            if (stops[ids] - starts[ids]).sum() == size:
-                yield key, None
-            else:
-                yield key, np.stack((y[source[ids]], starts[ids], stops[ids]))
+            tiles[key] = (
+                None
+                if (stops[ids] - starts[ids]).sum() == size
+                else np.stack((y[source[ids]], starts[ids], stops[ids]))
+            )
+        yield rows, tiles
 
 
 class LandCut:
@@ -287,7 +280,7 @@ def _parent_land(
     if key is None:
         mask = np.zeros((tile.bottom - tile.top, tile.right - tile.left), dtype=np.int8)
     else:
-        with np.load(BytesIO(archive.read(f'{key}.npz'))) as saved:
+        with np.load(tile_file(archive, key)) as saved:
             locations = saved["runs"][:3]
             if parent is not None and 'window_ids' in saved:
                 labels = _expand_runs(tile, *locations, values=saved['window_ids'])
@@ -342,18 +335,19 @@ def scoped_components(
                 keys.update(additions)
         selected = []
         pending: list[tuple[int, np.ndarray | None]] = []
-        for k, spans in _parent_tiles(parent, keys, windows):
+        for _, band in _parent_tile_bands(parent, keys, windows):
             check_cancelled()
-            selected.append(k)
-            if cut is None:
-                # Only partial tiles can be changed by the parent outline.
-                rebuild = spans is not None
-            else:
-                rebuild = k in additions or bool(
-                    cut.lines.query(windows[k].polygon(grid)).size
-                )
-            if rebuild:
-                pending.append((k, spans))
+            selected.extend(band)
+            for k, spans in band.items():
+                if cut is None:
+                    # Only partial tiles can be changed by the parent outline.
+                    rebuild = spans is not None
+                else:
+                    rebuild = k in additions or bool(
+                        cut.lines.query(windows[k].polygon(grid)).size
+                    )
+                if rebuild:
+                    pending.append((k, spans))
 
         def render(job: tuple[int, np.ndarray | None]) -> tuple[int, Path] | None:
             """Rebuild only the tiles touched by the parent edge or this rule.
