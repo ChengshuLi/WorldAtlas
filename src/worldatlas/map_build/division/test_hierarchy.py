@@ -29,9 +29,8 @@ from worldatlas.map_build.division.hierarchy import (
 )
 from worldatlas.map_build.division.engine import (
     ParentDivision,
-    land_phase_rule_groups,
     rule_directory,
-    water_phase_rule_groups,
+    rule_groups,
 )
 from worldatlas.map_build.execution.control import cancellation_context, check_cancelled
 from worldatlas.map_build.execution.timing import Timing
@@ -94,11 +93,17 @@ class HierarchyTests(unittest.TestCase):
             if requirements.required_physical_class in (None, physical_class)
             and requirements.required_unit in (None, unit)
         ]
-        groups = (*land_phase_rule_groups(rules), *water_phase_rule_groups(rules))
-        self.assertCountEqual(
-            [rule["id"] for rule in rules],
-            [rule["id"] for _, members in groups for rule in members],
-        )
+        for parent in (0, 1):
+            groups = rule_groups(parent, rules)
+            steps = [name for name, members in groups.items() if members]
+            expected = ["explicit", "geographic-fill", "nearest-land", "shore-water"]
+            if parent == 0:
+                expected.append("geographic-water-fill")
+            self.assertEqual(steps, [*expected, "nearest-water"])
+            self.assertCountEqual(
+                [rule["id"] for rule in rules],
+                [rule["id"] for members in groups.values() for rule in members],
+            )
 
     def test_membership_keeps_empty_rows_inside_an_owners_bounds(self):
         grid = Grid(16, 8, 22.5)
@@ -427,7 +432,7 @@ class HierarchyTests(unittest.TestCase):
                 **self.hierarchy_arguments(root / "third"),
             ).run()
             third_groups = third["parents"]["0"]["groups"]
-            self.assertFalse(third_groups["geographic-land-fill"]["reused"])
+            self.assertFalse(third_groups["geographic-fill"]["reused"])
             self.assertTrue(third_groups["geographic-water-fill"]["reused"])
 
             # Changing a land owner also changes the ownership grid passed to
@@ -773,19 +778,19 @@ class HierarchyTests(unittest.TestCase):
                 build.get_physical_shore_geometry(), build.get_physical_shore_geometry()
             )
             child = root / "division/parent-101"
-            original_land = ParentDivision.run_land_phase
+            check_coverage = ParentDivision.require_all_cells_assigned
 
-            def land_with_components(parent):
-                if parent.parent_id == 101:
+            def land_with_components(parent, physical_class=None):
+                if parent.parent_id == 101 and physical_class == "land":
                     parent.physical_component_grid("land")
-                original_land(parent)
+                check_coverage(parent, physical_class)
 
-            def interrupted(parent):
-                land_with_components(parent)
+            def interrupted(parent, physical_class=None):
+                land_with_components(parent, physical_class)
                 if parent.parent_id == 101:
                     raise KeyboardInterrupt
 
-            with patch.object(ParentDivision, "run_land_phase", interrupted):
+            with patch.object(ParentDivision, "require_all_cells_assigned", interrupted):
                 with self.assertRaises(KeyboardInterrupt):
                     build.run()
             components = child / "temporary/dry-land-components"
@@ -797,7 +802,9 @@ class HierarchyTests(unittest.TestCase):
                 self.fail("resume should reuse the saved components")
 
             with (
-                patch.object(ParentDivision, "run_land_phase", land_with_components),
+                patch.object(
+                    ParentDivision, "require_all_cells_assigned", land_with_components
+                ),
                 patch(
                     "worldatlas.map_build.division.engine.scoped_components",
                     unexpected_rebuild,

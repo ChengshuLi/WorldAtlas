@@ -6,13 +6,14 @@ from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from worldatlas.map_build.core.layers import LayerReport, write_layer
+from worldatlas.map_build.core.layers import LayerReport, merge_rows, write_layer
 from worldatlas.map_build.division.nearest_shore_claims import (
     eligible_land_component_ids,
+    nearest_water_rows,
     write_nearest_land_component_claims,
-    write_nearest_water_cell_claims,
 )
 from worldatlas.map_build.division.scope import Scope
+from worldatlas.map_build.division.water_gaps import WaterGaps, marine_rows
 from worldatlas.map_build.water.basins import count_basin_water_cells_and_shore_edges
 
 if TYPE_CHECKING:
@@ -98,16 +99,15 @@ def nearest_basin_water(
         shores,
     )
     shore_edges_by_entity_id = basin_shore_counts["shore_edge_counts_by_entity_id"]
-    claim_layer_report = write_nearest_water_cell_claims(
+    basin_claim_rows = nearest_water_rows(
         scope.grid,
         chain((first_eligible_row,), eligible_rows),
         shores,
         column_windows=scope.assignment_column_windows,
-        directory=directory,
         eligible_shore_owner_entity_ids=shore_edges_by_entity_id.keys(),
     )
     return {
-        **claim_layer_report,
+        **write_layer(directory, scope.grid, basin_claim_rows),
         "participant_shore_edges": shore_edges_by_entity_id,
         "physical_water_cells": basin_shore_counts["water_cell_count"],
     }
@@ -119,29 +119,56 @@ def nearest_water(
     directory: Path | str,
     *,
     distance_limit: float | None = None,
+    gaps: WaterGaps | None = None,
 ) -> LayerReport:
-    """Assign eligible water to the nearest participating shore.
+    """Assign water from bordering marine claims or eligible land shores.
 
     Args:
         context: Parent's land owners and their shores.
         scope: Water cells eligible for assignment.
         directory: New output directory.
+        gaps: Pre-fill components and eligible marine references.
         distance_limit: Maximum distance from shore in metres, if limited.
 
     Returns:
         Claim layer report with counts by owner. Water past the distance
         limit stays available to later rules.
     """
-    eligible_rows = scope.iter_eligible_cell_rows()
-    first_eligible_row = next(eligible_rows, None)
-    if first_eligible_row is None:
-        # Skip loading the shore data when there are no claims to write.
+    overridden_gap_numbers = None
+    claim_streams = []
+    if gaps is not None:
+        shore_spans_by_row, marine_gap_spans, overridden_gap_numbers = gaps.partition(
+            scope
+        )
+        if len(marine_gap_spans):
+            claim_streams.append(
+                marine_rows(scope.grid, marine_gap_spans, gaps.contacts)
+            )
+        shore_search_rows = iter(shore_spans_by_row)
+    elif scope.rule.get("land_shore_overrides"):
+        raise ValueError("shore overrides require an earlier marine claim")
+    else:
+        shore_search_rows = scope.iter_eligible_spans()
+
+    first_shore_search_row = next(shore_search_rows, None)
+    if first_shore_search_row is None and gaps is None:
         return write_layer(directory, scope.grid, ())
-    return write_nearest_water_cell_claims(
-        scope.grid,
-        chain((first_eligible_row,), eligible_rows),
-        context.shore_references_for_water(scope.starting_ownership),
-        distance_limit,
-        column_windows=scope.assignment_column_windows,
-        directory=directory,
-    )
+    reference_shores = context.shore_references_for_water(scope.starting_ownership)
+    if first_shore_search_row is not None:
+        claim_streams.append(
+            nearest_water_rows(
+                scope.grid,
+                chain((first_shore_search_row,), shore_search_rows),
+                reference_shores,
+                distance_limit,
+                column_windows=scope.assignment_column_windows,
+            )
+        )
+    report = write_layer(directory, scope.grid, merge_rows(claim_streams))
+    if gaps is not None and overridden_gap_numbers is not None:
+        gaps.save(
+            directory,
+            overridden_gap_numbers,
+            has_shores=bool(reference_shores.shore_owner_entity_ids),
+        )
+    return report

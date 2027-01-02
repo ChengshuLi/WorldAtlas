@@ -80,9 +80,8 @@ class BasinTests(unittest.TestCase):
         land_owner_entity_ids = set(map(int, np.unique(self.land))) - {0}
         context = SimpleNamespace(
             grid=self.grid,
-            full_physical_grid=p,
+            rule_physical_grid=lambda *, marine: (p, self.path),
             membership_grid=parent,
-            parent_physical_grid=p,
             physical_component_grid=self.fail,
             shore_references_for_water=lambda ownership: geometry.label_by_land_owner(
                 ownership,

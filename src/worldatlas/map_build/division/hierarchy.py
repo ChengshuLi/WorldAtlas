@@ -39,6 +39,7 @@ from worldatlas.map_build.division.engine import (
     RuleGroupReceipt,
 )
 from worldatlas.map_build.division.shores import ShoreGeometry
+from worldatlas.map_build.division.water_gaps import gap_archive_pin
 from worldatlas.map_build.execution.control import check_cancelled
 from worldatlas.map_build.execution.processes import run_processes
 from worldatlas.map_build.execution.runtime import Checkpoints, RunFilePins, RunLock
@@ -452,13 +453,8 @@ def divide_parent(
     # Keep the original reuse status when resuming this build.
     if current_receipt is not None:
         files.verify(current_receipt["outputs"])
-        with suppress(FileNotFoundError):
-            shutil.rmtree(temporary_directory)
-        return current_receipt
-
-    # Reuse the whole parent division when its shared inputs and every rule
-    # match. The saved grid already assigns this parent's cells to its children.
-    if (
+        parent_receipt = current_receipt
+    elif (
         previous_run_receipt is not None
         and previous_run_receipt["definition_sha256"] == definition_sha256
     ):
@@ -494,10 +490,9 @@ def divide_parent(
             input_pins=[definition_pin],
         )
         try:
-            parent_division.run_land_phase()
             # The last group supplies the finished grid of direct child IDs.
             # Its directory can point to a group reused from an earlier run.
-            ownership_directory = parent_division.run_water_phase()
+            ownership_directory = parent_division.run()
         finally:
             parent_division.close()
         parent_receipt = ParentDivisionReceipt(
@@ -508,8 +503,15 @@ def divide_parent(
             groups=parent_division.rule_group_receipts,
             outputs=files.layer(ownership_directory),
         )
-    parent_receipt["membership"] = membership
-    write_json(parent_receipt_path, parent_receipt)
+    # The final grid alone cannot reproduce the gap numbers shown in review.
+    water = parent_receipt["groups"].get("nearest-water")
+    if water is not None:
+        for claim in water["claims"].values():
+            if gap_archive_pin(claim) is not None:
+                files.verify(claim["outputs"])
+    if current_receipt is None:
+        parent_receipt["membership"] = membership
+        write_json(parent_receipt_path, parent_receipt)
     with suppress(FileNotFoundError):
         shutil.rmtree(temporary_directory)
     return parent_receipt

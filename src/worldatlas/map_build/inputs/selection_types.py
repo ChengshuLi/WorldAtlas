@@ -6,6 +6,8 @@ from pydantic import Field, JsonValue
 from typing_extensions import TypedDict
 
 from worldatlas.geodesy.geojson import GeoJSONGeometry
+from worldatlas.shared.files import Sha256Digest
+from worldatlas.source_assets.pins import R2ObjectIdentity, SourceMetadata
 
 if TYPE_CHECKING:
     from worldatlas.source_imports.boundaries.sections import SectionBreaks
@@ -58,6 +60,14 @@ class MapCodeBinding(TypedDict):
     physical_class: PhysicalClass
 
 
+class LandShoreOverride(TypedDict, closed=True):
+    """Identify a gap by a WGS84 cell centre and a checksum of its map cells."""
+
+    longitude: Annotated[float, Field(ge=-180, lt=180)]
+    latitude: Annotated[float, Field(gt=-90, lt=90)]
+    footprint_sha256: Sha256Digest
+
+
 class RuleSettings(TypedDict):
     """Identify a rule and specify how it assigns cells or components."""
 
@@ -66,6 +76,8 @@ class RuleSettings(TypedDict):
     physical_class: EligibleClass
     unit: RuleUnit
     unassigned_only: bool
+    marine_only: NotRequired[bool]
+    land_shore_overrides: NotRequired[list[LandShoreOverride]]
     coastal_band_metres: NotRequired[Annotated[float, Field(ge=0, allow_inf_nan=False)]]
 
 
@@ -127,19 +139,8 @@ class ConstructionSource(SourceReference):
     construction_id: str
 
 
-class SourceAsset(SourceReference):
+class SourceAsset(SourceReference, SourceMetadata, R2ObjectIdentity):
     """Record an archived raw file's location, metadata, and byte identity."""
-
-    title: str
-    provider: str
-    source_uri: str
-    license_name: str
-    license_uri: str
-    attribution: str
-    r2_bucket: str
-    r2_key: str
-    sha256: str
-    size_bytes: int
 
 
 class ConstructionRecord(TypedDict):

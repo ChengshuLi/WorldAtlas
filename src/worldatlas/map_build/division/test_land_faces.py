@@ -21,9 +21,10 @@ from worldatlas.map_build.division.land_faces import (
     LandCut,
     _parent_area,
     _parent_land,
-    _parent_tiles,
+    _parent_tile_bands,
     cut_landmasses,
     label_faces,
+    marine_cell_rows,
     scoped_components,
 )
 from worldatlas.map_build.division.scope import Scope
@@ -305,11 +306,39 @@ class LandFacesTests(TestCase):
             open_grid(directory, grid) as parent,
             patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
         ):
-            tiles = dict(_parent_tiles(parent, {0, 1, 3, 5, 14}, windows))
-        self.assertEqual(list(tiles), [0, 1, 3, 14])
+            bands = list(_parent_tile_bands(parent, {0, 1, 3, 5, 14}, windows))
+        self.assertEqual([rows for rows, _ in bands], [[0, 1], [2, 3], [4]])
+        self.assertEqual([list(tiles) for _, tiles in bands], [[0, 1, 3], [], [14]])
+        tiles = {key: spans for _, band in bands for key, spans in band.items()}
         np.testing.assert_array_equal(tiles[0], [[0, 1], [1, 1], [2, 2]])
         for key in (1, 3, 14):
             self.assertIsNone(tiles[key])
+
+    def test_marine_mask_uses_only_original_land_cells_inside_parent(self):
+        grid = Grid(12, 6, 30)
+        member = np.zeros((6, 12), np.uint32)
+        member[0, 1:7] = 1
+        # The middle band has no land tiles, including at the date line.
+        member[2:, [0, 11]] = 1
+        directory = self.root / "marine-parent"
+        write_layer(directory, grid, patch_rows(member, grid.bounds, grid))
+        archive = self.root / LANDMASS_ARCHIVE
+        with ZipFile(archive, "w") as saved:
+            for key in (0, 1, 3, 12):
+                path = self.root / f"{key}.npz"
+                save_tile(path, np.array([[1, 0], [0, 0]], np.uint32),
+                          1, Borders([], [], [], []))
+                saved.write(path, path.name)
+        with (
+            open_grid(directory, grid) as parent,
+            patch("worldatlas.map_build.division.land_faces.TILE_SIDE", 2),
+        ):
+            actual = np.zeros_like(member)
+            for y, ends, codes in marine_cell_rows(parent, archive):
+                actual[y] = np.repeat(codes, np.diff(np.r_[0, ends]))
+        member[0, [2, 6]] = 0
+        member[4, 0] = 0
+        np.testing.assert_array_equal(actual, member)
 
     def test_parent_rectangles_never_fill_a_gap_or_join_separate_spans(self):
         spans = np.array([[86, 87, 89, 89], [120, 120, 120, 124], [123, 123, 123, 126]])
@@ -476,10 +505,8 @@ class LandFacesTests(TestCase):
             patch("worldatlas.map_build.physical.components.TILE_SIDE", 3),
         ):
             windows = list(grid.bounds.tiles(3))
-            self.assertEqual(
-                list(_parent_tiles(parent, {3, 0, 2}, windows)),
-                [(0, None), (2, None), (3, None)],
-            )
+            [(_, tiles)] = _parent_tile_bands(parent, {3, 0, 2}, windows)
+            self.assertEqual(list(tiles.items()), [(0, None), (2, None), (3, None)])
             for workers in (1, 2):
                 out = self.root / f"tiles-{workers}"
                 cut_landmasses(
@@ -528,9 +555,8 @@ class LandFacesTests(TestCase):
             root / 'parent', self.grid, patch_rows(mask, self.grid.bounds, self.grid)
         )
         with open_grid(root / 'parent', self.grid) as parent:
-            [(key, spans)] = _parent_tiles(parent, {0}, [self.tile])
-            self.assertEqual(key, 0)
-            clipped = land.intersection(_parent_area(self.grid, spans))
+            [(_, tiles)] = _parent_tile_bands(parent, {0}, [self.tile])
+            clipped = land.intersection(_parent_area(self.grid, tiles[0]))
             self.assertEqual(shp.get_num_geometries(land), 1)
             self.assertEqual(shp.get_num_geometries(clipped), 2)
             sources = self.context.land_sources(dry_land=False)
@@ -611,13 +637,11 @@ class LandFacesTests(TestCase):
             self.assertIsNotNone(east)
             self.assertEqual(west == east, together)
 
-    def test_only_dry_land_and_water_precompute_component_sizes(self):
-        # Inspect the cache without triggering the calculation.
-        landmass = self.context.physical_component_grid("landmass")
-        self.assertNotIn("cell_counts_by_component", vars(landmass))
-        for kind in ("land", "water"):
-            components = self.context.physical_component_grid(kind)
-            self.assertIn("cell_counts_by_component", vars(components))
+    def test_opening_component_grids_does_not_count_cells(self):
+        with patch.object(ComponentGrid, "_count_cells") as count:
+            for kind in ("landmass", "land", "water"):
+                self.context.physical_component_grid(kind)
+            count.assert_not_called()
 
     def test_unknown_component_class_cannot_select_a_landmass(self):
         with self.assertRaisesRegex(KeyError, "mixed"):

@@ -61,29 +61,29 @@ Label points identify the child that owns each piece. Labels on the same piece m
 
 ### Process claims
 
-For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules use only edges facing water cells.
+For `nearest_land`, a reference shore includes land cells that share an edge with water or with a different dry component in the parent. This includes both banks of a channel too narrow to contain a water cell centre. A change of owner on continuous land does not create a shore. Water rules that search for the nearest land shore use only edges facing water cells.
 
-When there is land to assign, each `nearest_land` rule builds a [search index](../land/README.md#how-it-works) for its chosen references. The parent's [water rules](../water/README.md#which-cells-and-shores-each-rule-uses) share shore indexes because land ownership stays fixed during the water phase.
+When there is land to assign, each `nearest_land` rule builds a [search index](../land/README.md#how-it-works) for its chosen references. [Water rules](../water/README.md#which-cells-and-shores-each-rule-uses) that search for land shores share the same indexes because land ownership is final by the time those searches begin. When explicit marine claims exist, [`nearest_water`](../water/README.md#remaining-water) separately tracks which claims border each gap.
 
 The builder works with stretches of consecutive cells and skips rows outside the rule's scope. When an area selects a whole component, it keeps the full extent of that component.
 
-Optional `connected_to` links retain cells connected to any of the linked points. Components are built over the parent, physical class and ownership snapshot before area selectors narrow the query. The same snapshot's component index is shared across rules. Invalid references stop the calculation; an empty eligible query needs no reference. [How connected components work](../core/README.md#connected-components)
+Optional `connected_to` links retain cells connected to any of the linked points. The builder finds [connected components](../core/README.md#connected-components) across the eligible cells of the parent before applying area selectors. Rules share a component index when they use the same physical class, marine filter and ownership filter. Only `unassigned_only=true` makes the index depend on the starting ownership grid. Invalid references stop the calculation. An empty eligible query needs no reference.
 
 Strictly smaller computed distances win, including tiny differences. In an exact tie, the lower entity ID wins. Conservative search margins never change those decisions.
 
 ### Reuse a division
 
-With `--reuse-from`, the builder can reuse a whole group when its rules, settings, and starting ownership grid match. Each group also records the input checksum and output files for each rule. If one rule changes, the builder can use the unchanged rules’ saved claims, run the changed rule, and merge all claims again. The merge verifies those files and checks that claims agree. A later group can still be reused if the changed group produces the same ownership grid.
+With `--reuse-from`, the builder can reuse a whole group when its rules, settings, and starting ownership grid match. Each group also records the input checksum and output files for each rule. If one rule changes, the builder can use the unchanged rules’ saved claims, run the changed rule, and merge all claims again. The merge verifies those files and checks that claims agree. For `nearest_water`, the earlier explicit marine claims must also match. Two rules can produce identical ownership while supplying different marine references.
 
 Every division, including a water-only division, uses the same physical checksums for reuse. These cover the map grid, all three [connectivity files](../physical/README.md#physical-connectivity) and the coastline and inland-water settings. A parent can reuse its result when these checksums, its rules and the cells it inherits from its immediate ancestor still match. A rule change outside the parent can leave its result reusable.
 
 The parent’s receipt records `reused: true` when the build took the whole division from `--reuse-from`. Resuming a build keeps the value it originally saved. When the build borrows a whole division, the group and rule receipts inside it still describe how that division was produced in the earlier build.
 
-Ownership reports record the first and last occupied rows for each child. When preparing a province’s membership mask, the builder reads only its row range and writes the exact cells it owns. When the ancestor’s saved grid has the same checksums, the builder reuses the saved membership mask. The clipped physical grid is created only if a rule asks for it.
+Ownership reports record the first and last occupied rows for each child. When preparing a province’s membership mask, the builder reads only its row range and writes the exact cells it owns. When the ancestor’s saved grid has the same checksums, the builder reuses the saved membership mask. Water connectivity applies the parent mask directly while reading rows.
 
 ### Parent layers
 
-Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, clipped physical grids, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The final map uses the same row format. Worldwide maps retain their full coverage.
+Per-parent layers save the row range from their first occupied row through their last. This applies to membership masks, marine masks, rule claims, merged ownership results, and connected components. Temporary face grids and owner-labelled shore runs also use a compact row index. Readers use the first saved row to translate global row numbers. Outside the range, ordinary layers read as zero and sparse runs are empty. The final map uses the same row format. Worldwide maps retain their full coverage.
 
 The parent's `temporary/` directory holds shared grids and their checkpoints. When clipping to the parent, the builder checks the original land polygons. It reuses a physical tile if only open water lies outside the parent, but clips even a narrow land bridge that crosses the parent edge. Each rule reads the clipped tiles where available and the original tiles elsewhere. It recomputes only tiles touched by its own boundary lines or scope polygons. See [worker settings](../README.md#physical-grid) for tile parallelism.
 
@@ -101,12 +101,13 @@ Each division checks that only its direct children claim cells and that they cov
 | [`database_contracts.py`](database_contracts.py) | Generate [database checks](../../../../database/README.md#editing-and-replay) from the same rule requirements. |
 | [`scope.py`](scope.py) | Use the parent, rule selectors and starting assignments to find eligible cells or components. |
 | [`claim_merge.py`](claim_merge.py) | Merge claims from a rule group and reject conflicting or ineligible owners. |
-| [`connectivity.py`](connectivity.py) | Build shared connected-component domains for reference-point scopes. |
+| [`connectivity.py`](connectivity.py) | Find connected cells for water components, marine gaps and `connected_to` scopes. |
 | [`areas.py`](areas.py) | Uniform assignment and labelled geometric division. |
 | [`land_faces.py`](land_faces.py) | Clip land to the parent, cut boundary lines and join unchanged tiles. |
 | [`shores.py`](shores.py) | Shared physical shore extraction, owner attachment and indexes. |
-| [`nearest_rules.py`](nearest_rules.py) | Choose the shore references and eligible cells for each of the four nearest operations. |
-| [`nearest_shore_claims.py`](nearest_shore_claims.py) | Write the cells or components claimed by each nearest-shore rule. |
+| [`nearest_rules.py`](nearest_rules.py) | Choose references and eligible cells for each of the four nearest operations. |
+| [`nearest_shore_claims.py`](nearest_shore_claims.py) | Write land component assignments and return water assignments row by row. |
+| [`water_gaps.py`](water_gaps.py) | Identify marine gaps and bordering claims, record them for review and handle land-shore overrides. |
 | [`engine.py`](engine.py) | Parent execution, checkpoints, stage dependencies and coverage. |
 | [`hierarchy.py`](hierarchy.py) | Prepare each parent’s membership, reuse local results, and assemble the complete ownership grid. |
 | [`encoding.py`](encoding.py) | Convert ownership and physical class to published map codes. |

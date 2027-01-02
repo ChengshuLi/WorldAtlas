@@ -122,7 +122,7 @@ class ConnectedScopes(unittest.TestCase):
                     ):
                         output = root / f"{physical_class}-{unassigned_only}"
                         build_eligible_components(
-                            *data, physical_class, unassigned_only, output
+                            data[0], data[1], data[2] if unassigned_only else None, physical_class, output
                         )
                         with ComponentGrid(output / "components", grid) as components:
                             self.assertEqual(
@@ -150,7 +150,7 @@ class ConnectedScopes(unittest.TestCase):
             )
             output = root / "eligible"
             with open_test_scope_grids(root, grid) as data:
-                build_eligible_components(*data, "water", True, output)
+                build_eligible_components(*data, "water", output)
             with ComponentGrid(output / "components", grid) as components:
                 self.assertEqual(
                     list(components.cell_counts_by_component.values()), [2, 12]
@@ -171,24 +171,25 @@ class ConnectedScopes(unittest.TestCase):
                     execute_rule(context, rule, root / "snapshot", root / "claims")
                 self.assertFalse((root / "claims").exists())
 
-    def test_clipped_physical_grid_is_lazy_and_keeps_empty_interior_rows(self):
+    def test_water_components_share_parent_mask_and_keep_empty_interior_rows(self):
         parent = np.zeros((self.grid.height, self.grid.width), dtype=np.uint32)
         parent[[3, 5], 1:5] = 1
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             with self.open_scope(root, parent=parent) as context:
                 self.assertFalse((root / "temporary").exists())
-                clipped = context.parent_physical_grid
-                self.assertIs(context.parent_physical_grid, clipped)
-                self.assertEqual(clipped.stored_rows, range(3, 6))
-                self.assertEqual(clipped.row(4)[1].tolist(), [0])
-                self.assertEqual(clipped.crop(5, 0, 6).tolist(), [0, 1, 1, 1, 1, 0])
+                water = context.eligible_component_grid("water", None)
+                self.assertIs(water, context.physical_component_grid("water"))
+                self.assertEqual(sorted(water.cell_counts_by_component.values()), [4, 4])
+                self.assertEqual(water.row(3)[:, :2].tolist(), [[1, 5]])
+                self.assertEqual(water.row(4).tolist(), [])
+                self.assertEqual(water.row(5)[:, :2].tolist(), [[1, 5]])
+                self.assertNotEqual(water.row(3)[0, 2], water.row(5)[0, 2])
 
     def test_reference_excludes_pocket_and_shares_snapshot_components(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             with self.open_scope(root) as context:
-                self.assertIs(context.parent_physical_grid, context.full_physical_grid)
                 results = [
                     execute_rule(context, rule, root / "snapshot", root / rule["id"])
                     for rule in context.rules

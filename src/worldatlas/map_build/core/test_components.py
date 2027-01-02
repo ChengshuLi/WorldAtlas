@@ -1,7 +1,9 @@
 """Check that connected runs cover exactly the selected physical cells."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
 import unittest
 from unittest.mock import patch
 
@@ -91,6 +93,24 @@ class ComponentFiles(unittest.TestCase):
                 included_cell_code=LAND_CELL_CODE,
             )
         self.assertEqual(list(output.iterdir()), [])
+
+    def test_concurrent_readers_share_one_cell_count(self):
+        grid, directory = self.fixture()
+        ready = Barrier(2, timeout=5)
+
+        def read_counts():
+            ready.wait()
+            return components.cell_counts_by_component
+
+        with (
+            ComponentGrid(directory, grid) as components,
+            patch.object(components, "_count_cells", wraps=components._count_cells) as count,
+            ThreadPoolExecutor(max_workers=2) as pool,
+        ):
+            first, second = pool.submit(read_counts), pool.submit(read_counts)
+            self.assertEqual(list(first.result().values()), [2])
+            self.assertIs(first.result(), second.result())
+            count.assert_called_once_with()
 
     def test_polygon_on_both_sides_of_date_line_counts_one_component(self):
         grid, components = self.fixture()

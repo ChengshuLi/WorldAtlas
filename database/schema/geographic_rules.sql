@@ -10,6 +10,22 @@ CREATE FUNCTION atlas.valid_geographic_operation_settings(
   );
 $$;
 
+CREATE FUNCTION atlas.valid_land_shore_overrides(items jsonb)
+RETURNS boolean LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE AS $$
+  SELECT CASE WHEN jsonb_typeof(items) = 'array' THEN NOT EXISTS (
+    SELECT FROM jsonb_array_elements(items) AS a(item)
+    WHERE CASE WHEN jsonb_typeof(item) = 'object' THEN
+      item - ARRAY['longitude','latitude','footprint_sha256'] = '{}'::jsonb
+      AND jsonb_typeof(item->'longitude') = 'number'
+      AND jsonb_typeof(item->'latitude') = 'number'
+      AND item->'longitude' >= '-180'::jsonb AND item->'longitude' < '180'::jsonb
+      AND item->'latitude' > '-90'::jsonb AND item->'latitude' < '90'::jsonb
+      AND jsonb_typeof(item->'footprint_sha256') = 'string'
+      AND item->>'footprint_sha256' ~ '^[0-9a-f]{64}$'
+    END IS NOT TRUE
+  ) ELSE false END;
+$$;
+
 CREATE TABLE atlas.geographic_rules (
     id text PRIMARY KEY CHECK (atlas.nonblank(id)),
     parent_id bigint NOT NULL REFERENCES atlas.geographic_entities(id),
@@ -20,6 +36,9 @@ CREATE TABLE atlas.geographic_rules (
     rationale text NOT NULL CHECK (atlas.nonblank(rationale)),
     coastal_band_metres double precision CHECK (
       coastal_band_metres >= 0 AND coastal_band_metres < 'Infinity'::double precision),
+    marine_only boolean CHECK (marine_only IS NULL OR physical_class='water'),
+    land_shore_overrides jsonb CHECK (land_shore_overrides IS NULL OR
+      (operation='nearest_water' AND atlas.valid_land_shore_overrides(land_shore_overrides))),
     CONSTRAINT geographic_rule_operation_settings CHECK (
       atlas.valid_geographic_operation_settings(operation,physical_class,unit,coastal_band_metres))
 );

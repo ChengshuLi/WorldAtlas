@@ -19,12 +19,12 @@ from worldatlas.map_build.core.rle import (
 from worldatlas.map_build.division.areas import assign_area, divide_area
 from worldatlas.map_build.division.connectivity import build_eligible_components
 from worldatlas.map_build.division.nearest_shore_claims import (
-    write_nearest_water_cell_claims,
     iter_shore_search_masks,
 )
 from worldatlas.map_build.division.nearest_rules import (
     nearest_basin_water,
     nearest_land,
+    nearest_water,
 )
 from worldatlas.map_build.division.scope import Scope, selected
 from worldatlas.map_build.division.shores import ShoreGeometry, _label_shore_spans
@@ -178,7 +178,7 @@ class ScopeRows(unittest.TestCase):
         self.assertEqual(
             list(
                 iter_shore_search_masks(
-                    scope.iter_eligible_cell_rows(), scope.assignment_column_windows
+                    scope.iter_eligible_spans(), scope.assignment_column_windows
                 )
             ),
             [],
@@ -253,7 +253,7 @@ class ScopeRows(unittest.TestCase):
                 self.assertEqual(
                     divide_area(scope, (), (), root / "divide")["counts"], {}
                 )
-                context = SimpleNamespace(parent_physical_grid=data[0])
+                context = SimpleNamespace()
                 basin = nearest_basin_water(context, scope, root / "basin")
                 self.assertEqual(basin["counts"], {})
                 components = Scope(
@@ -303,7 +303,7 @@ class ScopeRows(unittest.TestCase):
                 scope = Scope(rule, grid, *data, lambda physical_class: None)
                 batches = list(
                     iter_shore_search_masks(
-                        scope.iter_eligible_cell_rows(), scope.assignment_column_windows
+                        scope.iter_eligible_spans(), scope.assignment_column_windows
                     )
                 )
                 self.assertEqual(
@@ -333,16 +333,9 @@ class ScopeRows(unittest.TestCase):
                     )
                 references = shores.label_by_land_owner(data[2])
                 context = SimpleNamespace(
-                    parent_physical_grid=data[0],
                     shore_references_for_water=lambda _: references,
                 )
-                first = write_nearest_water_cell_claims(
-                    scope.grid,
-                    scope.iter_eligible_cell_rows(),
-                    references,
-                    column_windows=scope.assignment_column_windows,
-                    directory=root / "raw",
-                )
+                first = nearest_water(context, scope, root / "raw")
                 second = nearest_basin_water(context, scope, root / "basin")
                 self.assertEqual(sum(first["counts"].values()), 2)
                 self.assertEqual(first["counts"], second["counts"])
@@ -366,7 +359,7 @@ class ScopeRows(unittest.TestCase):
                 )
                 self.assertEqual(sum(no_gaps.eligible_cell_runs_for_row(8)[1]), 2)
 
-                build_eligible_components(*data, "water", True, root / "eligible")
+                build_eligible_components(*data, "water", root / "eligible")
                 with ComponentGrid(
                     root / "eligible" / "components", grid
                 ) as components:
@@ -399,7 +392,6 @@ class ScopeRows(unittest.TestCase):
                     rule, grid, data[0], data[1], data[1], lambda _: None
                 )
                 no_shores = SimpleNamespace(
-                    parent_physical_grid=data[0],
                     shore_references_for_water=lambda _: self.fail(
                         "no claims to assign"
                     ),
@@ -467,7 +459,7 @@ class ScopeRows(unittest.TestCase):
                 )
                 expected_rows = [(row, [[18, 19, 1]]) for row in (8, 9, 10)]
                 self.assertEqual(
-                    [(y, spans.tolist()) for y, spans in scope.iter_eligible_cell_rows()],
+                    [(y, spans.tolist()) for y, spans in scope.iter_eligible_spans()],
                     expected_rows,
                 )
                 component_scope = Scope(
@@ -476,7 +468,7 @@ class ScopeRows(unittest.TestCase):
                 self.assertEqual(
                     [
                         (y, spans.tolist())
-                        for y, spans in component_scope.iter_eligible_cell_rows()
+                        for y, spans in component_scope.iter_eligible_spans()
                     ],
                     expected_rows,
                 )

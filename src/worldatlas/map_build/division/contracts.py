@@ -259,6 +259,12 @@ def _validate_operation_requirements(
     operation = rule["operation"]
     requirements = OPERATION_REQUIREMENTS[operation]
     rule_description = f"rule {rule['id']} ({operation})"
+    if "marine_only" in rule and rule["physical_class"] != "water":
+        raise ValueError(f"{rule_description}: marine_only requires a water rule")
+    if "land_shore_overrides" in rule and operation != "nearest_water":
+        raise ValueError(
+            f"{rule_description}: only nearest_water accepts land_shore_overrides"
+        )
     if "scope_landmass" in features and rule["physical_class"] != "land":
         raise ValueError(f"{rule_description}: landmass scopes require a land rule")
     for role, required in requirements.feature_counts.items():
@@ -441,9 +447,7 @@ class RuleIndex:
         parent_class = entities[parent_id]["physical_class"]
         for rule_id, saved_rule in sorted(parent_rules.items()):
             try:
-                rule = RULE_SETTINGS_ADAPTER.validate_python(
-                    saved_rule, strict=True, extra="ignore"
-                )
+                rule = RULE_SETTINGS_ADAPTER.validate_python(saved_rule, strict=True)
             except ValidationError as error:
                 raise ValueError(f"invalid operation settings for {rule_id}") from error
 
